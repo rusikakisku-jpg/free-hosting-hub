@@ -204,16 +204,57 @@ export function sanitizeBlogHtml(html: string): string {
     .replace(/javascript:/gi, '#');
 }
 
+function normalizePlans(rawPlans: unknown): ManagedPlan[] {
+  if (!Array.isArray(rawPlans) || rawPlans.length === 0) return defaultSiteStore.plans;
+  return rawPlans.map((item, idx) => {
+    const fallback = defaultSiteStore.plans[idx % defaultSiteStore.plans.length];
+    const p = (item && typeof item === 'object' ? item : {}) as Partial<ManagedPlan>;
+    const monthly = Number(p.monthlyPrice);
+    const yearly = Number(p.yearlyMonthlyPrice);
+    return {
+      ...fallback,
+      ...p,
+      id: typeof p.id === 'string' && p.id ? p.id : fallback.id,
+      name: typeof p.name === 'string' && p.name ? p.name : fallback.name,
+      monthlyPrice: Number.isFinite(monthly) ? monthly : fallback.monthlyPrice,
+      yearlyMonthlyPrice: Number.isFinite(yearly) ? yearly : fallback.yearlyMonthlyPrice,
+      highlights: Array.isArray(p.highlights) ? p.highlights : fallback.highlights,
+    };
+  });
+}
+
+function normalizeBlogs(rawBlogs: unknown): ManagedBlogPost[] {
+  if (!Array.isArray(rawBlogs) || rawBlogs.length === 0) return defaultSiteStore.blogs;
+  return rawBlogs
+    .filter((item): item is Partial<ManagedBlogPost> => Boolean(item && typeof item === 'object'))
+    .map((b, idx) => ({
+      id: typeof b.id === 'string' && b.id ? b.id : `post-${idx + 1}`,
+      slug: typeof b.slug === 'string' && b.slug ? b.slug : `post-${idx + 1}`,
+      category: typeof b.category === 'string' && b.category ? b.category : 'Guides',
+      title: typeof b.title === 'string' && b.title ? b.title : 'Hosting Guide',
+      readTime: typeof b.readTime === 'string' && b.readTime ? b.readTime : '4 min read',
+      author: typeof b.author === 'string' && b.author ? b.author : 'Free Hosting Hub Team',
+      publishedAt: typeof b.publishedAt === 'string' && b.publishedAt ? b.publishedAt : 'Dec 2026',
+      status: b.status === 'draft' ? 'draft' : 'published',
+      views: Number.isFinite(Number(b.views)) ? Number(b.views) : 0,
+      gradient: typeof b.gradient === 'string' && b.gradient ? b.gradient : blogGradients[idx % blogGradients.length],
+      summary: typeof b.summary === 'string' ? b.summary : '',
+      contentHtml: typeof b.contentHtml === 'string' ? b.contentHtml : '',
+      steps: Array.isArray(b.steps) ? b.steps : undefined,
+    }));
+}
+
 export function readSiteStore(): LiveSiteStore {
   if (typeof window === 'undefined') return defaultSiteStore;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultSiteStore;
     const parsed = JSON.parse(raw) as Partial<LiveSiteStore>;
+    if (!parsed || typeof parsed !== 'object') return defaultSiteStore;
     return {
-      settings: { ...defaultSiteStore.settings, ...(parsed.settings || {}) },
-      plans: Array.isArray(parsed.plans) && parsed.plans.length > 0 ? parsed.plans : defaultSiteStore.plans,
-      blogs: Array.isArray(parsed.blogs) && parsed.blogs.length > 0 ? parsed.blogs : defaultSiteStore.blogs,
+      settings: { ...defaultSiteStore.settings, ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}) },
+      plans: normalizePlans(parsed.plans),
+      blogs: normalizeBlogs(parsed.blogs),
     };
   } catch {
     return defaultSiteStore;
@@ -286,9 +327,12 @@ export function useSiteStore() {
         if (data.dbConnected && (data.settings || data.plans || data.blogs)) {
           setStore((prev) => {
             const merged: LiveSiteStore = {
-              settings: data.settings ? { ...defaultSiteStore.settings, ...data.settings } : prev.settings,
-              plans: Array.isArray(data.plans) && data.plans.length > 0 ? data.plans : prev.plans,
-              blogs: Array.isArray(data.blogs) && data.blogs.length > 0 ? data.blogs : prev.blogs,
+              settings:
+                data.settings && typeof data.settings === 'object'
+                  ? { ...defaultSiteStore.settings, ...data.settings }
+                  : prev.settings,
+              plans: Array.isArray(data.plans) && data.plans.length > 0 ? normalizePlans(data.plans) : prev.plans,
+              blogs: Array.isArray(data.blogs) && data.blogs.length > 0 ? normalizeBlogs(data.blogs) : prev.blogs,
             };
             writeSiteStore(merged);
             return merged;

@@ -31,6 +31,39 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore storage restrictions
     }
+
+    const triggerChunkRecovery = (msg: string) => {
+      if (
+        msg.includes('ChunkLoadError') ||
+        msg.includes('Loading chunk') ||
+        msg.includes('Failed to fetch dynamically imported module')
+      ) {
+        try {
+          const last = Number(sessionStorage.getItem('fhh_chunk_reload_ts') || '0');
+          if (Date.now() - last > 20000) {
+            sessionStorage.setItem('fhh_chunk_reload_ts', String(Date.now()));
+            window.location.reload();
+          }
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
+    };
+
+    const onError = (event: ErrorEvent) => {
+      triggerChunkRecovery(event.message || '');
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason instanceof Error ? event.reason.message : String(event.reason || '');
+      triggerChunkRecovery(reason);
+    };
+
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
   }, []);
 
   const toggleTheme = () => {

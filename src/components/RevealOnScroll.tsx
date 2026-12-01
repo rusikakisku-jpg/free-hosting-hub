@@ -10,7 +10,7 @@ interface RevealOnScrollProps {
 
 /**
  * Lightweight IntersectionObserver fade-and-rise reveal wrapper.
- * Safely defaults to visible if IntersectionObserver is unsupported.
+ * Safely defaults to visible if IntersectionObserver throws or is unsupported.
  */
 export function RevealOnScroll({ children, delayMs = 0, className = '' }: RevealOnScrollProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -23,18 +23,22 @@ export function RevealOnScroll({ children, delayMs = 0, className = '' }: Reveal
       return;
     }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { threshold: 0.12, rootMargin: '0px 0px -24px 0px' },
-    );
+    try {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries[0]?.isIntersecting) {
+            setVisible(true);
+            observer.disconnect();
+          }
+        },
+        { threshold: 0.08, rootMargin: '0px 0px -12px 0px' },
+      );
 
-    observer.observe(el);
-    return () => observer.disconnect();
+      observer.observe(el);
+      return () => observer.disconnect();
+    } catch {
+      setVisible(true);
+    }
   }, []);
 
   return (

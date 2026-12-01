@@ -26,40 +26,56 @@ export function AnimatedStatValue({
 
   useEffect(() => {
     const el = ref.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
+    if (!el || typeof IntersectionObserver === 'undefined' || typeof requestAnimationFrame === 'undefined') {
+      return;
+    }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries[0]?.isIntersecting || startedRef.current) return;
-        startedRef.current = true;
+    let rafId = 0;
+    let active = true;
+
+    try {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (!entries[0]?.isIntersecting || startedRef.current) return;
+          startedRef.current = true;
+          observer.disconnect();
+
+          const duration = 1100;
+          const start = performance.now();
+
+          const tick = (now: number) => {
+            if (!active) return;
+            const t = Math.min(1, (now - start) / duration);
+            const eased = 1 - Math.pow(1 - t, 3);
+            const current = target * eased;
+            const formatted =
+              decimals > 0
+                ? current.toFixed(decimals)
+                : Math.round(current).toLocaleString();
+            setDisplay(`${prefix}${formatted}${suffix}`);
+            if (t < 1) {
+              rafId = requestAnimationFrame(tick);
+            } else {
+              setDisplay(fallbackText);
+            }
+          };
+
+          rafId = requestAnimationFrame(tick);
+        },
+        { threshold: 0.2 },
+      );
+
+      observer.observe(el);
+      return () => {
+        active = false;
         observer.disconnect();
-
-        const duration = 1200;
-        const start = performance.now();
-
-        const tick = (now: number) => {
-          const t = Math.min(1, (now - start) / duration);
-          const eased = 1 - Math.pow(1 - t, 3);
-          const current = target * eased;
-          const formatted =
-            decimals > 0
-              ? current.toFixed(decimals)
-              : Math.round(current).toLocaleString();
-          setDisplay(`${prefix}${formatted}${suffix}`);
-          if (t < 1) {
-            requestAnimationFrame(tick);
-          } else {
-            setDisplay(fallbackText);
-          }
-        };
-
-        requestAnimationFrame(tick);
-      },
-      { threshold: 0.25 },
-    );
-
-    observer.observe(el);
-    return () => observer.disconnect();
+        if (rafId) cancelAnimationFrame(rafId);
+      };
+    } catch {
+      return () => {
+        active = false;
+      };
+    }
   }, [decimals, fallbackText, prefix, suffix, target]);
 
   return (

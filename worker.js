@@ -790,16 +790,30 @@ const worker = {
         const adminResponse = await env.ASSETS.fetch(new Request(adminUrl.toString(), request));
         const res = new Response(adminResponse.body, adminResponse);
         res.headers.set('X-Robots-Tag', 'noindex, nofollow');
+        res.headers.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+        res.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
         return res;
       }
 
       const assetResponse = await env.ASSETS.fetch(request);
       const res = new Response(assetResponse.body, assetResponse);
       res.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      if ((res.headers.get('content-type') || '').includes('text/html')) {
+        res.headers.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+        res.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+      }
       return res;
     }
 
-    return env.ASSETS.fetch(request);
+    const assetResponse = await env.ASSETS.fetch(request);
+    const contentType = assetResponse.headers.get('content-type') || '';
+    if (contentType.includes('text/html')) {
+      const res = new Response(assetResponse.body, assetResponse);
+      res.headers.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+      res.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+      return res;
+    }
+    return assetResponse;
   },
 };
 

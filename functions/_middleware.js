@@ -765,14 +765,27 @@ export async function onRequest(context) {
       const response = await env.ASSETS.fetch(new Request(adminUrl.toString(), request));
       const secured = new Response(response.body, response);
       secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      secured.headers.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+      secured.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
       return secured;
     }
 
     const res = await next();
     const secured = new Response(res.body, res);
     secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    if ((secured.headers.get('content-type') || '').includes('text/html')) {
+      secured.headers.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+      secured.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+    }
     return secured;
   }
 
-  return next();
+  const res = await next();
+  if ((res.headers.get('content-type') || '').includes('text/html')) {
+    const fresh = new Response(res.body, res);
+    fresh.headers.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+    fresh.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+    return fresh;
+  }
+  return res;
 }

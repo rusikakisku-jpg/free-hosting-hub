@@ -8,10 +8,14 @@ import { useSiteStore } from '@/lib/siteStore';
 export function PlansGrid({ billing = 'yearly' }: { billing?: 'yearly' | 'monthly' }) {
   const { store } = useSiteStore();
 
+  const plans = Array.isArray(store?.plans) ? store.plans : [];
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-7 items-stretch">
-      {store.plans.map((plan) => {
-        const price = billing === 'yearly' ? plan.yearlyMonthlyPrice : plan.monthlyPrice;
+      {plans.map((plan) => {
+        const rawPrice = billing === 'yearly' ? plan?.yearlyMonthlyPrice : plan?.monthlyPrice;
+        const price = Number.isFinite(Number(rawPrice)) ? Number(rawPrice) : 0;
+        const highlights = Array.isArray(plan?.highlights) ? plan.highlights : [];
         return (
           <div
             key={plan.id}
@@ -60,7 +64,7 @@ export function PlansGrid({ billing = 'yearly' }: { billing?: 'yearly' | 'monthl
               </div>
 
               <ul className="space-y-3 mb-8">
-                {plan.highlights.map((feat) => (
+                {highlights.map((feat) => (
                   <li key={feat} className="flex items-start gap-2.5 text-sm">
                     <Check
                       className={`w-4 h-4 shrink-0 mt-0.5 ${
