@@ -217,43 +217,56 @@ async function consumeEmailOtp(db, email, purpose, code) {
   return true;
 }
 
-async function sendTransactionalEmail(env, settings, { to, subject, html, text }) {
-  const brand = String(settings?.brandName || 'Free Hosting Hub').trim();
+async function sendTransactionalEmail(env, settings, { to, toName, subject, html, text }) {
+  const brand = String(settings?.brandName || 'Free Hosting Hub').trim() || 'Free Hosting Hub';
   const fromEmail = String(env.EMAIL_FROM || settings?.smtpFromEmail || 'noreply@freehostinghub.com').trim();
+  const recipientEmail = String(to || '').trim();
+  const recipientName = String(toName || recipientEmail.split('@')[0] || 'Member').trim() || 'Member';
   const cfEmail = env.EMAIL && typeof env.EMAIL.send === 'function' ? env.EMAIL : env.SEND_EMAIL;
 
   // Priority 1: Native Cloudflare Workers Email Service (zero 3rd party)
   if (cfEmail && typeof cfEmail.send === 'function') {
-    try {
-      await cfEmail.send({
-        from: fromEmail,
-        to,
+    const candidates = [
+      {
+        from: { email: fromEmail, name: brand },
+        to: recipientEmail,
         subject,
         text,
         html,
-      });
-      return { ok: true };
-    } catch (primaryErr) {
-      const msg = String(primaryErr?.message || primaryErr || '');
-      if (/object|email|textBody|htmlBody|array|schema|invalid/i.test(msg)) {
-        try {
-          await cfEmail.send({
-            from: { email: fromEmail, name: brand },
-            to: [{ email: to }],
-            subject,
-            textBody: text,
-            htmlBody: html,
-          });
-          return { ok: true };
-        } catch (fallbackErr) {
-          return {
-            ok: false,
-            error: `Cloudflare Email Service error: ${fallbackErr?.message || msg}`,
-          };
+      },
+      {
+        from: { email: fromEmail, name: brand },
+        to: [{ email: recipientEmail, name: recipientName }],
+        subject,
+        text,
+        html,
+      },
+      {
+        from: { email: fromEmail, name: brand },
+        to: [{ email: recipientEmail, name: recipientName }],
+        subject,
+        textBody: text,
+        htmlBody: html,
+      },
+    ];
+
+    let lastErr = null;
+    for (const payload of candidates) {
+      try {
+        await cfEmail.send(payload);
+        return { ok: true };
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || err || '');
+        if (!/type|object|email|name|textBody|htmlBody|array|schema|invalid|required|expected/i.test(msg)) {
+          return { ok: false, error: `Cloudflare Email Service error: ${msg}` };
         }
       }
-      return { ok: false, error: `Cloudflare Email Service error: ${msg}` };
     }
+    return {
+      ok: false,
+      error: `Cloudflare Email Service error: ${String(lastErr?.message || lastErr || 'Send failed')}`,
+    };
   }
 
   const resendKey = String(env.RESEND_API_KEY || '').trim();
@@ -828,6 +841,7 @@ async function handleUserAuthApi(request, env, url) {
       });
       const mailRes = await sendTransactionalEmail(env, settings, {
         to: email,
+        toName: name,
         subject: `Verify your ${settings.brandName || 'Free Hosting Hub'} account`,
         ...tpl,
       });
@@ -910,6 +924,7 @@ async function handleUserAuthApi(request, env, url) {
     });
     const mailRes = await sendTransactionalEmail(env, settings, {
       to: email,
+      toName: user.name,
       subject: `Verification code for ${settings.brandName || 'Free Hosting Hub'}`,
       ...tpl,
     });
@@ -1044,6 +1059,7 @@ async function handleUserAuthApi(request, env, url) {
       });
       const mailRes = await sendTransactionalEmail(env, settings, {
         to: email,
+        toName: existing.name,
         subject: `Password reset code for ${settings.brandName || 'Free Hosting Hub'}`,
         ...tpl,
       });
