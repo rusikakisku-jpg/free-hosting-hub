@@ -146,6 +146,48 @@ export default function LoginPage() {
   useEffect(() => {
     let active = true;
     (async () => {
+      // Handle real Google OAuth redirect callback (#access_token=... or #error=...)
+      try {
+        const hash = window.location.hash;
+        if (hash && hash.length > 1) {
+          const params = new URLSearchParams(hash.slice(1));
+          const accessToken = params.get('access_token');
+          const oauthError = params.get('error');
+          if (accessToken || oauthError) {
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+          if (oauthError && active) {
+            setError('Google sign-in was canceled or denied.');
+          }
+          if (accessToken) {
+            setSubmitting(true);
+            const gRes = await fetch('/api/auth/google', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              credentials: 'same-origin',
+              body: JSON.stringify({ accessToken }),
+            });
+            const gData = (await gRes.json().catch(() => ({}))) as {
+              ok?: boolean;
+              dbConnected?: boolean;
+              error?: string;
+              user?: AuthSession;
+            };
+            if (active) {
+              if (gData.dbConnected) setD1Active(true);
+              setSubmitting(false);
+              if (gRes.ok && gData.ok && gData.user) {
+                setSession(gData.user);
+                return;
+              }
+              setError(gData.error || 'Google authentication failed.');
+            }
+          }
+        }
+      } catch {
+        if (active) setSubmitting(false);
+      }
+
       try {
         const res = await fetch('/api/auth/session', { cache: 'no-store', credentials: 'same-origin' });
         if (res.ok && active) {

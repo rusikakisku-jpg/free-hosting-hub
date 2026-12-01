@@ -922,13 +922,15 @@ export function AdminDashboard() {
                           <button
                             type="button"
                             onClick={() => {
-                              setClusters((prev) =>
-                                prev.map((c) =>
+                              setClusters((prev) => {
+                                const next = prev.map((c) =>
                                   c.id === cl.id
-                                    ? { ...c, status: c.status === 'operational' ? 'maintenance' : 'operational' }
+                                    ? { ...c, status: (c.status === 'operational' ? 'maintenance' : 'operational') as ServerCluster['status'] }
                                     : c
-                                )
-                              );
+                                );
+                                void syncAdminStoreToD1('clusters', next);
+                                return next;
+                              });
                               notify(`Toggled cluster status for ${cl.name}`);
                             }}
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${

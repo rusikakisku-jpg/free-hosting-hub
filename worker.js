@@ -459,24 +459,53 @@ async function handleUserAuthApi(request, env, url) {
   }
 
   if (url.pathname === '/api/auth/google' && request.method === 'POST') {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    const settings = (await getKvJson(db, 'site_settings')) || {};
+    const accessToken = String(body.accessToken || '').trim();
+    let verifiedEmail = email;
+    let verifiedName = '';
+
+    if (accessToken) {
+      try {
+        const gRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+        if (!gRes.ok) {
+          return jsonResponse({ ok: false, error: 'Google OAuth token verification failed.' }, 401);
+        }
+        const profile = await gRes.json();
+        if (!profile || !profile.email) {
+          return jsonResponse({ ok: false, error: 'Google account email not returned.' }, 401);
+        }
+        verifiedEmail = String(profile.email).trim().toLowerCase();
+        verifiedName = String(profile.name || '').trim();
+      } catch {
+        return jsonResponse({ ok: false, error: 'Unable to reach Google verification service.' }, 502);
+      }
+    } else if (settings.googleClientId && String(settings.googleClientId).trim().length > 0) {
+      return jsonResponse({ ok: false, error: 'Real Google OAuth verification is required.' }, 401);
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedEmail)) {
       return jsonResponse({ ok: false, error: 'Valid Google email is required.' }, 400);
     }
-    const settings = (await getKvJson(db, 'site_settings')) || {};
-    let user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
+
+    let user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
     if (!user) {
-      const rawName = email.split('@')[0].replace(/[._-]/g, ' ');
-      const displayName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
-      const domain = buildUserSubdomain(email, settings.freeSubdomainList);
+      const rawName = verifiedEmail.split('@')[0].replace(/[._-]/g, ' ');
+      const displayName = verifiedName || rawName.charAt(0).toUpperCase() + rawName.slice(1);
+      const domain = buildUserSubdomain(verifiedEmail, settings.freeSubdomainList);
       const oauthHash = await hashPasswordPBKDF2(`oauth-${crypto.randomUUID()}`);
       const now = new Date().toISOString();
       await db
         .prepare(
           'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         )
-        .bind(`usr-${Date.now().toString().slice(-6)}`, displayName, email, oauthHash, domain, 'Free Forever', 'google', 'active', now)
+        .bind(`usr-${Date.now().toString().slice(-6)}`, displayName, verifiedEmail, oauthHash, domain, 'Free Forever', 'google', 'active', now)
         .run();
-      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
+      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
+    }
+    if (user.status === 'suspended') {
+      return jsonResponse({ ok: false, error: 'This account has been suspended. Contact support.' }, 403);
     }
     const signedInAt = new Date().toISOString();
     const userSession = {
