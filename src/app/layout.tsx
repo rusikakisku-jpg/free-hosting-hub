@@ -4,6 +4,7 @@ import './globals.css';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { Navbar } from '@/components/Navbar';
 import { Footer } from '@/components/Footer';
+import { QuickScrollTop } from '@/components/QuickScrollTop';
 import { siteConfig } from '@/config/site';
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -56,6 +57,7 @@ export default function RootLayout({
           <Navbar />
           <main className="flex-1">{children}</main>
           <Footer />
+          <QuickScrollTop />
         </ThemeProvider>
       </body>
     </html>

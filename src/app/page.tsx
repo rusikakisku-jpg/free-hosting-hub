@@ -6,24 +6,22 @@ import {
   Check,
   CheckCircle2,
   Cloud,
-  Code2,
   Database,
   FileCode2,
-  FolderOpen,
   Globe,
   HardDrive,
   Lock,
   Rocket,
-  Shield,
   ShieldCheck,
   Sparkles,
-  Terminal,
   XCircle,
   Zap,
 } from 'lucide-react';
 import { DomainCheckerWidget } from '@/components/DomainCheckerWidget';
 import { FaqAccordion } from '@/components/FaqAccordion';
 import { CtaBanner } from '@/components/CtaBanner';
+import { HeroPanelPreview } from '@/components/HeroPanelPreview';
+import { GlobalEdgeSection } from '@/components/GlobalEdgeSection';
 import { faqs, hostingPlans, oneClickApps } from '@/data/hosting';
 
 const bentoFeatures = [
@@ -148,79 +146,7 @@ export default function HomePage() {
 
             {/* Hero Control Panel Visual Card */}
             <div className="lg:col-span-5">
-              <div className="relative rounded-3xl bg-slate-900 text-slate-100 border border-slate-800 shadow-2xl p-5 sm:p-6 overflow-hidden">
-                <div className="absolute -top-20 -right-20 w-56 h-56 rounded-full bg-indigo-500/20 blur-3xl pointer-events-none" />
-
-                {/* Top bar */}
-                <div className="flex items-center justify-between pb-4 border-b border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-full bg-rose-500" />
-                    <span className="w-3 h-3 rounded-full bg-amber-400" />
-                    <span className="w-3 h-3 rounded-full bg-emerald-500" />
-                    <span className="ml-2 text-xs font-mono text-slate-400">panel.freehostinghub.com</span>
-                  </div>
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-400">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Active
-                  </span>
-                </div>
-
-                {/* Account summary */}
-                <div className="mt-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Primary Domain</p>
-                      <p className="text-base font-bold font-mono text-white">myproject.freehostinghub.org</p>
-                    </div>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 text-indigo-300 text-xs font-semibold">
-                      <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                      SSL On
-                    </span>
-                  </div>
-
-                  {/* Resource bars */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                      <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-                        <span>SSD Disk</span>
-                        <span className="font-mono text-slate-200">5 GB</span>
-                      </div>
-                      <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                        <div className="h-full w-1/4 rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400" />
-                      </div>
-                    </div>
-                    <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                      <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-                        <span>Bandwidth</span>
-                        <span className="font-mono text-emerald-400">Unlimited</span>
-                      </div>
-                      <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                        <div className="h-full w-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400" />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Quick tools grid */}
-                  <div className="grid grid-cols-3 gap-2.5 pt-1">
-                    {[
-                      { icon: FolderOpen, label: 'File Manager' },
-                      { icon: Database, label: 'phpMyAdmin' },
-                      { icon: Rocket, label: 'Softaculous' },
-                      { icon: Code2, label: 'PHP 8.3' },
-                      { icon: Shield, label: 'Free SSL' },
-                      { icon: Terminal, label: 'FTP Access' },
-                    ].map((tool) => (
-                      <div
-                        key={tool.label}
-                        className="rounded-xl bg-slate-800/60 border border-slate-700/60 p-2.5 text-center space-y-1"
-                      >
-                        <tool.icon className="w-4 h-4 mx-auto text-cyan-400" />
-                        <p className="text-[11px] font-medium text-slate-200">{tool.label}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <HeroPanelPreview />
             </div>
           </div>
 
@@ -231,9 +157,9 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* TRUST STATS BAR */}
+      {/* TRUST STATS & COMPATIBLE STACK BAR */}
       <section className="border-y border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-8 text-center">
             {[
               { value: '450,000+', label: 'Websites Powered' },
@@ -246,6 +172,22 @@ export default function HomePage() {
                 <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400">{stat.label}</p>
               </div>
             ))}
+          </div>
+
+          <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-center gap-3 sm:gap-5">
+            <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
+              Verified Stack Compatibility:
+            </span>
+            {['WordPress', 'Cloudflare DNS', 'PHP 8.3', 'MySQL 8 / MariaDB', "Let's Encrypt SSL", 'Laravel', 'Softaculous'].map(
+              (tech) => (
+                <span
+                  key={tech}
+                  className="px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  {tech}
+                </span>
+              )
+            )}
           </div>
         </div>
       </section>
@@ -517,6 +459,9 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+
+      {/* GLOBAL EDGE ARCHITECTURE */}
+      <GlobalEdgeSection />
 
       {/* TESTIMONIALS */}
       <section className="py-20">
