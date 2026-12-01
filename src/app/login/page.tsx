@@ -139,23 +139,23 @@ export default function LoginPage() {
   };
 
   return (
-    <section className="min-h-[82vh] bg-grid-pattern flex items-center justify-center py-12 px-4">
-      <div className="max-w-md w-full rounded-3xl glass-card p-7 sm:p-9 shadow-2xl space-y-6">
-        <div className="text-center space-y-2">
-          <div className="flex justify-center">
+    <section className="min-h-[calc(100vh-68px)] bg-grid-pattern flex items-center justify-center py-4 sm:py-6 px-4">
+      <div className="max-w-[420px] w-full rounded-2xl sm:rounded-3xl glass-card p-5 sm:p-6 shadow-2xl space-y-3.5">
+        <div className="text-center space-y-1">
+          <div className="flex justify-center scale-90">
             <Logo />
           </div>
-          <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white pt-2">
+          <h1 className="text-xl font-extrabold text-slate-900 dark:text-white pt-0.5">
             {session
               ? 'Signed In Successfully'
               : mode === 'login'
               ? 'Welcome Back'
               : 'Create Your Account'}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             {session
               ? 'Your Free Hosting Hub account session is active.'
-              : 'Access your Free Hosting Hub account securely with Google or email.'}
+              : 'Access your Free Hosting Hub account securely.'}
           </p>
         </div>
 
@@ -199,7 +199,7 @@ export default function LoginPage() {
                   setMode('login');
                   setError('');
                 }}
-                className={`py-2 rounded-lg text-xs font-bold transition ${
+                className={`py-1.5 rounded-lg text-xs font-bold transition ${
                   mode === 'login'
                     ? 'bg-white dark:bg-slate-950 text-indigo-600 dark:text-indigo-400 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400'
@@ -213,7 +213,7 @@ export default function LoginPage() {
                   setMode('signup');
                   setError('');
                 }}
-                className={`py-2 rounded-lg text-xs font-bold transition ${
+                className={`py-1.5 rounded-lg text-xs font-bold transition ${
                   mode === 'signup'
                     ? 'bg-white dark:bg-slate-950 text-indigo-600 dark:text-indigo-400 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400'
@@ -227,84 +227,84 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={handleGoogleClick}
-              className="w-full inline-flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-sm shadow-sm transition"
+              className="w-full inline-flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs sm:text-sm shadow-sm transition"
             >
               <GoogleIcon />
               <span>{mode === 'login' ? 'Sign in with Google' : 'Continue with Google'}</span>
             </button>
 
-            <div className="relative flex items-center py-1">
+            <div className="relative flex items-center">
               <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-              <span className="mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <span className="mx-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 or with email
               </span>
               <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
             </div>
 
             {resetSent && (
-              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
                 If an account exists for that email, a password reset link has been sent.
               </div>
             )}
 
             {error && (
-              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3 text-xs text-rose-700 dark:text-rose-300">
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-2.5 text-xs text-rose-700 dark:text-rose-300">
                 {error}
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="space-y-3">
               {mode === 'signup' && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Full Name
                   </label>
                   <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Alex Rivera"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Email Address
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Password</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Password</label>
                   {mode === 'login' && (
                     <button
                       type="button"
                       onClick={() => setResetSent(true)}
-                      className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                      className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
                     >
                       Forgot password?
                     </button>
                   )}
                 </div>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
@@ -312,7 +312,7 @@ export default function LoginPage() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter your password"
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-10 pr-11 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-10 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                   <button
                     type="button"
@@ -337,14 +337,14 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
               >
                 {mode === 'login' ? 'Sign In' : 'Create Free Account'}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
 
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
                 Protected Login
