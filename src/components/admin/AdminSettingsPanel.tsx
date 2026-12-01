@@ -23,6 +23,7 @@ interface AdminSettingsPanelProps {
   onSave: (e: React.FormEvent) => void;
   onResetDefaults: () => void;
   onNotify: (msg: string) => void;
+  emailProviderReady?: boolean;
 }
 
 type SettingsSection = 'brand' | 'infrastructure' | 'quotas' | 'auth' | 'smtp';
@@ -33,6 +34,7 @@ export function AdminSettingsPanel({
   onSave,
   onResetDefaults,
   onNotify,
+  emailProviderReady = false,
 }: AdminSettingsPanelProps) {
   const [section, setSection] = useState<SettingsSection>('brand');
 
@@ -515,6 +517,23 @@ export function AdminSettingsPanel({
       {/* SECTION 5: SMTP & LIVE SITE BANNERS */}
       {section === 'smtp' && (
         <div className="space-y-4">
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              emailProviderReady
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300'
+            }`}
+          >
+            <span className="font-semibold">
+              {emailProviderReady
+                ? 'Edge Email OTP Delivery Active (Resend / Brevo API Secret Connected)'
+                : 'Email OTP & Verification waiting for RESEND_API_KEY or BREVO_API_KEY in Cloudflare Secrets'}
+            </span>
+            <span className="font-mono text-[11px]">
+              {emailProviderReady ? 'OTP Live' : 'Optional Secret'}
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">SMTP Host</label>

@@ -16,6 +16,8 @@ import {
   Lock,
   LogOut,
   Mail,
+  MailCheck,
+  RefreshCw,
   Server,
   ShieldCheck,
   Sparkles,
@@ -128,14 +130,17 @@ function saveLocalAccounts(accounts: RegisteredAccount[]) {
 
 export default function LoginPage() {
   const { store } = useSiteStore();
-  const [mode, setMode] = useState<'login' | 'signup' | 'reset'>('login');
+  const [mode, setMode] = useState<'login' | 'signup' | 'verify' | 'reset'>('login');
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const [d1Active, setD1Active] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -145,10 +150,51 @@ export default function LoginPage() {
   useEffect(() => {
     let active = true;
     (async () => {
-      // Handle query error redirects from /api/auth/google/start or /callback
+      // Handle query params (?verify_email=...&code=... or ?oauth_error=...)
       try {
         const searchParams = new URLSearchParams(window.location.search);
+        const verifyEmail = searchParams.get('verify_email');
+        const verifyCode = searchParams.get('code');
         const oauthErrCode = searchParams.get('oauth_error');
+
+        if (verifyEmail && verifyCode) {
+          window.history.replaceState(null, '', window.location.pathname);
+          if (active) {
+            setEmail(verifyEmail);
+            setOtpCode(verifyCode);
+            setSubmitting(true);
+            try {
+              const vRes = await fetch('/api/auth/verify-email', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ email: verifyEmail, code: verifyCode }),
+              });
+              const vData = (await vRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                dbConnected?: boolean;
+                error?: string;
+                user?: AuthSession;
+              };
+              if (active) {
+                if (vData.dbConnected) setD1Active(true);
+                setSubmitting(false);
+                if (vRes.ok && vData.ok && vData.user) {
+                  setSession(vData.user);
+                  return;
+                }
+                setMode('verify');
+                setError(vData.error || 'Verification link expired. Click Resend Code.');
+              }
+            } catch {
+              if (active) {
+                setSubmitting(false);
+                setMode('verify');
+              }
+            }
+          }
+        }
+
         if (oauthErrCode) {
           window.history.replaceState(null, '', window.location.pathname);
           if (active) {
@@ -285,15 +331,23 @@ export default function LoginPage() {
       const endpoint =
         mode === 'signup'
           ? '/api/auth/register'
+          : mode === 'verify'
+          ? '/api/auth/verify-email'
           : mode === 'reset'
-          ? '/api/auth/reset'
+          ? resetStep === 'request'
+            ? '/api/auth/forgot'
+            : '/api/auth/reset'
           : '/api/auth/login';
 
       const payload =
         mode === 'signup'
           ? { name: name.trim(), email: normalizedEmail, password, remember: rememberMe }
+          : mode === 'verify'
+          ? { email: normalizedEmail, code: otpCode.trim() }
           : mode === 'reset'
-          ? { email: normalizedEmail, newPassword }
+          ? resetStep === 'request'
+            ? { email: normalizedEmail }
+            : { email: normalizedEmail, code: otpCode.trim(), newPassword }
           : { email: normalizedEmail, password, remember: rememberMe };
 
       const res = await fetch(endpoint, {
@@ -306,28 +360,55 @@ export default function LoginPage() {
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         dbConnected?: boolean;
+        emailConfigured?: boolean;
+        requiresVerification?: boolean;
+        message?: string;
         error?: string;
         user?: AuthSession;
       };
 
-      if (data.dbConnected !== false && res.status !== 503 && res.status !== 404) {
+      const isMissingWorkerOrD1 = res.status === 404 || data.dbConnected === false;
+      if (!isMissingWorkerOrD1) {
         setD1Active(true);
         setSubmitting(false);
 
         if (!res.ok || !data.ok) {
+          if (data.requiresVerification) {
+            setEmail(normalizedEmail);
+            setOtpCode('');
+            setMode('verify');
+          }
           setError(data.error || 'Authentication request failed.');
           return;
         }
 
+        if (data.requiresVerification) {
+          setEmail(normalizedEmail);
+          setOtpCode('');
+          setMode('verify');
+          setNotice(data.message || 'Verification code sent! Check your email inbox.');
+          return;
+        }
+
         if (mode === 'reset') {
+          if (resetStep === 'request') {
+            setOtpCode('');
+            setNewPassword('');
+            setResetStep('confirm');
+            setNotice(data.message || '6-digit password reset code sent to your email.');
+            return;
+          }
           setPassword(newPassword);
           setNewPassword('');
+          setOtpCode('');
+          setResetStep('request');
           setMode('login');
-          setNotice('Password updated in Cloudflare D1. You can now sign in.');
+          setNotice('Password verified & updated. You can now sign in.');
           return;
         }
 
         if (data.user) {
+          setOtpCode('');
           setSession(data.user);
         }
         return;
@@ -425,6 +506,35 @@ export default function LoginPage() {
     });
   };
 
+  const handleResendVerification = async () => {
+    setError('');
+    setNotice('');
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError('Enter your registered email address first.');
+      return;
+    }
+    setResending(true);
+    try {
+      const res = await fetch('/api/auth/resend-verification', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email: normalizedEmail }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; message?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error || 'Could not resend verification code.');
+      } else {
+        setNotice(data.message || 'Verification code sent! Check your inbox.');
+      }
+    } catch {
+      setError('Network error while resending verification code.');
+    } finally {
+      setResending(false);
+    }
+  };
+
   const handleFillDemo = () => {
     setMode('login');
     setEmail(DEFAULT_DEMO_ACCOUNT.email);
@@ -475,13 +585,19 @@ export default function LoginPage() {
               ? 'Welcome Back'
               : mode === 'signup'
               ? 'Create Your Free Account'
+              : mode === 'verify'
+              ? 'Verify Your Email'
               : 'Reset Account Password'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {session
               ? 'Your Free Hosting Hub account & hosting node are active.'
+              : mode === 'verify'
+              ? 'Enter the 6-digit verification code sent to your inbox.'
               : mode === 'reset'
-              ? 'Enter your account email and choose a new password.'
+              ? resetStep === 'request'
+                ? 'We will email a 6-digit security code to verify your account.'
+                : 'Enter the 6-digit code from your email and set a new password.'
               : `Access your ${store.settings.brandName} client dashboard securely.`}
           </p>
         </div>
@@ -566,8 +682,94 @@ export default function LoginPage() {
               Sign Out
             </button>
           </div>
+        ) : mode === 'verify' ? (
+          <form onSubmit={handleSubmit} className="space-y-3">
+            {notice && (
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+                {notice}
+              </div>
+            )}
+            {error && (
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-2.5 text-xs text-rose-700 dark:text-rose-300">
+                {error}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Account Email
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                6-Digit Verification Code
+              </label>
+              <div className="relative">
+                <MailCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  maxLength={6}
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="123456"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm font-mono tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
+            >
+              {submitting ? 'Verifying Code...' : 'Verify Email & Sign In'}
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={resending}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${resending ? 'animate-spin' : ''}`} />
+                {resending ? 'Sending...' : 'Resend Code'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                  setNotice('');
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Sign In
+              </button>
+            </div>
+          </form>
         ) : mode === 'reset' ? (
           <form onSubmit={handleSubmit} className="space-y-3">
+            {notice && (
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+                {notice}
+              </div>
+            )}
             {error && (
               <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-2.5 text-xs text-rose-700 dark:text-rose-300">
                 {error}
@@ -591,52 +793,99 @@ export default function LoginPage() {
               </div>
             </div>
 
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                New Password
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-10 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((s) => !s)}
-                  aria-label="Toggle password visibility"
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
+            {resetStep === 'confirm' && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    6-Digit Reset Code
+                  </label>
+                  <div className="relative">
+                    <MailCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      maxLength={6}
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
+                      placeholder="123456"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm font-mono tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    New Password
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Minimum 6 characters"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-10 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((s) => !s)}
+                      aria-label="Toggle password visibility"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
 
             <button
               type="submit"
               disabled={submitting}
               className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
             >
-              {submitting ? 'Updating...' : 'Update Password'}
+              {submitting
+                ? resetStep === 'request'
+                  ? 'Sending Code...'
+                  : 'Updating Password...'
+                : resetStep === 'request'
+                ? 'Send 6-Digit Reset Code'
+                : 'Verify & Update Password'}
               <ArrowRight className="w-4 h-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setError('');
-              }}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Sign In
-            </button>
+            <div className="flex items-center justify-between pt-1">
+              {resetStep === 'confirm' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetStep('request');
+                    setError('');
+                  }}
+                  className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Request New Code
+                </button>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setResetStep('request');
+                  setMode('login');
+                  setError('');
+                  setNotice('');
+                }}
+                className="inline-flex items-center gap-1.5 py-1 text-xs font-semibold text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Sign In
+              </button>
+            </div>
           </form>
         ) : (
           <>
@@ -757,6 +1006,7 @@ export default function LoginPage() {
                       onClick={() => {
                         setError('');
                         setNotice('');
+                        setResetStep('request');
                         setMode('reset');
                       }}
                       className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"

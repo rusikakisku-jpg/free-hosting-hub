@@ -144,13 +144,146 @@ async function ensureD1Schema(db) {
       'CREATE TABLE IF NOT EXISTS site_kv (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)',
     ),
     db.prepare(
-      "CREATE TABLE IF NOT EXISTS auth_users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, domain TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'Free Forever', provider TEXT NOT NULL DEFAULT 'email', status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS auth_users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, domain TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'Free Forever', provider TEXT NOT NULL DEFAULT 'email', status TEXT NOT NULL DEFAULT 'active', email_verified INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)",
+    ),
+    db.prepare(
+      'CREATE TABLE IF NOT EXISTS email_tokens (id TEXT PRIMARY KEY, email TEXT NOT NULL, purpose TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)',
     ),
     db.prepare(
       "CREATE TABLE IF NOT EXISTS blog_posts (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, category TEXT NOT NULL, read_time TEXT NOT NULL, author TEXT NOT NULL, published_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'published', views INTEGER NOT NULL DEFAULT 0, gradient TEXT NOT NULL, summary TEXT NOT NULL, content_html TEXT NOT NULL, steps_json TEXT, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
     ),
   ]);
+  try {
+    await db.prepare('ALTER TABLE auth_users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1').run();
+  } catch {
+    // Column already exists
+  }
   schemaReady = true;
+}
+
+function hasEmailProvider(env) {
+  return Boolean(String(env.RESEND_API_KEY || env.BREVO_API_KEY || '').trim());
+}
+
+function generateOtp6() {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
+
+async function hashOtp(email, purpose, code) {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode(`${String(email).trim().toLowerCase()}:${purpose}:${String(code).trim()}`),
+  );
+  return toHex(new Uint8Array(digest));
+}
+
+async function issueEmailOtp(db, email, purpose) {
+  const normEmail = String(email).trim().toLowerCase();
+  const code = generateOtp6();
+  const codeHash = await hashOtp(normEmail, purpose, code);
+  const nowIso = new Date().toISOString();
+  const expiresAt = Date.now() + 15 * 60 * 1000;
+
+  await db.batch([
+    db
+      .prepare('UPDATE email_tokens SET used = 1 WHERE email = ? AND purpose = ? AND used = 0')
+      .bind(normEmail, purpose),
+    db
+      .prepare(
+        'INSERT INTO email_tokens (id, email, purpose, code_hash, expires_at, used, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
+      )
+      .bind(`tok-${crypto.randomUUID()}`, normEmail, purpose, codeHash, expiresAt, nowIso),
+  ]);
+  return code;
+}
+
+async function consumeEmailOtp(db, email, purpose, code) {
+  const normEmail = String(email).trim().toLowerCase();
+  const codeHash = await hashOtp(normEmail, purpose, code);
+  const row = await db
+    .prepare(
+      'SELECT id FROM email_tokens WHERE email = ? AND purpose = ? AND code_hash = ? AND used = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1',
+    )
+    .bind(normEmail, purpose, codeHash, Date.now())
+    .first();
+  if (!row || !row.id) return false;
+  await db.prepare('UPDATE email_tokens SET used = 1 WHERE id = ?').bind(row.id).run();
+  return true;
+}
+
+async function sendTransactionalEmail(env, settings, { to, subject, html, text }) {
+  const brand = String(settings?.brandName || 'Free Hosting Hub').trim();
+  const fromEmail = String(env.EMAIL_FROM || settings?.smtpFromEmail || 'noreply@freehostinghub.com').trim();
+  const resendKey = String(env.RESEND_API_KEY || '').trim();
+  const brevoKey = String(env.BREVO_API_KEY || '').trim();
+
+  if (resendKey) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${resendKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: `${brand} <${fromEmail}>`,
+        to: [to],
+        subject,
+        html,
+        text,
+      }),
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      return { ok: false, error: `Email delivery failed (${res.status}): ${errBody.slice(0, 140)}` };
+    }
+    return { ok: true };
+  }
+
+  if (brevoKey) {
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': brevoKey,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: brand, email: fromEmail },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html,
+        textContent: text,
+      }),
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      return { ok: false, error: `Email delivery failed (${res.status}): ${errBody.slice(0, 140)}` };
+    }
+    return { ok: true };
+  }
+
+  return { ok: false, error: 'RESEND_API_KEY or BREVO_API_KEY is not configured in Cloudflare Secrets.' };
+}
+
+function buildAuthEmailTemplate({ brand, title, intro, otp, actionUrl, actionLabel }) {
+  const linkBlock = actionUrl
+    ? `<p style="margin:24px 0;"><a href="${actionUrl}" style="display:inline-block;padding:12px 24px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;">${actionLabel}</a></p>`
+    : '';
+  return {
+    html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#0f172a;color:#e2e8f0;border-radius:16px;">
+      <p style="font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:#818cf8;font-weight:700;margin:0 0 8px;">${brand}</p>
+      <h1 style="font-size:22px;color:#ffffff;margin:0 0 12px;">${title}</h1>
+      <p style="font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 20px;">${intro}</p>
+      <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:18px;text-align:center;margin-bottom:16px;">
+        <span style="display:block;font-size:11px;text-transform:uppercase;letter-spacing:0.12em;color:#94a3b8;margin-bottom:6px;">Your 6-Digit Security Code</span>
+        <strong style="font-size:30px;letter-spacing:0.25em;color:#34d399;font-family:monospace;">${otp}</strong>
+      </div>
+      ${linkBlock}
+      <p style="font-size:12px;color:#64748b;margin:20px 0 0;">This code expires in 15 minutes. If you did not request this, you can safely ignore this email.</p>
+    </div>`,
+    text: `${brand} — ${title}\n\n${intro}\n\nYour 6-digit code: ${otp}\n${actionUrl ? `${actionLabel}: ${actionUrl}\n` : ''}\nExpires in 15 minutes.`,
+  };
 }
 
 async function getKvJson(db, key) {
@@ -375,25 +508,27 @@ async function handleUserAuthApi(request, env, url) {
     const googleConfigured = Boolean(
       String(env.GOOGLE_CLIENT_ID || settings?.googleClientId || url.searchParams.get('clientId') || '').trim(),
     );
+    const emailProviderReady = hasEmailProvider(env);
 
     try {
       const token = readCookie(request, USER_COOKIE);
       const key = await getUserSigningKey(env);
       const payload = await verifyTokenWithKey(token, key);
       if (!payload || !payload.email) {
-        return jsonResponse({ dbConnected: Boolean(db), googleConfigured, authenticated: false });
+        return jsonResponse({ dbConnected: Boolean(db), googleConfigured, emailProviderReady, authenticated: false });
       }
       if (db) {
         const user = await db
-          .prepare('SELECT id, name, email, domain, plan, provider, status, created_at FROM auth_users WHERE email = ?')
+          .prepare('SELECT id, name, email, domain, plan, provider, status, email_verified, created_at FROM auth_users WHERE email = ?')
           .bind(String(payload.email).toLowerCase())
           .first();
-        if (!user || user.status === 'suspended') {
-          return jsonResponse({ dbConnected: true, googleConfigured, authenticated: false });
+        if (!user || user.status === 'suspended' || Number(user.email_verified) === 0) {
+          return jsonResponse({ dbConnected: true, googleConfigured, emailProviderReady, authenticated: false });
         }
         return jsonResponse({
           dbConnected: true,
           googleConfigured,
+          emailProviderReady,
           authenticated: true,
           user: {
             name: user.name,
@@ -408,6 +543,7 @@ async function handleUserAuthApi(request, env, url) {
       return jsonResponse({
         dbConnected: false,
         googleConfigured,
+        emailProviderReady,
         authenticated: true,
         user: {
           name: payload.name || 'Member',
@@ -419,7 +555,7 @@ async function handleUserAuthApi(request, env, url) {
         },
       });
     } catch {
-      return jsonResponse({ dbConnected: Boolean(db), googleConfigured, authenticated: false });
+      return jsonResponse({ dbConnected: Boolean(db), googleConfigured, emailProviderReady, authenticated: false });
     }
   }
 
@@ -609,11 +745,24 @@ async function handleUserAuthApi(request, env, url) {
       return jsonResponse({ ok: false, error: 'Disposable email addresses are blocked.' }, 400);
     }
 
-    const existing = await db.prepare('SELECT id FROM auth_users WHERE email = ?').bind(email).first();
+    const existing = await db.prepare('SELECT id, email_verified FROM auth_users WHERE email = ?').bind(email).first();
     if (existing) {
+      if (Number(existing.email_verified) === 0 && hasEmailProvider(env)) {
+        return jsonResponse(
+          {
+            ok: false,
+            requiresVerification: true,
+            email,
+            error: 'This email is already registered but awaiting verification. Enter your 6-digit code or click Resend Code.',
+          },
+          409,
+        );
+      }
       return jsonResponse({ ok: false, error: 'An account with this email already exists. Please sign in.' }, 409);
     }
 
+    const emailProviderReady = hasEmailProvider(env);
+    const shouldVerifyEmail = emailProviderReady && settings.requireEmailVerification !== false;
     const id = `usr-${Date.now().toString().slice(-6)}`;
     const domain = buildUserSubdomain(email, settings.freeSubdomainList);
     const passwordHash = await hashPasswordPBKDF2(password);
@@ -621,10 +770,39 @@ async function handleUserAuthApi(request, env, url) {
 
     await db
       .prepare(
-        'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, email_verified, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .bind(id, name, email, passwordHash, domain, 'Free Forever', 'email', 'active', createdAt)
+      .bind(id, name, email, passwordHash, domain, 'Free Forever', 'email', 'active', shouldVerifyEmail ? 0 : 1, createdAt)
       .run();
+
+    if (shouldVerifyEmail) {
+      const otp = await issueEmailOtp(db, email, 'verify_email');
+      const verifyUrl = `${url.origin}/login/?verify_email=${encodeURIComponent(email)}&code=${otp}`;
+      const tpl = buildAuthEmailTemplate({
+        brand: String(settings.brandName || 'Free Hosting Hub'),
+        title: 'Verify Your Email Address',
+        intro: `Welcome ${name}! Enter the 6-digit verification code below or click the verification button to activate your free hosting account.`,
+        otp,
+        actionUrl: verifyUrl,
+        actionLabel: 'Verify Email & Sign In',
+      });
+      const mailRes = await sendTransactionalEmail(env, settings, {
+        to: email,
+        subject: `Verify your ${settings.brandName || 'Free Hosting Hub'} account`,
+        ...tpl,
+      });
+      if (!mailRes.ok) {
+        await db.prepare('DELETE FROM auth_users WHERE id = ?').bind(id).run();
+        return jsonResponse({ ok: false, error: mailRes.error || 'Failed to send verification email.' }, 502);
+      }
+      return jsonResponse({
+        ok: true,
+        dbConnected: true,
+        requiresVerification: true,
+        email,
+        message: 'Verification code sent! Check your inbox to activate your account.',
+      });
+    }
 
     const userSession = { name, email, domain, plan: 'Free Forever', provider: 'email', signedInAt: createdAt };
     const key = await getUserSigningKey(env);
@@ -636,19 +814,85 @@ async function handleUserAuthApi(request, env, url) {
     return jsonResponse({ ok: true, dbConnected: true, user: userSession }, 200, { 'set-cookie': cookie });
   }
 
+  if (url.pathname === '/api/auth/verify-email' && request.method === 'POST') {
+    const code = String(body.code || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || code.length < 4) {
+      return jsonResponse({ ok: false, error: 'Please enter a valid email and 6-digit verification code.' }, 400);
+    }
+    const valid = await consumeEmailOtp(db, email, 'verify_email', code);
+    if (!valid) {
+      return jsonResponse({ ok: false, error: 'Invalid or expired verification code. Click Resend Code to get a fresh one.' }, 400);
+    }
+    await db.prepare('UPDATE auth_users SET email_verified = 1 WHERE email = ?').bind(email).run();
+    const user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
+    if (!user) {
+      return jsonResponse({ ok: false, error: 'Account not found.' }, 404);
+    }
+    const signedInAt = new Date().toISOString();
+    const userSession = {
+      name: user.name,
+      email: user.email,
+      domain: user.domain,
+      plan: user.plan,
+      provider: user.provider,
+      signedInAt,
+    };
+    const key = await getUserSigningKey(env);
+    const token = await signTokenWithKey({ email: user.email, iat: signedInAt, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 }, key);
+    const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=${7 * 24 * 60 * 60};`;
+    return jsonResponse({ ok: true, dbConnected: true, user: userSession }, 200, { 'set-cookie': cookie });
+  }
+
+  if (url.pathname === '/api/auth/resend-verification' && request.method === 'POST') {
+    if (!hasEmailProvider(env)) {
+      return jsonResponse({ ok: false, error: 'Email provider (RESEND_API_KEY / BREVO_API_KEY) is not configured in Cloudflare Secrets.' }, 503);
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return jsonResponse({ ok: false, error: 'Valid email is required.' }, 400);
+    }
+    const user = await db.prepare('SELECT name, email_verified FROM auth_users WHERE email = ?').bind(email).first();
+    if (!user) {
+      return jsonResponse({ ok: false, error: 'No account found with this email.' }, 404);
+    }
+    if (Number(user.email_verified) === 1) {
+      return jsonResponse({ ok: false, error: 'Email is already verified. You can sign in directly.' }, 400);
+    }
+    const settings = (await getKvJson(db, 'site_settings')) || {};
+    const otp = await issueEmailOtp(db, email, 'verify_email');
+    const verifyUrl = `${url.origin}/login/?verify_email=${encodeURIComponent(email)}&code=${otp}`;
+    const tpl = buildAuthEmailTemplate({
+      brand: String(settings.brandName || 'Free Hosting Hub'),
+      title: 'Your New Verification Code',
+      intro: `Hi ${user.name}, use the fresh 6-digit code below or click the button to verify your email address.`,
+      otp,
+      actionUrl: verifyUrl,
+      actionLabel: 'Verify Email & Sign In',
+    });
+    const mailRes = await sendTransactionalEmail(env, settings, {
+      to: email,
+      subject: `Verification code for ${settings.brandName || 'Free Hosting Hub'}`,
+      ...tpl,
+    });
+    if (!mailRes.ok) {
+      return jsonResponse({ ok: false, error: mailRes.error || 'Unable to send verification email.' }, 502);
+    }
+    return jsonResponse({ ok: true, dbConnected: true, message: 'A new 6-digit verification code has been sent to your email.' });
+  }
+
   if (url.pathname === '/api/auth/login' && request.method === 'POST') {
     const password = String(body.password || '');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6) {
       return jsonResponse({ ok: false, error: 'Please enter a valid email and password.' }, 400);
     }
 
+    const settings = (await getKvJson(db, 'site_settings')) || {};
     let user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
     if (!user && email === 'demo@freehostinghub.com' && password === 'Demo@1234') {
       const demoHash = await hashPasswordPBKDF2('Demo@1234');
       const now = new Date().toISOString();
       await db
         .prepare(
-          'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, email_verified, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
         )
         .bind('usr-demo', 'Demo Creator', email, demoHash, 'myproject.freehostinghub.org', 'Free Forever', 'email', 'active', now)
         .run();
@@ -665,6 +909,18 @@ async function handleUserAuthApi(request, env, url) {
     const valid = await verifyPasswordPBKDF2(password, user.password_hash);
     if (!valid) {
       return jsonResponse({ ok: false, error: 'Incorrect password. Please try again or reset it.' }, 401);
+    }
+
+    if (hasEmailProvider(env) && settings.requireEmailVerification !== false && Number(user.email_verified) === 0) {
+      return jsonResponse(
+        {
+          ok: false,
+          requiresVerification: true,
+          email: user.email,
+          error: 'Email verification required before sign in. Enter your 6-digit code or click Resend Code.',
+        },
+        403,
+      );
     }
 
     const signedInAt = new Date().toISOString();
@@ -722,17 +978,72 @@ async function handleUserAuthApi(request, env, url) {
     return jsonResponse({ ok: true, dbConnected: true, user: result.userSession }, 200, { 'set-cookie': result.cookie });
   }
 
-  if (url.pathname === '/api/auth/reset' && request.method === 'POST') {
-    const newPassword = String(body.newPassword || '');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || newPassword.length < 6) {
-      return jsonResponse({ ok: false, error: 'Valid email and 6+ char password are required.' }, 400);
+  if (url.pathname === '/api/auth/forgot' && request.method === 'POST') {
+    if (!hasEmailProvider(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          emailConfigured: false,
+          error: 'Password reset emails require RESEND_API_KEY or BREVO_API_KEY in Cloudflare Variables & Secrets.',
+        },
+        503,
+      );
     }
-    const existing = await db.prepare('SELECT id FROM auth_users WHERE email = ?').bind(email).first();
-    if (!existing) {
-      return jsonResponse({ ok: false, error: 'No account found for that email address.' }, 404);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return jsonResponse({ ok: false, error: 'Please enter a valid account email address.' }, 400);
+    }
+    const existing = await db.prepare('SELECT name FROM auth_users WHERE email = ?').bind(email).first();
+    if (existing) {
+      const settings = (await getKvJson(db, 'site_settings')) || {};
+      const otp = await issueEmailOtp(db, email, 'reset_password');
+      const tpl = buildAuthEmailTemplate({
+        brand: String(settings.brandName || 'Free Hosting Hub'),
+        title: 'Password Reset Code',
+        intro: `Hi ${existing.name || 'Member'}, enter this 6-digit security code on the Reset Password page to set a new password.`,
+        otp,
+      });
+      const mailRes = await sendTransactionalEmail(env, settings, {
+        to: email,
+        subject: `Password reset code for ${settings.brandName || 'Free Hosting Hub'}`,
+        ...tpl,
+      });
+      if (!mailRes.ok) {
+        return jsonResponse({ ok: false, error: mailRes.error || 'Failed to send reset email.' }, 502);
+      }
+    }
+    return jsonResponse({
+      ok: true,
+      dbConnected: true,
+      emailSent: true,
+      message: 'If an account matches that email, a 6-digit password reset code has been sent.',
+    });
+  }
+
+  if (url.pathname === '/api/auth/reset' && request.method === 'POST') {
+    if (!hasEmailProvider(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          emailConfigured: false,
+          error: 'Password reset requires email OTP delivery (configure RESEND_API_KEY or BREVO_API_KEY in Cloudflare Secrets).',
+        },
+        503,
+      );
+    }
+    const code = String(body.code || '').trim();
+    const newPassword = String(body.newPassword || '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || code.length < 4 || newPassword.length < 6) {
+      return jsonResponse({ ok: false, error: 'Valid email, 6-digit OTP code, and 6+ char password are required.' }, 400);
+    }
+    const otpValid = await consumeEmailOtp(db, email, 'reset_password', code);
+    if (!otpValid) {
+      return jsonResponse({ ok: false, error: 'Invalid or expired 6-digit reset code.' }, 400);
     }
     const newHash = await hashPasswordPBKDF2(newPassword);
-    await db.prepare('UPDATE auth_users SET password_hash = ? WHERE email = ?').bind(newHash, email).run();
+    await db
+      .prepare('UPDATE auth_users SET password_hash = ?, email_verified = 1 WHERE email = ?')
+      .bind(newHash, email)
+      .run();
     return jsonResponse({ ok: true, dbConnected: true });
   }
 
@@ -747,16 +1058,17 @@ async function handleAdminApi(request, env, url) {
 
   if (url.pathname === '/api/admin/session' && request.method === 'GET') {
     if (!isConfigured) {
-      return jsonResponse({ authenticated: false, configured: false, dbConnected: Boolean(env.DB) });
+      return jsonResponse({ authenticated: false, configured: false, dbConnected: Boolean(env.DB), emailProviderReady: hasEmailProvider(env) });
     }
     const payload = await verifyAdminCookie(request, env);
     if (!payload) {
-      return jsonResponse({ authenticated: false, configured: true, dbConnected: Boolean(env.DB) });
+      return jsonResponse({ authenticated: false, configured: true, dbConnected: Boolean(env.DB), emailProviderReady: hasEmailProvider(env) });
     }
     return jsonResponse({
       authenticated: true,
       configured: true,
       dbConnected: Boolean(env.DB),
+      emailProviderReady: hasEmailProvider(env),
       admin: { email: payload.email, name: payload.name || 'Super Admin' },
     });
   }

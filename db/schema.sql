@@ -1,5 +1,5 @@
 -- Cloudflare D1 Schema Reference for Free Hosting Hub
--- Note: worker.js also auto-creates these tables automatically on first request.
+-- Note: worker.js also auto-creates and migrates these tables on first request.
 
 CREATE TABLE IF NOT EXISTS site_kv (
   key TEXT PRIMARY KEY,
@@ -16,6 +16,17 @@ CREATE TABLE IF NOT EXISTS auth_users (
   plan TEXT NOT NULL DEFAULT 'Free Forever',
   provider TEXT NOT NULL DEFAULT 'email',
   status TEXT NOT NULL DEFAULT 'active',
+  email_verified INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_tokens (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 

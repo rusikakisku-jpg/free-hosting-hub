@@ -81,6 +81,7 @@ export function AdminDashboard() {
   const [authChecked, setAuthChecked] = useState(false);
   const [edgeConfigured, setEdgeConfigured] = useState(true);
   const [d1Ready, setD1Ready] = useState(false);
+  const [emailProviderReady, setEmailProviderReady] = useState(false);
   const [adminName, setAdminName] = useState('Super Admin');
   const [adminEmailInput, setAdminEmailInput] = useState('admin@freehostinghub.com');
 
@@ -142,10 +143,12 @@ export function AdminDashboard() {
             authenticated?: boolean;
             configured?: boolean;
             dbConnected?: boolean;
+            emailProviderReady?: boolean;
             admin?: { name?: string; email?: string };
           };
           setEdgeConfigured(data.configured !== false);
           if (data.dbConnected) setD1Ready(true);
+          if (data.emailProviderReady) setEmailProviderReady(true);
           if (data.authenticated && data.admin?.email) {
             setAdminEmailInput(data.admin.email);
             if (data.admin.name) setAdminName(data.admin.name);
@@ -1735,6 +1738,7 @@ export function AdminDashboard() {
               onSave={handleSaveSettings}
               onResetDefaults={handleResetDemo}
               onNotify={notify}
+              emailProviderReady={emailProviderReady}
             />
           )}
         </main>
