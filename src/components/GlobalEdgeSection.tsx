@@ -35,8 +35,8 @@ export function GlobalEdgeSection() {
 
   return (
     <section className="py-20 bg-slate-950 text-white relative overflow-hidden border-y border-slate-800">
-      <div className="absolute -top-32 left-1/4 w-96 h-96 rounded-full bg-indigo-600/15 blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-32 right-1/4 w-96 h-96 rounded-full bg-cyan-500/15 blur-3xl pointer-events-none" />
+      <div className="absolute -top-32 left-1/4 w-96 h-96 rounded-full bg-indigo-600/20 blur-3xl pointer-events-none animate-blob" />
+      <div className="absolute -bottom-32 right-1/4 w-96 h-96 rounded-full bg-cyan-500/20 blur-3xl pointer-events-none animate-blob" />
 
       <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
@@ -100,45 +100,61 @@ export function GlobalEdgeSection() {
                   <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Selected Origin Cluster</p>
                   <p className="text-base font-bold text-white">{selectedNode.name}</p>
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 text-xs font-bold">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-emerald-400 text-xs font-bold">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
                   Operational
                 </span>
               </div>
 
-              {/* 3-Layer Edge Flow */}
-              <div className="space-y-3">
+              {/* 3-Layer Edge Flow with Animated Packet Connector */}
+              <div className="space-y-1">
                 {[
                   {
                     icon: Globe,
                     title: '1. Global Visitors & Anycast DNS',
                     subtitle: 'Instant DNS resolution via ns1 & ns2.freehostinghub.com',
                     accent: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20',
+                    tag: 'DNS < 12ms',
                   },
                   {
                     icon: Cloud,
                     title: '2. Cloudflare Edge Proxy & TLS 1.3',
                     subtitle: 'DDoS mitigation, edge caching & HTTPS certificate validation',
                     accent: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20',
+                    tag: 'Zero Trust',
                   },
                   {
                     icon: Server,
                     title: '3. Free Hosting Hub SSD Origin',
                     subtitle: selectedNode.stack,
                     accent: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+                    tag: selectedNode.latency,
                   },
-                ].map((layer) => (
-                  <div
-                    key={layer.title}
-                    className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4 flex items-start gap-3.5"
-                  >
-                    <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${layer.accent}`}>
-                      <layer.icon className="w-5 h-5" />
+                ].map((layer, index, arr) => (
+                  <React.Fragment key={layer.title}>
+                    <div className="group rounded-2xl bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 p-4 flex items-center justify-between gap-3.5 transition-colors">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${layer.accent}`}>
+                          <layer.icon className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-white">{layer.title}</p>
+                          <p className="text-xs text-slate-400 mt-0.5 truncate">{layer.subtitle}</p>
+                        </div>
+                      </div>
+                      <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-[10px] font-mono text-slate-300 shrink-0">
+                        {layer.tag}
+                      </span>
                     </div>
-                    <div>
-                      <p className="text-sm font-bold text-white">{layer.title}</p>
-                      <p className="text-xs text-slate-400 mt-0.5">{layer.subtitle}</p>
-                    </div>
-                  </div>
+
+                    {index < arr.length - 1 && (
+                      <div className="flex justify-center py-0.5" aria-hidden="true">
+                        <div className="relative h-5 w-px bg-gradient-to-b from-cyan-500/50 via-indigo-500/50 to-emerald-500/50">
+                          <span className="absolute -left-[3px] top-0 w-[7px] h-[7px] rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.9)] animate-flow-dot" />
+                        </div>
+                      </div>
+                    )}
+                  </React.Fragment>
                 ))}
               </div>
 

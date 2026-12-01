@@ -14,6 +14,59 @@
   }
 }
 
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes blobDrift {
+  0%, 100% {
+    transform: translate(0px, 0px) scale(1);
+  }
+  33% {
+    transform: translate(18px, -16px) scale(1.06);
+  }
+  66% {
+    transform: translate(-14px, 12px) scale(0.96);
+  }
+}
+
+@keyframes marqueeScroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes flowDot {
+  0% {
+    transform: translateY(-4px);
+    opacity: 0;
+  }
+  30%, 70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(16px);
+    opacity: 0;
+  }
+}
+
+@keyframes dashSlide {
+  0% {
+    background-position: 0% 0%;
+  }
+  100% {
+    background-position: 200% 0%;
+  }
+}
+
 @layer utilities {
   .bg-grid-pattern {
     background-image: radial-gradient(rgba(100, 116, 139, 0.2) 1px, transparent 1px);
@@ -35,5 +88,45 @@
 
   .text-gradient {
     @apply bg-gradient-to-r from-indigo-600 via-blue-500 to-cyan-500 dark:from-indigo-400 dark:via-sky-400 dark:to-emerald-400 bg-clip-text text-transparent;
+  }
+
+  .animate-float-slow {
+    animation: floatSlow 6s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-blob {
+    animation: blobDrift 12s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-marquee {
+    display: flex;
+    width: max-content;
+    animation: marqueeScroll 28s linear infinite;
+    will-change: transform;
+  }
+
+  .animate-marquee:hover {
+    animation-play-state: paused;
+  }
+
+  .animate-flow-dot {
+    animation: flowDot 1.8s ease-in-out infinite;
+  }
+
+  .animate-dash-slide {
+    background-size: 200% 100%;
+    animation: dashSlide 3.5s linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-slow,
+  .animate-blob,
+  .animate-marquee,
+  .animate-flow-dot,
+  .animate-dash-slide {
+    animation: none !important;
   }
 }

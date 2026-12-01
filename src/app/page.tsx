@@ -21,6 +21,7 @@ import { FaqAccordion } from '@/components/FaqAccordion';
 import { HeroPanelPreview } from '@/components/HeroPanelPreview';
 import { GlobalEdgeSection } from '@/components/GlobalEdgeSection';
 import { PlansGrid } from '@/components/PlansGrid';
+import { RevealOnScroll } from '@/components/RevealOnScroll';
 import { faqs, oneClickApps } from '@/data/hosting';
 
 const bentoFeatures = [
@@ -89,12 +90,18 @@ export default function HomePage() {
       {/* HERO SECTION */}
       <section className="relative overflow-hidden bg-grid-pattern pt-12 pb-20 sm:pt-16 sm:pb-28">
         <div className="absolute inset-0 bg-hero-glow pointer-events-none" />
+        <div className="absolute -top-24 -left-24 w-80 h-80 rounded-full bg-indigo-500/15 dark:bg-indigo-500/20 blur-3xl pointer-events-none animate-blob" />
+        <div className="absolute top-1/3 -right-24 w-80 h-80 rounded-full bg-cyan-400/15 dark:bg-cyan-500/15 blur-3xl pointer-events-none animate-blob" />
 
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
             {/* Hero Copy */}
             <div className="lg:col-span-7 space-y-6">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200/80 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300 text-xs font-semibold">
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200/80 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300 text-xs font-semibold shadow-sm">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                </span>
                 <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
                 Free Forever Web Hosting &bull; No Credit Card Required
               </div>
@@ -117,7 +124,7 @@ export default function HomePage() {
                 {['99.9% Uptime', 'PHP 8.3 + MySQL', '400+ One-Click Apps', 'Cloudflare Ready'].map((pill) => (
                   <span
                     key={pill}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-sm"
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-sm hover:border-indigo-400/60 hover:-translate-y-0.5 transition-all"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
                     {pill}
@@ -129,34 +136,36 @@ export default function HomePage() {
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <Link
                   href="/free-hosting/"
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/30 transition"
+                  className="group inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/30 hover:shadow-indigo-500/40 hover:-translate-y-0.5 transition-all"
                 >
                   Explore Free Hosting
-                  <ArrowRight className="w-4 h-4" />
+                  <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
                 </Link>
                 <Link
                   href="/premium-hosting/"
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-sm transition"
+                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-sm hover:-translate-y-0.5 transition-all"
                 >
                   Compare Plans
                 </Link>
               </div>
             </div>
 
-            {/* Hero Control Panel Visual Card */}
-            <div className="lg:col-span-5">
-              <HeroPanelPreview />
+            {/* Hero Control Panel Visual Card with Smooth Floating Animation */}
+            <div className="lg:col-span-5 relative">
+              <div className="animate-float-slow">
+                <HeroPanelPreview />
+              </div>
             </div>
           </div>
 
           {/* Interactive Subdomain & Domain Checker */}
-          <div className="mt-12 max-w-4xl mx-auto">
+          <RevealOnScroll delayMs={100} className="mt-12 max-w-4xl mx-auto">
             <DomainCheckerWidget />
-          </div>
+          </RevealOnScroll>
         </div>
       </section>
 
-      {/* TRUST STATS & COMPATIBLE STACK BAR */}
+      {/* TRUST STATS & COMPATIBLE STACK MARQUEE */}
       <section className="border-y border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-8 text-center">
@@ -165,28 +174,51 @@ export default function HomePage() {
               { value: '99.9%', label: 'Cluster Uptime SLA' },
               { value: '400+', label: 'One-Click Script Apps' },
               { value: '$0 / Forever', label: 'No Forced Ads' },
-            ].map((stat) => (
-              <div key={stat.label} className="space-y-1">
-                <p className="text-2xl sm:text-3xl font-extrabold text-gradient">{stat.value}</p>
-                <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400">{stat.label}</p>
-              </div>
+            ].map((stat, idx) => (
+              <RevealOnScroll key={stat.label} delayMs={idx * 70}>
+                <div className="space-y-1 p-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-900/80 transition-colors">
+                  <p className="text-2xl sm:text-3xl font-extrabold text-gradient">{stat.value}</p>
+                  <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400">{stat.label}</p>
+                </div>
+              </RevealOnScroll>
             ))}
           </div>
 
-          <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-center gap-3 sm:gap-5">
-            <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
-              Verified Stack Compatibility:
-            </span>
-            {['WordPress', 'Cloudflare DNS', 'PHP 8.3', 'MySQL 8 / MariaDB', "Let's Encrypt SSL", 'Laravel', 'Softaculous'].map(
-              (tech) => (
-                <span
-                  key={tech}
-                  className="px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  {tech}
-                </span>
-              )
-            )}
+          <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80 space-y-3">
+            <p className="text-center text-[11px] font-bold uppercase tracking-widest text-slate-400">
+              Verified Stack Compatibility
+            </p>
+            <div className="relative overflow-hidden py-1 [mask-image:linear-gradient(to_right,transparent,black_10%,black_90%,transparent)]">
+              <div className="animate-marquee gap-3">
+                {[
+                  'WordPress',
+                  'Cloudflare DNS',
+                  'PHP 8.3',
+                  'MySQL 8 / MariaDB',
+                  "Let's Encrypt SSL",
+                  'Laravel',
+                  'Softaculous',
+                  'LiteSpeed Edge',
+                  'CageFS Isolation',
+                  'WordPress',
+                  'Cloudflare DNS',
+                  'PHP 8.3',
+                  'MySQL 8 / MariaDB',
+                  "Let's Encrypt SSL",
+                  'Laravel',
+                  'Softaculous',
+                  'LiteSpeed Edge',
+                  'CageFS Isolation',
+                ].map((tech, i) => (
+                  <span
+                    key={`${tech}-${i}`}
+                    className="mx-1.5 inline-flex items-center px-3.5 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70 text-xs font-semibold text-slate-700 dark:text-slate-300 shrink-0 hover:border-indigo-400 transition-colors"
+                  >
+                    {tech}
+                  </span>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -194,7 +226,7 @@ export default function HomePage() {
       {/* CORE FEATURES BENTO GRID */}
       <section className="py-20 sm:py-24">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center max-w-2xl mx-auto space-y-3 mb-14">
+          <RevealOnScroll className="text-center max-w-2xl mx-auto space-y-3 mb-14">
             <span className="text-xs font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
               Built For Performance
             </span>
@@ -204,72 +236,78 @@ export default function HomePage() {
             <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base">
               We engineered Free Hosting Hub to give developers, students, and creators real server capabilities without paywalls or annoying ad injections.
             </p>
-          </div>
+          </RevealOnScroll>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {bentoFeatures.map((item) => (
-              <div
-                key={item.title}
-                className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-6 hover:border-indigo-500/50 hover:shadow-lg transition-all duration-200"
-              >
-                <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-5 ${item.accent}`}>
-                  <item.icon className="w-6 h-6" />
+            {bentoFeatures.map((item, idx) => (
+              <RevealOnScroll key={item.title} delayMs={idx * 70}>
+                <div className="group h-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-6 hover:border-indigo-500/50 hover:shadow-xl hover:shadow-indigo-500/5 hover:-translate-y-1 transition-all duration-300">
+                  <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 ${item.accent}`}>
+                    <item.icon className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">{item.title}</h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.desc}</p>
                 </div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">{item.title}</h3>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.desc}</p>
-              </div>
+              </RevealOnScroll>
             ))}
           </div>
         </div>
       </section>
 
-      {/* HOW IT WORKS - 3 STEPS */}
+      {/* HOW IT WORKS - 3 STEPS WITH ANIMATED CONNECTOR */}
       <section className="py-20 bg-slate-100/80 dark:bg-slate-900/40 border-y border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center max-w-2xl mx-auto space-y-3 mb-14">
+          <RevealOnScroll className="text-center max-w-2xl mx-auto space-y-3 mb-14">
             <span className="text-xs font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
               3-Minute Setup
             </span>
             <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Go From Idea to Live Website in 3 Simple Steps
             </h2>
-          </div>
+          </RevealOnScroll>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-            {[
-              {
-                step: '01',
-                icon: Zap,
-                title: 'Create Your Free Account',
-                desc: 'Sign up in seconds with just your email address. No credit card, phone verification, or hidden trial expiration.',
-              },
-              {
-                step: '02',
-                icon: Globe,
-                title: 'Pick a Free Subdomain or Custom Domain',
-                desc: 'Choose from our instant free subdomains or connect your own .com / .in / .org domain via Cloudflare or our nameservers.',
-              },
-              {
-                step: '03',
-                icon: Rocket,
-                title: 'Install WordPress or Upload Code',
-                desc: 'Use Softaculous 1-click installer for 400+ CMS apps, or upload your HTML, CSS, JS, and PHP files via File Manager or FTP.',
-              },
-            ].map((item) => (
-              <div
-                key={item.step}
-                className="relative rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-7 shadow-sm"
-              >
-                <span className="text-4xl font-black text-slate-200 dark:text-slate-800 absolute top-5 right-6 select-none">
-                  {item.step}
-                </span>
-                <div className="w-11 h-11 rounded-xl bg-indigo-600 text-white flex items-center justify-center mb-5 shadow-md shadow-indigo-600/20">
-                  <item.icon className="w-5 h-5" />
-                </div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">{item.title}</h3>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.desc}</p>
-              </div>
-            ))}
+          <div className="relative">
+            {/* Animated Connector Line (Desktop) */}
+            <div
+              className="hidden md:block absolute top-14 left-[16%] right-[16%] h-0.5 bg-gradient-to-r from-indigo-500/20 via-cyan-500/70 to-indigo-500/20 animate-dash-slide pointer-events-none"
+              aria-hidden="true"
+            />
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-8 relative">
+              {[
+                {
+                  step: '01',
+                  icon: Zap,
+                  title: 'Create Your Free Account',
+                  desc: 'Sign up in seconds with just your email address. No credit card, phone verification, or hidden trial expiration.',
+                },
+                {
+                  step: '02',
+                  icon: Globe,
+                  title: 'Pick a Free Subdomain or Custom Domain',
+                  desc: 'Choose from our instant free subdomains or connect your own .com / .in / .org domain via Cloudflare or our nameservers.',
+                },
+                {
+                  step: '03',
+                  icon: Rocket,
+                  title: 'Install WordPress or Upload Code',
+                  desc: 'Use Softaculous 1-click installer for 400+ CMS apps, or upload your HTML, CSS, JS, and PHP files via File Manager or FTP.',
+                },
+              ].map((item, idx) => (
+                <RevealOnScroll key={item.step} delayMs={idx * 90}>
+                  <div className="group relative h-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500/50 p-7 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-300">
+                    <span className="text-4xl font-black text-slate-200 dark:text-slate-800 group-hover:text-indigo-500/25 transition-colors absolute top-5 right-6 select-none">
+                      {item.step}
+                    </span>
+                    <div className="w-11 h-11 rounded-xl bg-indigo-600 text-white flex items-center justify-center mb-5 shadow-md shadow-indigo-600/20 group-hover:scale-110 transition-transform duration-300">
+                      <item.icon className="w-5 h-5" />
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">{item.title}</h3>
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.desc}</p>
+                  </div>
+                </RevealOnScroll>
+              ))}
+            </div>
           </div>
         </div>
       </section>
@@ -315,20 +353,19 @@ export default function HomePage() {
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            {oneClickApps.map((app) => (
-              <div
-                key={app.name}
-                className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-3 hover:border-indigo-500/40 transition"
-              >
-                <div className="flex items-center justify-between">
-                  <span className={`px-2.5 py-1 rounded-lg text-xs font-bold ${app.color}`}>{app.name}</span>
-                  <FileCode2 className="w-4 h-4 text-slate-400" />
+            {oneClickApps.map((app, idx) => (
+              <RevealOnScroll key={app.name} delayMs={idx * 45}>
+                <div className="group h-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-3 hover:border-indigo-500/50 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200">
+                  <div className="flex items-center justify-between">
+                    <span className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-transform group-hover:scale-105 ${app.color}`}>{app.name}</span>
+                    <FileCode2 className="w-4 h-4 text-slate-400 group-hover:text-indigo-500 transition-colors" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-slate-600 dark:text-slate-300">{app.category}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">{app.installs}</p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300">{app.category}</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">{app.installs}</p>
-                </div>
-              </div>
+              </RevealOnScroll>
             ))}
           </div>
         </div>
@@ -407,25 +444,24 @@ export default function HomePage() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {testimonials.map((t) => (
-              <div
-                key={t.name}
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-6 flex flex-col justify-between gap-5"
-              >
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">&ldquo;{t.quote}&rdquo;</p>
-                <div className="flex items-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  <div className="w-9 h-9 rounded-full bg-gradient-to-br from-indigo-500 to-cyan-500 text-white font-bold text-xs flex items-center justify-center">
-                    {t.name
-                      .split(' ')
-                      .map((n) => n[0])
-                      .join('')}
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white">{t.name}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">{t.role}</p>
+            {testimonials.map((t, idx) => (
+              <RevealOnScroll key={t.name} delayMs={idx * 75}>
+                <div className="h-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-6 flex flex-col justify-between gap-5 hover:border-indigo-500/40 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200">
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">&ldquo;{t.quote}&rdquo;</p>
+                  <div className="flex items-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <div className="w-9 h-9 rounded-full bg-gradient-to-br from-indigo-500 to-cyan-500 text-white font-bold text-xs flex items-center justify-center">
+                      {t.name
+                        .split(' ')
+                        .map((n) => n[0])
+                        .join('')}
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">{t.name}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{t.role}</p>
+                    </div>
                   </div>
                 </div>
-              </div>
+              </RevealOnScroll>
             ))}
           </div>
         </div>
