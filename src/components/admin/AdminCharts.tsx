@@ -79,7 +79,10 @@ export function AdminCharts() {
               <button
                 key={r}
                 type="button"
-                onClick={() => setRange(r)}
+                onClick={() => {
+                  setRange(r);
+                  setHoverIdx(null);
+                }}
                 className={`px-2.5 py-1 rounded-lg text-xs font-semibold uppercase transition ${
                   range === r
                     ? 'bg-indigo-600 text-white shadow-sm'
@@ -95,16 +98,31 @@ export function AdminCharts() {
 
       {/* Graphic SVG Area Chart */}
       <div className="relative pt-2 border-t border-slate-100 dark:border-slate-800/80">
-        {hoverIdx !== null && points[hoverIdx] && (
-          <div className="mb-2 inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-slate-900 dark:bg-indigo-600 text-white text-xs font-semibold shadow-sm">
-            <span>{points[hoverIdx].label}:</span>
-            <span className="font-mono">
-              {metric === 'revenue' ? `$${points[hoverIdx].value.toLocaleString()}` : `${points[hoverIdx].value.toLocaleString()} sites`}
+        {/* Fixed-height status strip prevents layout shift and hover flicker */}
+        <div className="h-8 mb-1 flex items-center">
+          {hoverIdx !== null && points[hoverIdx] ? (
+            <div className="pointer-events-none inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-slate-900 dark:bg-indigo-600 text-white text-xs font-semibold shadow-sm">
+              <span>{points[hoverIdx].label}:</span>
+              <span className="font-mono">
+                {metric === 'revenue'
+                  ? `$${points[hoverIdx].value.toLocaleString()}`
+                  : `${points[hoverIdx].value.toLocaleString()} sites`}
+              </span>
+            </div>
+          ) : (
+            <span className="text-[11px] font-medium text-slate-400">
+              Hover over chart points to inspect telemetry
             </span>
-          </div>
-        )}
+          )}
+        </div>
 
-        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-48 overflow-visible" role="img" aria-label="Growth area chart">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full h-48 overflow-visible select-none"
+          role="img"
+          aria-label="Growth area chart"
+          onMouseLeave={() => setHoverIdx(null)}
+        >
           <defs>
             <linearGradient id="areaGradBlue" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={metric === 'revenue' ? '#10B981' : '#6366F1'} stopOpacity="0.38" />
@@ -123,13 +141,13 @@ export function AdminCharts() {
                 x2={width - padX}
                 y2={y}
                 stroke="currentColor"
-                className="text-slate-200 dark:text-slate-800"
+                className="text-slate-200 dark:text-slate-800 pointer-events-none"
                 strokeDasharray="4 4"
               />
             );
           })}
 
-          <path d={areaPath} fill="url(#areaGradBlue)" />
+          <path d={areaPath} fill="url(#areaGradBlue)" className="pointer-events-none" />
           <path
             d={linePath}
             fill="none"
@@ -137,34 +155,57 @@ export function AdminCharts() {
             strokeWidth="3"
             strokeLinecap="round"
             strokeLinejoin="round"
+            className="pointer-events-none"
           />
 
-          {points.map((p, idx) => (
-            <g
-              key={p.label}
-              onMouseEnter={() => setHoverIdx(idx)}
-              onMouseLeave={() => setHoverIdx(null)}
-              className="cursor-pointer"
-            >
-              <circle cx={p.x} cy={p.y} r="14" fill="transparent" />
-              <circle
-                cx={p.x}
-                cy={p.y}
-                r={hoverIdx === idx ? '6' : '4'}
-                fill={metric === 'revenue' ? '#10B981' : '#4F46E5'}
-                stroke="#ffffff"
-                strokeWidth="2"
-              />
-              <text
-                x={p.x}
-                y={height - 2}
-                textAnchor="middle"
-                className="fill-slate-500 dark:fill-slate-400 text-[11px] font-semibold"
-              >
-                {p.label}
-              </text>
-            </g>
-          ))}
+          {hoverIdx !== null && points[hoverIdx] && (
+            <line
+              x1={points[hoverIdx].x}
+              y1={padY}
+              x2={points[hoverIdx].x}
+              y2={height - padY}
+              stroke={metric === 'revenue' ? '#10B981' : '#6366F1'}
+              strokeWidth="1.5"
+              strokeDasharray="3 3"
+              strokeOpacity="0.5"
+              className="pointer-events-none"
+            />
+          )}
+
+          {points.map((p, idx) => {
+            const prevX = idx === 0 ? 0 : (points[idx - 1].x + p.x) / 2;
+            const nextX = idx === points.length - 1 ? width : (p.x + points[idx + 1].x) / 2;
+            return (
+              <g key={p.label}>
+                <circle
+                  cx={p.x}
+                  cy={p.y}
+                  r={hoverIdx === idx ? '6' : '4'}
+                  fill={metric === 'revenue' ? '#10B981' : '#4F46E5'}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  className="pointer-events-none"
+                />
+                <text
+                  x={p.x}
+                  y={height - 2}
+                  textAnchor="middle"
+                  className="fill-slate-500 dark:fill-slate-400 text-[11px] font-semibold pointer-events-none"
+                >
+                  {p.label}
+                </text>
+                <rect
+                  x={prevX}
+                  y={0}
+                  width={Math.max(nextX - prevX, 1)}
+                  height={height}
+                  fill="transparent"
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoverIdx(idx)}
+                />
+              </g>
+            );
+          })}
         </svg>
       </div>
     </div>
