@@ -5,25 +5,26 @@ import { usePathname } from 'next/navigation';
 import { AdminDashboard } from '@/components/admin/AdminDashboard';
 
 /**
- * Static fallback router for setup.freehostinghub.com when served without Cloudflare Pages Functions.
- * On setup.freehostinghub.com/, renders the Admin Console directly while keeping the main site untouched.
+ * Client-side fallback router for setup.freehostinghub.com when served without an edge worker.
+ * If the Cloudflare edge worker already served /admin/index.html, skips duplicate rendering.
  */
 export function SetupHostGate() {
   const pathname = usePathname();
-  const [isSetupHostRoot, setIsSetupHostRoot] = useState(false);
+  const [shouldRenderFallback, setShouldRenderFallback] = useState(false);
 
   useEffect(() => {
     try {
       const host = window.location.hostname.toLowerCase();
       const isSetupDomain = host === 'setup.freehostinghub.com' || host.startsWith('setup.');
       const isRootPath = pathname === '/' || pathname === '';
-      setIsSetupHostRoot(isSetupDomain && isRootPath);
+      const edgeAlreadyServedAdmin = document.title.startsWith('Admin Console');
+      setShouldRenderFallback(isSetupDomain && isRootPath && !edgeAlreadyServedAdmin);
     } catch {
-      setIsSetupHostRoot(false);
+      setShouldRenderFallback(false);
     }
   }, [pathname]);
 
-  if (!isSetupHostRoot) return null;
+  if (!shouldRenderFallback) return null;
 
   return <AdminDashboard />;
 }
