@@ -526,11 +526,11 @@ export function AdminSettingsPanel({
           >
             <span className="font-semibold">
               {emailProviderReady
-                ? 'Edge Email OTP Delivery Active (Resend / Brevo API Secret Connected)'
-                : 'Email OTP & Verification waiting for RESEND_API_KEY or BREVO_API_KEY in Cloudflare Secrets'}
+                ? 'Cloudflare Native Email OTP Delivery Active (Zero 3rd-Party)'
+                : 'Enable Email Sending on freehostinghub.com in Cloudflare Dashboard → Email Service'}
             </span>
             <span className="font-mono text-[11px]">
-              {emailProviderReady ? 'OTP Live' : 'Optional Secret'}
+              {emailProviderReady ? 'CF Email Live' : 'Pending Onboard'}
             </span>
           </div>
 

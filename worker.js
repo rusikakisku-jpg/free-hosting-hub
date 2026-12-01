@@ -167,7 +167,11 @@ async function ensureD1Schema(db) {
 }
 
 function hasEmailProvider(env) {
-  return Boolean(String(env.RESEND_API_KEY || env.BREVO_API_KEY || '').trim());
+  return Boolean(
+    (env.EMAIL && typeof env.EMAIL.send === 'function') ||
+      (env.SEND_EMAIL && typeof env.SEND_EMAIL.send === 'function') ||
+      String(env.RESEND_API_KEY || env.BREVO_API_KEY || '').trim(),
+  );
 }
 
 function generateOtp6() {
@@ -221,6 +225,42 @@ async function consumeEmailOtp(db, email, purpose, code) {
 async function sendTransactionalEmail(env, settings, { to, subject, html, text }) {
   const brand = String(settings?.brandName || 'Free Hosting Hub').trim();
   const fromEmail = String(env.EMAIL_FROM || settings?.smtpFromEmail || 'noreply@freehostinghub.com').trim();
+  const cfEmail = env.EMAIL && typeof env.EMAIL.send === 'function' ? env.EMAIL : env.SEND_EMAIL;
+
+  // Priority 1: Native Cloudflare Workers Email Service (zero 3rd party)
+  if (cfEmail && typeof cfEmail.send === 'function') {
+    try {
+      await cfEmail.send({
+        from: fromEmail,
+        to,
+        subject,
+        text,
+        html,
+      });
+      return { ok: true };
+    } catch (primaryErr) {
+      const msg = String(primaryErr?.message || primaryErr || '');
+      if (/object|email|textBody|htmlBody|array|schema|invalid/i.test(msg)) {
+        try {
+          await cfEmail.send({
+            from: { email: fromEmail, name: brand },
+            to: [{ email: to }],
+            subject,
+            textBody: text,
+            htmlBody: html,
+          });
+          return { ok: true };
+        } catch (fallbackErr) {
+          return {
+            ok: false,
+            error: `Cloudflare Email Service error: ${fallbackErr?.message || msg}`,
+          };
+        }
+      }
+      return { ok: false, error: `Cloudflare Email Service error: ${msg}` };
+    }
+  }
+
   const resendKey = String(env.RESEND_API_KEY || '').trim();
   const brevoKey = String(env.BREVO_API_KEY || '').trim();
 
@@ -268,7 +308,7 @@ async function sendTransactionalEmail(env, settings, { to, subject, html, text }
     return { ok: true };
   }
 
-  return { ok: false, error: 'RESEND_API_KEY or BREVO_API_KEY is not configured in Cloudflare Secrets.' };
+  return { ok: false, error: 'Cloudflare Email Service binding (EMAIL) is not active yet. Enable Email Service in Cloudflare Dashboard.' };
 }
 
 function buildAuthEmailTemplate({ brand, title, intro, otp, actionUrl, actionLabel }) {
@@ -993,7 +1033,7 @@ async function handleUserAuthApi(request, env, url) {
         {
           ok: false,
           emailConfigured: false,
-          error: 'Password reset emails require RESEND_API_KEY or BREVO_API_KEY in Cloudflare Variables & Secrets.',
+          error: 'Password reset emails require Cloudflare Email Service (EMAIL binding) to be active.',
         },
         503,
       );
@@ -1034,7 +1074,7 @@ async function handleUserAuthApi(request, env, url) {
         {
           ok: false,
           emailConfigured: false,
-          error: 'Password reset requires email OTP delivery (configure RESEND_API_KEY or BREVO_API_KEY in Cloudflare Secrets).',
+          error: 'Password reset requires Cloudflare Email Service (EMAIL binding) for OTP delivery.',
         },
         503,
       );

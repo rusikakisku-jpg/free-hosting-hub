@@ -2,8 +2,13 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "free-hosting-hub",
   "main": "worker.js",
-  "compatibility_date": "2026-01-01",
+  "compatibility_date": "2026-11-30",
   "keep_vars": true,
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
