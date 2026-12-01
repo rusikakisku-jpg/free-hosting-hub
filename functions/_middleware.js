@@ -343,6 +343,7 @@ function buildAuthEmailTemplate({ brand, title, intro, otp, actionUrl, actionLab
 }
 
 function buildAccountActiveEmailTemplate({ brand, name, email, domain, plan, controlPanelHost, portalUrl }) {
+  const domainLabel = domain && String(domain).trim() ? domain : 'Not created yet (create in Client Panel)';
   return {
     html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:28px;background:#0f172a;color:#e2e8f0;border-radius:16px;border:1px solid #1e293b;">
       <p style="font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:#34d399;font-weight:700;margin:0 0 8px;">${brand} &bull; Account Active</p>
@@ -350,7 +351,7 @@ function buildAccountActiveEmailTemplate({ brand, name, email, domain, plan, con
       <p style="font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 20px;">Your email address has been verified and your free hosting account is now <strong>Active</strong>.</p>
       <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-bottom:20px;">
         <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Account Email:</strong> ${email}</p>
-        <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Primary Domain:</strong> <span style="color:#34d399;font-family:monospace;">${domain}</span></p>
+        <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Primary Domain:</strong> <span style="color:#34d399;font-family:monospace;">${domainLabel}</span></p>
         <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Active Plan:</strong> ${plan}</p>
         <p style="margin:0;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Control Panel:</strong> <span style="font-family:monospace;">${controlPanelHost}</span></p>
       </div>
@@ -363,7 +364,7 @@ function buildAccountActiveEmailTemplate({ brand, name, email, domain, plan, con
       </table>
       <p style="font-size:12px;color:#64748b;margin:20px 0 0;text-align:center;">Thank you for choosing ${brand}. Zero forced ads &bull; Free SSL included.</p>
     </div>`,
-    text: `${brand} — Account Active!\n\nHi ${name},\nYour email has been verified and your hosting account is now Active.\n\nAccount Email: ${email}\nPrimary Domain: ${domain}\nActive Plan: ${plan}\nControl Panel: ${controlPanelHost}\n\nOpen Client Portal: ${portalUrl}`,
+    text: `${brand} — Account Active!\n\nHi ${name},\nYour email has been verified and your hosting account is now Active.\n\nAccount Email: ${email}\nPrimary Domain: ${domainLabel}\nActive Plan: ${plan}\nControl Panel: ${controlPanelHost}\n\nOpen Client Portal: ${portalUrl}`,
   };
 }
 
@@ -512,14 +513,14 @@ async function handleContactApi(request, env) {
   }
 }
 
-async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmail, verifiedName, settings) {
+async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmail, verifiedName, _settings) {
   const signedInAt = new Date().toISOString();
   const rawName = verifiedEmail.split('@')[0].replace(/[._-]/g, ' ');
   const displayName = verifiedName || rawName.charAt(0).toUpperCase() + rawName.slice(1);
   let userSession = {
     name: displayName,
     email: verifiedEmail,
-    domain: buildUserSubdomain(verifiedEmail, settings?.freeSubdomainList),
+    domain: '',
     plan: 'Free Forever',
     provider: 'google',
     signedInAt,
@@ -845,7 +846,7 @@ async function handleUserAuthApi(request, env, url) {
     const emailProviderReady = hasEmailProvider(env);
     const shouldVerifyEmail = emailProviderReady && settings.requireEmailVerification !== false;
     const id = `usr-${Date.now().toString().slice(-6)}`;
-    const domain = buildUserSubdomain(email, settings.freeSubdomainList);
+    const domain = '';
     const passwordHash = await hashPasswordPBKDF2(password);
     const createdAt = new Date().toISOString();
 
@@ -1245,6 +1246,12 @@ async function handleClientWorkspaceApi(request, env, url) {
       )
       .bind(userEmail, JSON.stringify(workspace), new Date().toISOString())
       .run();
+    const primaryDomain = Array.isArray(workspace.domains)
+      ? String(
+          (workspace.domains.find((d) => d && d.type === 'primary') || workspace.domains[0])?.domain || '',
+        ).trim()
+      : '';
+    await db.prepare('UPDATE auth_users SET domain = ? WHERE email = ?').bind(primaryDomain, userEmail).run();
     return jsonResponse({ ok: true, dbConnected: true });
   }
 

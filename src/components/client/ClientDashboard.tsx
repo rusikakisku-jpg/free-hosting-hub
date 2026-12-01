@@ -1,22 +1,30 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
   AppWindow,
+  ArrowUp,
   Check,
   CheckCircle2,
   ChevronRight,
+  Clock,
   Code2,
   Copy,
   Cpu,
   CreditCard,
+  Crown,
   Database,
+  Download,
+  Edit3,
   ExternalLink,
   FileCode2,
   FilePlus2,
+  FileText,
+  Folder,
   FolderOpen,
+  FolderPlus,
   Globe,
   HardDrive,
   KeyRound,
@@ -34,11 +42,13 @@ import {
   Search,
   Send,
   Server,
+  Shield,
   ShieldCheck,
   Sparkles,
   Sun,
   Terminal,
   Trash2,
+  Upload,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -88,6 +98,7 @@ interface DatabaseEntry {
 interface VirtualFile {
   id: string;
   path: string;
+  isFolder?: boolean;
   sizeBytes: number;
   updatedAt: string;
   content: string;
@@ -111,11 +122,13 @@ type DashboardTab =
   | 'databases'
   | 'files'
   | 'support'
+  | 'plans'
   | 'account';
 
 interface ClientDashboardProps {
   session: ClientSession;
   onSignOut: () => Promise<void> | void;
+  onPrimaryDomainChange?: (domain: string) => void;
 }
 
 const APP_CATALOG = [
@@ -198,6 +211,29 @@ function sanitizeSlug(input: string, fallback = 'site'): string {
   return cleaned || fallback;
 }
 
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function normalizePath(path: string): string {
+  const cleaned = `/${path.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '')}`;
+  return cleaned === '/' ? '/htdocs' : cleaned;
+}
+
+function getParentPath(path: string): string {
+  const idx = path.lastIndexOf('/');
+  if (idx <= 0) return '/htdocs';
+  return path.slice(0, idx) || '/htdocs';
+}
+
+function getBaseName(path: string): string {
+  const idx = path.lastIndexOf('/');
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
+
 function buildDefaultWorkspace(
   session: ClientSession,
   mysqlPrefix: string,
@@ -205,21 +241,23 @@ function buildDefaultWorkspace(
 ): ClientWorkspace {
   const safePrefix = sanitizeSlug(mysqlPrefix || 'fhh', 'fhh').slice(0, 8);
   const userSlug = sanitizeSlug(session.email.split('@')[0] || 'user', 'user').slice(0, 10);
-  const primaryDomain = session.domain || `${userSlug}.freehostinghub.com`;
+  const existingDomain = String(session.domain || '').trim();
   const nowIso = new Date().toISOString();
 
   return {
-    domains: [
-      {
-        id: 'dom-primary',
-        domain: primaryDomain,
-        type: 'primary',
-        ssl: true,
-        status: 'Active',
-        rootPath: '/htdocs',
-        createdAt: session.signedInAt || nowIso,
-      },
-    ],
+    domains: existingDomain
+      ? [
+          {
+            id: 'dom-primary',
+            domain: existingDomain,
+            type: 'primary',
+            ssl: true,
+            status: 'Active',
+            rootPath: '/htdocs',
+            createdAt: session.signedInAt || nowIso,
+          },
+        ]
+      : [],
     apps: [],
     databases: [
       {
@@ -235,23 +273,46 @@ function buildDefaultWorkspace(
     phpExtensions: { ...DEFAULT_PHP_EXTENSIONS },
     files: [
       {
+        id: 'dir-css',
+        path: '/htdocs/css',
+        isFolder: true,
+        sizeBytes: 0,
+        updatedAt: nowIso,
+        content: '',
+      },
+      {
+        id: 'dir-assets',
+        path: '/htdocs/assets',
+        isFolder: true,
+        sizeBytes: 0,
+        updatedAt: nowIso,
+        content: '',
+      },
+      {
+        id: 'file-css',
+        path: '/htdocs/css/style.css',
+        sizeBytes: 164,
+        updatedAt: nowIso,
+        content: `body {\n  margin: 0;\n  font-family: system-ui, -apple-system, sans-serif;\n  background: #0f172a;\n  color: #f8fafc;\n}\n`,
+      },
+      {
         id: 'file-index',
         path: '/htdocs/index.php',
         sizeBytes: 428,
         updatedAt: nowIso,
-        content: `<?php\n// Welcome to ${primaryDomain}\nheader('Content-Type: text/html; charset=UTF-8');\n?>\n<!DOCTYPE html>\n<html>\n  <head><title>${primaryDomain} — Live on Free Hosting Hub</title></head>\n  <body style="font-family:system-ui;padding:48px;background:#0f172a;color:#e2e8f0;">\n    <h1>${primaryDomain} is live!</h1>\n    <p>PHP Version: <?php echo phpversion(); ?></p>\n  </body>\n</html>\n`,
+        content: `<?php\n// Free Hosting Hub Starter Page\nheader('Content-Type: text/html; charset=UTF-8');\n?>\n<!DOCTYPE html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <title>${existingDomain || 'Welcome — Free Hosting Hub'}</title>\n    <link rel="stylesheet" href="/css/style.css" />\n  </head>\n  <body style="padding:48px;">\n    <h1>Your Hosting Space Is Ready!</h1>\n    <p>PHP Version: <?php echo phpversion(); ?></p>\n  </body>\n</html>\n`,
       },
       {
         id: 'file-htaccess',
         path: '/htdocs/.htaccess',
-        sizeBytes: 186,
+        sizeBytes: 128,
         updatedAt: nowIso,
         content: `RewriteEngine On\nRewriteCond %{HTTPS} !=on\nRewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]\nOptions -Indexes\n`,
       },
       {
         id: 'file-robots',
         path: '/htdocs/robots.txt',
-        sizeBytes: 48,
+        sizeBytes: 26,
         updatedAt: nowIso,
         content: `User-agent: *\nAllow: /\n`,
       },
@@ -267,7 +328,7 @@ function normalizeWorkspace(
 ): ClientWorkspace {
   if (!raw || typeof raw !== 'object') return fallback;
   return {
-    domains: Array.isArray(raw.domains) && raw.domains.length > 0 ? raw.domains : fallback.domains,
+    domains: Array.isArray(raw.domains) ? raw.domains : fallback.domains,
     apps: Array.isArray(raw.apps) ? raw.apps : fallback.apps,
     databases: Array.isArray(raw.databases) ? raw.databases : fallback.databases,
     phpVersion: typeof raw.phpVersion === 'string' && raw.phpVersion ? raw.phpVersion : fallback.phpVersion,
@@ -281,7 +342,11 @@ function normalizeWorkspace(
   };
 }
 
-export default function ClientDashboard({ session, onSignOut }: ClientDashboardProps) {
+export default function ClientDashboard({
+  session,
+  onSignOut,
+  onPrimaryDomainChange,
+}: ClientDashboardProps) {
   const { store } = useSiteStore();
   const { theme, toggleTheme, mounted: themeMounted } = useTheme();
   const settings = store.settings;
@@ -319,21 +384,29 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     subdomainOptions[0] || 'freehostinghub.com'
   );
 
-  // App installer modal/form state
+  // App installer form state
   const [installingAppId, setInstallingAppId] = useState<string | null>(null);
-  const [appTargetDomain, setAppTargetDomain] = useState(session.domain);
+  const [appTargetDomain, setAppTargetDomain] = useState('');
   const [appSubPath, setAppSubPath] = useState('');
 
   // Database form state
   const [newDbSuffix, setNewDbSuffix] = useState('');
 
   // File manager state
-  const [selectedFileId, setSelectedFileId] = useState<string>('file-index');
+  const [currentDir, setCurrentDir] = useState('/htdocs');
+  const [fileSearch, setFileSearch] = useState('');
+  const [editingFileId, setEditingFileId] = useState<string | null>(null);
   const [fileDraftContent, setFileDraftContent] = useState<string>('');
-  const [newFileName, setNewFileName] = useState('');
-  const [showNewFileInput, setShowNewFileInput] = useState(false);
+  const [createItemMode, setCreateItemMode] = useState<'none' | 'file' | 'folder'>('none');
+  const [newItemName, setNewItemName] = useState('');
+  const [renamingFileId, setRenamingFileId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   // Support ticket state
+  const [ticketFilter, setTicketFilter] = useState<'all' | AdminTicket['status']>('all');
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [showNewTicketModal, setShowNewTicketModal] = useState(false);
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketCategory, setTicketCategory] = useState<AdminTicket['category']>('DNS & Domains');
   const [ticketPriority, setTicketPriority] = useState<AdminTicket['priority']>('medium');
@@ -341,6 +414,9 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
   const [activeTicketId, setActiveTicketId] = useState<string | null>(null);
   const [ticketReplyText, setTicketReplyText] = useState('');
   const [submittingTicket, setSubmittingTicket] = useState(false);
+
+  // Plans billing toggle
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('yearly');
 
   // Security / Password state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -380,7 +456,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
         const cachedTickets = localStorage.getItem(ticketsFallbackKey);
         if (cachedTickets) localTickets = JSON.parse(cachedTickets) as AdminTicket[];
       } catch {
-        // Ignore storage read errors
+        // Ignore storage errors
       }
 
       try {
@@ -404,7 +480,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
           return;
         }
       } catch {
-        // Fallback to local state when static dev server has no /api worker
+        // Fallback for offline preview
       }
 
       if (!cancelled) {
@@ -421,21 +497,33 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     };
   }, [defaultWorkspace, storageKey, ticketsFallbackKey]);
 
-  const selectedFile = useMemo(
-    () => workspace.files.find((f) => f.id === selectedFileId) || workspace.files[0] || null,
-    [workspace.files, selectedFileId]
+  const primaryDomain = useMemo(() => {
+    const entry = workspace.domains.find((d) => d.type === 'primary') || workspace.domains[0];
+    return entry?.domain || '';
+  }, [workspace.domains]);
+
+  const editingFile = useMemo(
+    () => workspace.files.find((f) => f.id === editingFileId && !f.isFolder) || null,
+    [workspace.files, editingFileId]
   );
 
   useEffect(() => {
-    if (selectedFile) {
-      setFileDraftContent(selectedFile.content);
+    if (editingFile) {
+      setFileDraftContent(editingFile.content);
     }
-  }, [selectedFile]);
+  }, [editingFile]);
 
   const persistWorkspace = async (next: ClientWorkspace, successMessage?: string) => {
     const stamped: ClientWorkspace = { ...next, updatedAt: new Date().toISOString() };
     setWorkspace(stamped);
     setSyncState('saving');
+
+    const nextPrimary =
+      (stamped.domains.find((d) => d.type === 'primary') || stamped.domains[0])?.domain || '';
+    if (onPrimaryDomainChange) {
+      onPrimaryDomainChange(nextPrimary);
+    }
+
     try {
       localStorage.setItem(storageKey, JSON.stringify(stamped));
     } catch {
@@ -463,6 +551,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     if (successMessage) showToast(successMessage);
   };
 
+  // Domain handlers
   const handleAddDomain = async (e: React.FormEvent) => {
     e.preventDefault();
     const rawInput = newDomainInput.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
@@ -486,21 +575,30 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
       return;
     }
 
+    const isFirstDomain = workspace.domains.length === 0;
     const newEntry: DomainEntry = {
       id: `dom-${Date.now()}`,
       domain: fullDomain,
-      type: newDomainMode === 'subdomain' ? 'subdomain' : 'custom',
+      type: isFirstDomain ? 'primary' : newDomainMode === 'subdomain' ? 'subdomain' : 'custom',
       ssl: newDomainMode === 'subdomain',
       status: newDomainMode === 'subdomain' ? 'Active' : 'Pending DNS',
-      rootPath: `/htdocs/${fullDomain}`,
+      rootPath: isFirstDomain ? '/htdocs' : `/htdocs/${fullDomain}`,
       createdAt: new Date().toISOString(),
     };
 
     setNewDomainInput('');
     await persistWorkspace(
       { ...workspace, domains: [...workspace.domains, newEntry] },
-      `${fullDomain} added to your hosting account.`
+      `${fullDomain} created and linked to your account.`
     );
+  };
+
+  const handleSetPrimaryDomain = async (domainId: string) => {
+    const updated = workspace.domains.map((d) => ({
+      ...d,
+      type: (d.id === domainId ? 'primary' : d.domain.endsWith('.com') || !subdomainOptions.some((s) => d.domain.endsWith(s)) ? 'custom' : 'subdomain') as DomainEntry['type'],
+    }));
+    await persistWorkspace({ ...workspace, domains: updated }, 'Primary website updated.');
   };
 
   const handleToggleSsl = async (domainId: string) => {
@@ -512,30 +610,37 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
 
   const handleRemoveDomain = async (domainId: string) => {
     const target = workspace.domains.find((d) => d.id === domainId);
-    if (!target || target.type === 'primary') return;
-    await persistWorkspace(
-      { ...workspace, domains: workspace.domains.filter((d) => d.id !== domainId) },
-      `${target.domain} removed.`
-    );
+    if (!target) return;
+    const remaining = workspace.domains.filter((d) => d.id !== domainId);
+    if (target.type === 'primary' && remaining.length > 0) {
+      remaining[0] = { ...remaining[0], type: 'primary' };
+    }
+    await persistWorkspace({ ...workspace, domains: remaining }, `${target.domain} removed.`);
   };
 
+  // App handlers
   const handleDeployApp = async (e: React.FormEvent) => {
     e.preventDefault();
     const catalogItem = APP_CATALOG.find((a) => a.id === installingAppId);
     if (!catalogItem) return;
 
+    const targetDomain = appTargetDomain || workspace.domains[0]?.domain || '';
+    if (!targetDomain) {
+      showToast('Please create a subdomain or custom domain first in Websites & Domains.', 'err');
+      return;
+    }
+
     const cleanPath = appSubPath.trim()
       ? `/${appSubPath.trim().replace(/^\/+|\/+$/g, '')}`
       : catalogItem.defaultPath;
-    const domain = appTargetDomain || workspace.domains[0]?.domain || session.domain;
 
     const deployed: InstalledApp = {
       id: `app-${Date.now()}`,
       name: catalogItem.name,
       version: catalogItem.version,
-      domain,
+      domain: targetDomain,
       path: cleanPath,
-      adminUrl: `https://${domain}${cleanPath === '/' ? catalogItem.adminSuffix : `${cleanPath}/admin`}`,
+      adminUrl: `https://${targetDomain}${cleanPath === '/' ? catalogItem.adminSuffix : `${cleanPath}/admin`}`,
       status: 'Running',
       installedAt: new Date().toISOString(),
     };
@@ -544,7 +649,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     setAppSubPath('');
     await persistWorkspace(
       { ...workspace, apps: [deployed, ...workspace.apps] },
-      `${catalogItem.name} deployed on ${domain}${cleanPath}.`
+      `${catalogItem.name} deployed on ${targetDomain}${cleanPath}.`
     );
   };
 
@@ -556,11 +661,12 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     );
   };
 
+  // Database handlers
   const handleCreateDatabase = async (e: React.FormEvent) => {
     e.preventDefault();
     const maxDb = parseInt(String(settings.freeMysqlDatabases), 10) || 2;
     if (workspace.databases.length >= maxDb) {
-      showToast(`Free plan limit reached (${maxDb} MySQL databases). Upgrade for unlimited DBs.`, 'err');
+      showToast(`Free plan limit reached (${maxDb} MySQL databases). Check Plans for more.`, 'err');
       return;
     }
 
@@ -595,10 +701,100 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     );
   };
 
+  // Proper File Manager computations & handlers
+  const directoryItems = useMemo(() => {
+    const items = workspace.files.filter((f) => getParentPath(f.path) === currentDir && f.path !== currentDir);
+    const filtered = fileSearch.trim()
+      ? items.filter((f) => getBaseName(f.path).toLowerCase().includes(fileSearch.trim().toLowerCase()))
+      : items;
+    return filtered.sort((a, b) => {
+      if (Boolean(a.isFolder) !== Boolean(b.isFolder)) {
+        return a.isFolder ? -1 : 1;
+      }
+      return getBaseName(a.path).localeCompare(getBaseName(b.path));
+    });
+  }, [workspace.files, currentDir, fileSearch]);
+
+  const breadcrumbs = useMemo(() => {
+    const parts = currentDir.split('/').filter(Boolean);
+    return parts.map((part, idx) => ({
+      label: part,
+      path: `/${parts.slice(0, idx + 1).join('/')}`,
+    }));
+  }, [currentDir]);
+
+  const handleCreateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawName = newItemName.trim().replace(/[/\\]/g, '').replace(/\.\./g, '');
+    if (!rawName) {
+      showToast('Enter a valid name.', 'err');
+      return;
+    }
+    const targetPath = normalizePath(`${currentDir}/${rawName}`);
+    if (workspace.files.some((f) => f.path.toLowerCase() === targetPath.toLowerCase())) {
+      showToast('An item with that name already exists in this folder.', 'err');
+      return;
+    }
+
+    const isFolder = createItemMode === 'folder';
+    const created: VirtualFile = {
+      id: `${isFolder ? 'dir' : 'file'}-${Date.now()}`,
+      path: targetPath,
+      isFolder,
+      sizeBytes: isFolder ? 0 : 48,
+      updatedAt: new Date().toISOString(),
+      content: isFolder ? '' : `<!-- ${rawName} -->\n<h1>Created in ${currentDir}</h1>\n`,
+    };
+
+    setNewItemName('');
+    setCreateItemMode('none');
+    if (!isFolder) {
+      setEditingFileId(created.id);
+    }
+    await persistWorkspace(
+      { ...workspace, files: [...workspace.files, created] },
+      `${isFolder ? 'Folder' : 'File'} ${rawName} created.`
+    );
+  };
+
+  const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 512 * 1024) {
+      showToast('Browser File Manager uploads are limited to 512 KB. Use FTPS for larger files.', 'err');
+      return;
+    }
+    try {
+      const content = await file.text();
+      const targetPath = normalizePath(`${currentDir}/${file.name.replace(/[/\\]/g, '')}`);
+      const existing = workspace.files.find((f) => f.path.toLowerCase() === targetPath.toLowerCase());
+      const nowIso = new Date().toISOString();
+      const updatedFiles = existing
+        ? workspace.files.map((f) =>
+            f.id === existing.id ? { ...f, content, sizeBytes: file.size, updatedAt: nowIso } : f
+          )
+        : [
+            ...workspace.files,
+            {
+              id: `file-${Date.now()}`,
+              path: targetPath,
+              isFolder: false,
+              sizeBytes: file.size,
+              updatedAt: nowIso,
+              content,
+            },
+          ];
+      await persistWorkspace({ ...workspace, files: updatedFiles }, `Uploaded ${file.name} to ${currentDir}`);
+    } catch {
+      showToast('Could not read uploaded file as text/code.', 'err');
+    }
+  };
+
   const handleSaveFile = async () => {
-    if (!selectedFile) return;
+    if (!editingFile) return;
     const updatedFiles = workspace.files.map((f) =>
-      f.id === selectedFile.id
+      f.id === editingFile.id
         ? {
             ...f,
             content: fileDraftContent,
@@ -607,45 +803,66 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
           }
         : f
     );
-    await persistWorkspace({ ...workspace, files: updatedFiles }, `Saved ${selectedFile.path}`);
+    await persistWorkspace({ ...workspace, files: updatedFiles }, `Saved ${editingFile.path}`);
   };
 
-  const handleCreateFile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = newFileName.trim().replace(/^\/+/, '');
-    if (!cleanName || cleanName.includes('..')) {
-      showToast('Enter a valid filename like htdocs/about.html', 'err');
+  const handleConfirmRename = async (item: VirtualFile) => {
+    const cleanNewName = renameDraft.trim().replace(/[/\\]/g, '').replace(/\.\./g, '');
+    if (!cleanNewName) {
+      setRenamingFileId(null);
       return;
     }
-    const normalizedPath = cleanName.startsWith('htdocs/') ? `/${cleanName}` : `/htdocs/${cleanName}`;
-    if (workspace.files.some((f) => f.path.toLowerCase() === normalizedPath.toLowerCase())) {
-      showToast('A file with that path already exists.', 'err');
+    const parent = getParentPath(item.path);
+    const nextPath = normalizePath(`${parent}/${cleanNewName}`);
+    if (
+      nextPath.toLowerCase() !== item.path.toLowerCase() &&
+      workspace.files.some((f) => f.path.toLowerCase() === nextPath.toLowerCase())
+    ) {
+      showToast('Name already exists in this directory.', 'err');
       return;
     }
 
-    const created: VirtualFile = {
-      id: `file-${Date.now()}`,
-      path: normalizedPath,
-      sizeBytes: 32,
-      updatedAt: new Date().toISOString(),
-      content: `<!-- ${normalizedPath} -->\n<h1>Ready on ${session.domain}</h1>\n`,
-    };
-    setNewFileName('');
-    setShowNewFileInput(false);
-    setSelectedFileId(created.id);
-    await persistWorkspace({ ...workspace, files: [...workspace.files, created] }, `Created ${normalizedPath}`);
+    const oldPrefix = `${item.path}/`;
+    const nextPrefix = `${nextPath}/`;
+    const updatedFiles = workspace.files.map((f) => {
+      if (f.id === item.id) return { ...f, path: nextPath, updatedAt: new Date().toISOString() };
+      if (item.isFolder && f.path.startsWith(oldPrefix)) {
+        return { ...f, path: `${nextPrefix}${f.path.slice(oldPrefix.length)}` };
+      }
+      return f;
+    });
+    setRenamingFileId(null);
+    await persistWorkspace({ ...workspace, files: updatedFiles }, `Renamed to ${cleanNewName}`);
   };
 
-  const handleDeleteFile = async (fileId: string) => {
-    if (workspace.files.length <= 1) {
-      showToast('Cannot remove the last file in htdocs.', 'err');
-      return;
-    }
-    const remaining = workspace.files.filter((f) => f.id !== fileId);
-    setSelectedFileId(remaining[0].id);
-    await persistWorkspace({ ...workspace, files: remaining }, 'File deleted.');
+  const handleDownloadFile = (file: VirtualFile) => {
+    const blob = new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = getBaseName(file.path);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
+  const handleDeleteFile = async (item: VirtualFile) => {
+    if (!item.isFolder && workspace.files.filter((f) => !f.isFolder).length <= 1) {
+      showToast('Keep at least one file in htdocs.', 'err');
+      return;
+    }
+    const prefix = `${item.path}/`;
+    const remaining = workspace.files.filter(
+      (f) => f.id !== item.id && !(item.isFolder && f.path.startsWith(prefix))
+    );
+    if (editingFileId === item.id) {
+      setEditingFileId(null);
+    }
+    await persistWorkspace({ ...workspace, files: remaining }, `Deleted ${getBaseName(item.path)}`);
+  };
+
+  // Support handlers
   const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ticketSubject.trim() || !ticketMessage.trim()) {
@@ -674,7 +891,8 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
         setActiveTicketId(data.ticket.id);
         setTicketSubject('');
         setTicketMessage('');
-        showToast('Support ticket submitted to engineering team.');
+        setShowNewTicketModal(false);
+        showToast('Support ticket submitted to our engineering team.');
         setSubmittingTicket(false);
         return;
       }
@@ -684,7 +902,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
         return;
       }
     } catch {
-      // Fallback for offline/static preview
+      // Offline preview fallback
     }
 
     const fallbackTicket: AdminTicket = {
@@ -713,14 +931,16 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     setActiveTicketId(fallbackTicket.id);
     setTicketSubject('');
     setTicketMessage('');
+    setShowNewTicketModal(false);
     setSubmittingTicket(false);
-    showToast('Support ticket saved.');
+    showToast('Support ticket created.');
   };
 
   const handleReplyTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTicketId || !ticketReplyText.trim()) return;
+    if (!activeTicket || !ticketReplyText.trim()) return;
     const text = ticketReplyText.trim();
+    const targetId = activeTicket.id;
     setTicketReplyText('');
 
     try {
@@ -728,14 +948,14 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ ticketId: activeTicketId, text }),
+        body: JSON.stringify({ ticketId: targetId, text }),
       });
       const data = await res.json();
       if (res.ok && data.ticket) {
-        const next = tickets.map((t) => (t.id === activeTicketId ? (data.ticket as AdminTicket) : t));
+        const next = tickets.map((t) => (t.id === targetId ? (data.ticket as AdminTicket) : t));
         setTickets(next);
         localStorage.setItem(ticketsFallbackKey, JSON.stringify(next));
-        showToast('Reply sent.');
+        showToast('Reply delivered.');
         return;
       }
     } catch {
@@ -743,7 +963,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     }
 
     const next = tickets.map((t) =>
-      t.id === activeTicketId
+      t.id === targetId
         ? {
             ...t,
             status: 'open' as const,
@@ -765,7 +985,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     } catch {
       // Ignore
     }
-    showToast('Reply recorded.');
+    showToast('Reply sent.');
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -811,37 +1031,84 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
     }
   };
 
-  const navItems: { id: DashboardTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: string }[] = [
+  const navItems: {
+    id: DashboardTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: string;
+  }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'domains', label: 'Websites & Domains', icon: Globe, badge: String(workspace.domains.length) },
+    {
+      id: 'domains',
+      label: 'Websites & Domains',
+      icon: Globe,
+      badge: workspace.domains.length > 0 ? String(workspace.domains.length) : undefined,
+    },
     { id: 'apps', label: '1-Click Apps', icon: AppWindow, badge: String(workspace.apps.length) },
     { id: 'databases', label: 'Databases & PHP', icon: Database, badge: `PHP ${workspace.phpVersion}` },
-    { id: 'files', label: 'Files & FTP', icon: FolderOpen, badge: String(workspace.files.length) },
+    {
+      id: 'files',
+      label: 'File Manager',
+      icon: FolderOpen,
+      badge: String(workspace.files.filter((f) => !f.isFolder).length),
+    },
     {
       id: 'support',
       label: 'Support Tickets',
       icon: LifeBuoy,
       badge: tickets.length > 0 ? String(tickets.length) : undefined,
     },
+    { id: 'plans', label: 'Plans', icon: Crown, badge: 'Upgrade' },
     { id: 'account', label: 'Account & Security', icon: ShieldCheck },
   ];
 
-  const activeTicket = tickets.find((t) => t.id === activeTicketId) || tickets[0] || null;
+  const filteredTickets = useMemo(() => {
+    return tickets.filter((t) => {
+      if (ticketFilter !== 'all' && t.status !== ticketFilter) return false;
+      if (ticketSearch.trim()) {
+        const q = ticketSearch.trim().toLowerCase();
+        return (
+          t.subject.toLowerCase().includes(q) ||
+          t.id.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [tickets, ticketFilter, ticketSearch]);
+
+  const activeTicket =
+    filteredTickets.find((t) => t.id === activeTicketId) ||
+    filteredTickets[0] ||
+    tickets[0] ||
+    null;
+
+  const ticketCounts = useMemo(
+    () => ({
+      total: tickets.length,
+      open: tickets.filter((t) => t.status === 'open').length,
+      inProgress: tickets.filter((t) => t.status === 'in_progress').length,
+      resolved: tickets.filter((t) => t.status === 'resolved').length,
+    }),
+    [tickets]
+  );
+
   const usedDiskMb = Math.round(
     24 +
       workspace.apps.length * 42 +
       workspace.databases.reduce((sum, d) => sum + (d.sizeMb || 0), 0) +
-      workspace.files.length * 0.2
+      workspace.files.reduce((sum, f) => sum + (f.sizeBytes || 0) / 1024, 0) * 0.05
   );
   const diskPercent = Math.min(92, Math.max(2, Math.round((usedDiskMb / 5120) * 100)));
 
   const filteredQuickCommands = [
-    { label: 'Add Custom Domain', tab: 'domains' as DashboardTab },
+    { label: 'Create Subdomain / Add Domain', tab: 'domains' as DashboardTab },
     { label: 'Install WordPress', tab: 'apps' as DashboardTab },
     { label: 'Create MySQL Database', tab: 'databases' as DashboardTab },
     { label: 'Switch PHP Version', tab: 'databases' as DashboardTab },
-    { label: 'Edit index.php / .htaccess', tab: 'files' as DashboardTab },
+    { label: 'Open File Manager (htdocs)', tab: 'files' as DashboardTab },
     { label: 'Open Support Ticket', tab: 'support' as DashboardTab },
+    { label: 'Compare Hosting Plans', tab: 'plans' as DashboardTab },
     { label: 'Change Account Password', tab: 'account' as DashboardTab },
   ].filter((item) => !searchQuery.trim() || item.label.toLowerCase().includes(searchQuery.toLowerCase()));
 
@@ -865,6 +1132,115 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
         </div>
       )}
 
+      {/* New Ticket Modal */}
+      {showNewTicketModal && (
+        <div className="fixed inset-0 z-[65] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateTicket}
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
+                  <MessageSquarePlus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold">Create Priority Support Ticket</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Average engineer response under 2 hours
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewTicketModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Subject
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={ticketSubject}
+                  onChange={(e) => setTicketSubject(e.target.value)}
+                  placeholder="e.g. Custom domain SSL pending or PHP memory adjustment"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    Department
+                  </label>
+                  <select
+                    value={ticketCategory}
+                    onChange={(e) => setTicketCategory(e.target.value as AdminTicket['category'])}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                  >
+                    <option value="DNS & Domains">DNS & Domains</option>
+                    <option value="WordPress & PHP">WordPress & PHP</option>
+                    <option value="Billing & Upgrade">Billing & Upgrade</option>
+                    <option value="Abuse Report">Abuse Report</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    Urgency
+                  </label>
+                  <select
+                    value={ticketPriority}
+                    onChange={(e) => setTicketPriority(e.target.value as AdminTicket['priority'])}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                  >
+                    <option value="low">Low Priority</option>
+                    <option value="medium">Medium Priority</option>
+                    <option value="high">High Priority</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Detailed Description
+                </label>
+                <textarea
+                  rows={5}
+                  required
+                  value={ticketMessage}
+                  onChange={(e) => setTicketMessage(e.target.value)}
+                  placeholder="Share domain name, steps, or error message so our engineers can solve it quickly..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowNewTicketModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submittingTicket}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-emerald-500/20"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {submittingTicket ? 'Submitting...' : 'Submit Ticket'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Mobile Drawer Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -873,7 +1249,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
         />
       )}
 
-      {/* Left Sidebar */}
+      {/* Left Sidebar (clean, without Active Hosting / Free Forever card) */}
       <aside
         className={`fixed inset-y-0 left-0 z-50 w-72 bg-slate-900 text-slate-100 border-r border-slate-800 flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
@@ -903,23 +1279,6 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
           </button>
         </div>
 
-        {/* Account Summary Pill */}
-        <div className="p-4 border-b border-slate-800/80">
-          <div className="rounded-xl bg-slate-800/70 border border-slate-700/70 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-400">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                Active Hosting
-              </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/20">
-                {session.plan}
-              </span>
-            </div>
-            <p className="text-xs font-bold text-white truncate mt-2">{session.domain}</p>
-            <p className="text-[11px] text-slate-400 truncate">{session.email}</p>
-          </div>
-        </div>
-
         {/* Navigation Links */}
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
           {navItems.map((item) => {
@@ -946,7 +1305,11 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                 {item.badge && (
                   <span
                     className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'
+                      item.id === 'plans'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : active
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-slate-800 text-slate-400'
                     }`}
                   >
                     {item.badge}
@@ -1005,13 +1368,13 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="relative hidden sm:block w-72">
+            <div className="relative hidden sm:block w-80">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Jump to tool (WordPress, PHP, SSL...)"
+                placeholder="Quick search (Subdomain, File Manager, PHP...)"
                 className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
               {searchQuery.trim() && filteredQuickCommands.length > 0 && (
@@ -1036,10 +1399,14 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
           </div>
 
           <div className="flex items-center gap-2.5">
-            <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-xs font-bold text-emerald-600 dark:text-emerald-400">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              AutoSSL Verified
-            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('plans')}
+              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 transition-colors"
+            >
+              <Crown className="w-3.5 h-3.5" />
+              {session.plan}
+            </button>
             {themeMounted && (
               <button
                 type="button"
@@ -1079,42 +1446,60 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
             </div>
           ) : (
             <>
-              {/* OVERVIEW TAB */}
+              {/* OVERVIEW TAB (Clean, without the Welcome Hero Card) */}
               {activeTab === 'overview' && (
                 <div className="space-y-6">
-                  {/* Hero Container Card */}
-                  <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950 text-white p-6 sm:p-7 border border-slate-800 shadow-xl relative overflow-hidden">
-                    <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5 relative z-10">
-                      <div className="space-y-2">
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/25 text-emerald-300 text-xs font-bold">
-                          <Sparkles className="w-3.5 h-3.5" />
-                          Container Online — 99.98% Uptime
-                        </div>
-                        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-                          Welcome back, {session.name}
-                        </h1>
-                        <p className="text-sm text-slate-300 max-w-2xl">
-                          Manage <span className="font-mono text-emerald-300">{session.domain}</span>, deploy 1-click apps, configure MySQL & PHP {workspace.phpVersion}, and upload files directly from your cloud panel.
+                  {/* Primary Domain Status Strip */}
+                  <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-sm">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
+                        <Globe className="w-5 h-5 text-emerald-500" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          Primary Hosted Website
                         </p>
+                        {primaryDomain ? (
+                          <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                            <span className="font-mono text-base font-extrabold truncate">{primaryDomain}</span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+                              SSL Active
+                            </span>
+                          </div>
+                        ) : (
+                          <p className="text-sm font-bold text-slate-700 dark:text-slate-200 mt-0.5">
+                            No website or subdomain created yet
+                          </p>
+                        )}
                       </div>
-                      <div className="flex flex-wrap gap-2.5">
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!primaryDomain ? (
                         <button
                           type="button"
-                          onClick={() => setActiveTab('apps')}
-                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-emerald-500/25 transition-all"
+                          onClick={() => setActiveTab('domains')}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-sm"
                         >
-                          <Rocket className="w-4 h-4" />
-                          Install 1-Click App
+                          <Plus className="w-4 h-4" />
+                          Create Free Subdomain
                         </button>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => setActiveTab('files')}
-                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-semibold text-xs transition-all"
+                          onClick={() => setActiveTab('domains')}
+                          className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-emerald-500/40"
                         >
-                          <FolderOpen className="w-4 h-4" />
-                          Open File Manager
+                          Manage Domains
                         </button>
-                      </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('plans')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-xs font-bold hover:bg-amber-500/25"
+                      >
+                        <Crown className="w-3.5 h-3.5" />
+                        Plans
+                      </button>
                     </div>
                   </div>
 
@@ -1156,7 +1541,8 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                         <span className="font-bold text-indigo-500">PHP {workspace.phpVersion}</span>
                       </div>
                       <p className="text-lg font-extrabold">
-                        {workspace.files.length * 140} <span className="text-xs font-medium text-slate-400">/ {settings.freeInodesLimit}</span>
+                        {workspace.files.length * 140}{' '}
+                        <span className="text-xs font-medium text-slate-400">/ {settings.freeInodesLimit}</span>
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {Object.values(workspace.phpExtensions).filter(Boolean).length} extensions enabled
@@ -1166,7 +1552,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 shadow-sm">
                       <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
                         <span className="flex items-center gap-1.5">
-                          <Database className="w-4 h-4 text-amber-500" /> MySQL Databases
+                          <Database className="w-4 h-4 text-amber-500" /> MySQL & Apps
                         </span>
                         <span className="font-bold text-slate-900 dark:text-white">
                           {workspace.databases.length} / {settings.freeMysqlDatabases}
@@ -1174,45 +1560,75 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                       </div>
                       <p className="text-lg font-extrabold">{workspace.apps.length} Apps Active</p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {workspace.domains.length} domain{workspace.domains.length > 1 ? 's' : ''} routed
+                        {workspace.domains.length} domain{workspace.domains.length === 1 ? '' : 's'} connected
                       </p>
                     </div>
                   </div>
 
                   {/* Quick Shortcuts + Server Details */}
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                    <div className="lg:col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
-                      <h2 className="text-base font-extrabold flex items-center gap-2">
-                        <Terminal className="w-4 h-4 text-emerald-500" />
-                        Hosting Control Shortcuts
-                      </h2>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                        {[
-                          { label: 'Domains & SSL', sub: 'Manage DNS records', tab: 'domains' as DashboardTab, icon: Globe },
-                          { label: 'WordPress & Apps', sub: '1-click deployment', tab: 'apps' as DashboardTab, icon: AppWindow },
-                          { label: 'MySQL Databases', sub: 'Create & manage DBs', tab: 'databases' as DashboardTab, icon: Database },
-                          { label: 'PHP Configuration', sub: `Active: PHP ${workspace.phpVersion}`, tab: 'databases' as DashboardTab, icon: Code2 },
-                          { label: 'Cloud File Manager', sub: 'Edit htdocs live', tab: 'files' as DashboardTab, icon: FolderOpen },
-                          { label: '24/7 Support Desk', sub: 'Open live ticket', tab: 'support' as DashboardTab, icon: LifeBuoy },
-                        ].map((card) => {
-                          const Icon = card.icon;
-                          return (
-                            <button
-                              key={card.label}
-                              type="button"
-                              onClick={() => setActiveTab(card.tab)}
-                              className="text-left p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500/40 hover:bg-emerald-50/40 dark:hover:bg-emerald-500/5 transition-all group"
+                    <div className="lg:col-span-2 space-y-6">
+                      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
+                        <h2 className="text-base font-extrabold flex items-center gap-2">
+                          <Terminal className="w-4 h-4 text-emerald-500" />
+                          Hosting Control Shortcuts
+                        </h2>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                          {[
+                            { label: 'Domains & SSL', sub: 'Create subdomain or DNS', tab: 'domains' as DashboardTab, icon: Globe },
+                            { label: '1-Click Apps', sub: 'Deploy WordPress & CMS', tab: 'apps' as DashboardTab, icon: Rocket },
+                            { label: 'Databases & PHP', sub: `PHP ${workspace.phpVersion} + MySQL`, tab: 'databases' as DashboardTab, icon: Database },
+                            { label: 'File Manager', sub: 'Browse & edit htdocs', tab: 'files' as DashboardTab, icon: FolderOpen },
+                            { label: 'Support Tickets', sub: 'Priority engineer chat', tab: 'support' as DashboardTab, icon: LifeBuoy },
+                            { label: 'Plans & Upgrades', sub: 'Compare cloud tiers', tab: 'plans' as DashboardTab, icon: Crown },
+                          ].map((card) => {
+                            const Icon = card.icon;
+                            return (
+                              <button
+                                key={card.label}
+                                type="button"
+                                onClick={() => setActiveTab(card.tab)}
+                                className="text-left p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500/40 hover:bg-emerald-50/40 dark:hover:bg-emerald-500/5 transition-all group"
+                              >
+                                <Icon className="w-5 h-5 text-emerald-500 mb-2 group-hover:scale-110 transition-transform" />
+                                <p className="text-xs font-bold text-slate-900 dark:text-white">{card.label}</p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{card.sub}</p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Node Service Health */}
+                      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3">
+                        <h2 className="text-sm font-extrabold flex items-center gap-2">
+                          <Shield className="w-4 h-4 text-emerald-500" />
+                          Live Infrastructure & Security Health
+                        </h2>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                          {[
+                            { name: 'Cloudflare Edge CDN & HTTP/3', state: 'Operational' },
+                            { name: `AutoSSL (${settings.autoSslProvider})`, state: settings.forceHttpsDefault ? 'HTTPS Enforced' : 'Ready' },
+                            { name: `PHP-FPM ${workspace.phpVersion} Worker`, state: 'Healthy' },
+                            { name: 'CageFS Tenant Isolation', state: settings.cageFsIsolation ? 'Active' : 'Standard' },
+                          ].map((svc) => (
+                            <div
+                              key={svc.name}
+                              className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60"
                             >
-                              <Icon className="w-5 h-5 text-emerald-500 mb-2 group-hover:scale-110 transition-transform" />
-                              <p className="text-xs font-bold text-slate-900 dark:text-white">{card.label}</p>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{card.sub}</p>
-                            </button>
-                          );
-                        })}
+                              <span className="font-semibold text-slate-700 dark:text-slate-200">{svc.name}</span>
+                              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-500">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                                {svc.state}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     </div>
 
-                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3">
+                    {/* Server & DNS Details */}
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3 h-fit">
                       <h2 className="text-base font-extrabold flex items-center gap-2">
                         <Server className="w-4 h-4 text-sky-500" />
                         Server & DNS Details
@@ -1257,13 +1673,11 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
               {/* WEBSITES & DOMAINS TAB */}
               {activeTab === 'domains' && (
                 <div className="space-y-6">
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                    <div>
-                      <h1 className="text-2xl font-extrabold">Websites & Domains</h1>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                        Attach custom domains, claim free subdomains, and manage automatic Let&apos;s Encrypt SSL certificates.
-                      </p>
-                    </div>
+                  <div>
+                    <h1 className="text-2xl font-extrabold">Websites & Domains</h1>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Create your free subdomain manually or attach a custom domain with automatic SSL protection.
+                    </p>
                   </div>
 
                   {/* Add Domain Form */}
@@ -1281,7 +1695,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                             : 'border-slate-200 dark:border-slate-700 text-slate-500'
                         }`}
                       >
-                        Free Subdomain
+                        Create Free Subdomain
                       </button>
                       <button
                         type="button"
@@ -1292,7 +1706,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                             : 'border-slate-200 dark:border-slate-700 text-slate-500'
                         }`}
                       >
-                        Custom Domain (.com, .in, etc.)
+                        Connect Custom Domain (.com, .in, etc.)
                       </button>
                     </div>
 
@@ -1301,7 +1715,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                         type="text"
                         value={newDomainInput}
                         onChange={(e) => setNewDomainInput(e.target.value)}
-                        placeholder={newDomainMode === 'subdomain' ? 'myproject' : 'yourdomain.com'}
+                        placeholder={newDomainMode === 'subdomain' ? 'Choose subdomain (e.g. mybrand)' : 'yourdomain.com'}
                         className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                       />
                       {newDomainMode === 'subdomain' && (
@@ -1322,60 +1736,86 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                         className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-md"
                       >
                         <Plus className="w-4 h-4" />
-                        Add Website
+                        {newDomainMode === 'subdomain' ? 'Generate Subdomain' : 'Connect Domain'}
                       </button>
                     </div>
 
                     {newDomainMode === 'custom' && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Point your domain&apos;s Nameservers to <span className="font-mono font-semibold">{settings.nameserver1}</span> & <span className="font-mono font-semibold">{settings.nameserver2}</span> (or A record <span className="font-mono font-semibold">{settings.sharedServerIp}</span>).
+                        Point your domain Nameservers to{' '}
+                        <span className="font-mono font-semibold">{settings.nameserver1}</span> &amp;{' '}
+                        <span className="font-mono font-semibold">{settings.nameserver2}</span> (or A record{' '}
+                        <span className="font-mono font-semibold">{settings.sharedServerIp}</span>).
                       </p>
                     )}
                   </form>
 
-                  {/* Connected Domains Table */}
-                  <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                      {workspace.domains.map((dom) => (
-                        <div
-                          key={dom.id}
-                          className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
-                        >
-                          <div className="space-y-1">
+                  {/* Connected Domains List or Clean Empty State */}
+                  {workspace.domains.length === 0 ? (
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-2">
+                      <Globe className="w-8 h-8 text-emerald-500 mx-auto" />
+                      <h3 className="text-sm font-extrabold">No Websites Created Yet</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                        We do not auto-assign subdomains at signup. Choose your preferred subdomain name or attach your custom domain above whenever you are ready.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {workspace.domains.map((dom) => (
+                          <div
+                            key={dom.id}
+                            className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-sm font-bold">{dom.domain}</span>
+                                <span
+                                  className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                    dom.type === 'primary'
+                                      ? 'bg-indigo-500/15 text-indigo-400'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {dom.type}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    dom.status === 'Active'
+                                      ? 'bg-emerald-500/15 text-emerald-500'
+                                      : 'bg-amber-500/15 text-amber-500'
+                                  }`}
+                                >
+                                  {dom.status}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Document Root: <span className="font-mono">{dom.rootPath}</span>
+                              </p>
+                            </div>
+
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-sm font-bold">{dom.domain}</span>
-                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                {dom.type}
-                              </span>
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                  dom.status === 'Active'
-                                    ? 'bg-emerald-500/15 text-emerald-500'
-                                    : 'bg-amber-500/15 text-amber-500'
+                              {dom.type !== 'primary' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetPrimaryDomain(dom.id)}
+                                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-indigo-500/40"
+                                >
+                                  Set Primary
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSsl(dom.id)}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                                  dom.ssl
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                                    : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
                                 }`}
                               >
-                                {dom.status}
-                              </span>
-                            </div>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              Document Root: <span className="font-mono">{dom.rootPath}</span>
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleSsl(dom.id)}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-                                dom.ssl
-                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
-                              }`}
-                            >
-                              <Lock className="w-3.5 h-3.5" />
-                              {dom.ssl ? 'SSL Active' : 'Enable SSL'}
-                            </button>
-                            {dom.type !== 'primary' && (
+                                <Lock className="w-3.5 h-3.5" />
+                                {dom.ssl ? 'SSL Active' : 'Enable SSL'}
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleRemoveDomain(dom.id)}
@@ -1384,12 +1824,12 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
-                            )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
 
@@ -1420,32 +1860,48 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                           Cancel
                         </button>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <select
-                          value={appTargetDomain}
-                          onChange={(e) => setAppTargetDomain(e.target.value)}
-                          className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-                        >
-                          {workspace.domains.map((d) => (
-                            <option key={d.id} value={d.domain}>
-                              {d.domain}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="text"
-                          value={appSubPath}
-                          onChange={(e) => setAppSubPath(e.target.value)}
-                          placeholder="Path e.g. /blog (optional)"
-                          className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
-                        />
-                        <button
-                          type="submit"
-                          className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
-                        >
-                          Deploy Application Now
-                        </button>
-                      </div>
+                      {workspace.domains.length === 0 ? (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-xs text-amber-300">
+                          <span>Please create a subdomain or connect a domain before installing an app.</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInstallingAppId(null);
+                              setActiveTab('domains');
+                            }}
+                            className="px-3.5 py-2 rounded-lg bg-amber-500 text-slate-950 font-bold shrink-0"
+                          >
+                            Create Domain First
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <select
+                            value={appTargetDomain || workspace.domains[0]?.domain || ''}
+                            onChange={(e) => setAppTargetDomain(e.target.value)}
+                            className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                          >
+                            {workspace.domains.map((d) => (
+                              <option key={d.id} value={d.domain}>
+                                {d.domain}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={appSubPath}
+                            onChange={(e) => setAppSubPath(e.target.value)}
+                            placeholder="Path e.g. /blog (optional)"
+                            className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+                          />
+                          <button
+                            type="submit"
+                            className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
+                          >
+                            Deploy Application Now
+                          </button>
+                        </div>
+                      )}
                     </form>
                   )}
 
@@ -1515,7 +1971,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                           type="button"
                           onClick={() => {
                             setInstallingAppId(item.id);
-                            setAppTargetDomain(workspace.domains[0]?.domain || session.domain);
+                            setAppTargetDomain(workspace.domains[0]?.domain || '');
                             setAppSubPath(item.defaultPath === '/' ? '' : item.defaultPath);
                           }}
                           className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 font-bold text-xs hover:opacity-90 transition-opacity"
@@ -1532,9 +1988,9 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
               {activeTab === 'databases' && (
                 <div className="space-y-6">
                   <div>
-                    <h1 className="text-2xl font-extrabold">Databases & PHP Runtime</h1>
+                    <h1 className="text-2xl font-extrabold">Databases &amp; PHP Runtime</h1>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Provision MySQL 8.0 databases and tune PHP version & runtime extensions without restarting containers.
+                      Provision MySQL 8.0 databases, copy PHP/PDO connection credentials, and switch PHP versions live.
                     </p>
                   </div>
 
@@ -1577,16 +2033,22 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                           <div className="space-y-1">
                             <p className="font-mono text-sm font-bold">{db.dbName}</p>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
-                              Host: <span className="font-mono">{db.host}</span> · User: <span className="font-mono">{db.dbUser}</span> · {db.sizeMb} MB
+                              Host: <span className="font-mono">{db.host}:3306</span> · User:{' '}
+                              <span className="font-mono">{db.dbUser}</span> · Charset: utf8mb4 · {db.sizeMb} MB
                             </p>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => copyValue(`db-${db.id}`, `${db.host} | DB: ${db.dbName} | User: ${db.dbUser}`)}
+                              onClick={() =>
+                                copyValue(
+                                  `db-${db.id}`,
+                                  `DB_HOST=${db.host}\nDB_PORT=3306\nDB_DATABASE=${db.dbName}\nDB_USERNAME=${db.dbUser}`
+                                )
+                              }
                               className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-emerald-500/40"
                             >
-                              Copy Connection
+                              Copy .env Snippet
                             </button>
                             <button
                               type="button"
@@ -1608,7 +2070,8 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                       <div>
                         <h2 className="text-base font-extrabold">PHP Version Selector</h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Active runtime: <span className="font-bold text-emerald-500">PHP {workspace.phpVersion}</span>
+                          Active runtime:{' '}
+                          <span className="font-bold text-emerald-500">PHP {workspace.phpVersion}</span>
                         </p>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -1660,274 +2123,774 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                 </div>
               )}
 
-              {/* FILES & FTP TAB */}
+              {/* PROPER FILE MANAGER TAB */}
               {activeTab === 'files' && (
-                <div className="space-y-6">
+                <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div>
-                      <h1 className="text-2xl font-extrabold">Cloud File Manager & FTP</h1>
+                      <h1 className="text-2xl font-extrabold">File Manager</h1>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                        Edit files directly in <span className="font-mono">/htdocs</span> or connect over FTPS using {settings.ftpHost}.
+                        Browse folders, upload code assets, create directories, edit files live, or connect over FTPS.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowNewFileInput((prev) => !prev)}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
-                    >
-                      <FilePlus2 className="w-4 h-4" />
-                      New File
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={uploadInputRef}
+                        type="file"
+                        onChange={handleUploadFile}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => uploadInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold hover:border-emerald-500/40"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-sky-500" />
+                        Upload
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCreateItemMode((prev) => (prev === 'folder' ? 'none' : 'folder'))
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold hover:border-emerald-500/40"
+                      >
+                        <FolderPlus className="w-3.5 h-3.5 text-amber-500" />
+                        New Folder
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCreateItemMode((prev) => (prev === 'file' ? 'none' : 'file'))
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-sm"
+                      >
+                        <FilePlus2 className="w-3.5 h-3.5" />
+                        New File
+                      </button>
+                    </div>
                   </div>
 
-                  {showNewFileInput && (
+                  {/* Create File / Folder Inline Form */}
+                  {createItemMode !== 'none' && (
                     <form
-                      onSubmit={handleCreateFile}
-                      className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row gap-3"
+                      onSubmit={handleCreateItem}
+                      className="rounded-2xl bg-white dark:bg-slate-900 border border-emerald-500/30 p-4 flex flex-col sm:flex-row gap-3 shadow-sm"
                     >
                       <input
                         type="text"
-                        value={newFileName}
-                        onChange={(e) => setNewFileName(e.target.value)}
-                        placeholder="htdocs/contact.html"
+                        value={newItemName}
+                        onChange={(e) => setNewItemName(e.target.value)}
+                        placeholder={
+                          createItemMode === 'folder'
+                            ? `New folder inside ${currentDir} (e.g. images)`
+                            : `New filename inside ${currentDir} (e.g. about.html)`
+                        }
                         className="flex-1 px-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
                       />
-                      <button
-                        type="submit"
-                        className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
-                      >
-                        Create File
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
+                        >
+                          Create {createItemMode === 'folder' ? 'Folder' : 'File'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreateItemMode('none');
+                            setNewItemName('');
+                          }}
+                          className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </form>
                   )}
 
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                    {/* File List */}
-                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2 shadow-sm">
-                      <p className="text-xs font-extrabold uppercase tracking-wider text-slate-400 px-1">
-                        /htdocs Explorer
-                      </p>
-                      {workspace.files.map((file) => {
-                        const active = selectedFile?.id === file.id;
-                        return (
-                          <div
-                            key={file.id}
-                            className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border cursor-pointer transition-all ${
-                              active
-                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-300'
-                                : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-800'
-                            }`}
-                            onClick={() => setSelectedFileId(file.id)}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <FileCode2 className="w-4 h-4 shrink-0" />
-                              <div className="min-w-0">
-                                <p className="font-mono text-xs font-semibold truncate">{file.path}</p>
-                                <p className="text-[10px] text-slate-400">{file.sizeBytes} bytes</p>
-                              </div>
-                            </div>
-                            {workspace.files.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDeleteFile(file.id);
-                                }}
-                                className="p-1 rounded-lg text-rose-500 hover:bg-rose-500/10"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
+                  {/* File Manager Window */}
+                  <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                    {/* Path Breadcrumb & Search Toolbar */}
+                    <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-1.5 flex-wrap text-xs font-mono">
+                        <button
+                          type="button"
+                          disabled={currentDir === '/htdocs'}
+                          onClick={() => setCurrentDir(getParentPath(currentDir))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-40 font-sans font-semibold"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                          Up
+                        </button>
+                        {breadcrumbs.map((crumb, idx) => (
+                          <React.Fragment key={crumb.path}>
+                            <span className="text-slate-400">/</span>
+                            <button
+                              type="button"
+                              onClick={() => setCurrentDir(crumb.path)}
+                              className={`px-2 py-1 rounded-lg ${
+                                idx === breadcrumbs.length - 1
+                                  ? 'bg-emerald-500/15 text-emerald-500 font-bold'
+                                  : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                              }`}
+                            >
+                              {crumb.label}
+                            </button>
+                          </React.Fragment>
+                        ))}
+                      </div>
 
-                      <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs">
-                        <p className="font-bold text-slate-700 dark:text-slate-300">FTPS Connection</p>
-                        <p className="font-mono text-[11px] text-slate-500">Host: {settings.ftpHost} (Port 21)</p>
-                        <p className="font-mono text-[11px] text-slate-500">User: {workspace.ftpUsername}</p>
+                      <div className="relative w-full sm:w-56">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={fileSearch}
+                          onChange={(e) => setFileSearch(e.target.value)}
+                          placeholder="Filter current directory..."
+                          className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+                        />
                       </div>
                     </div>
 
-                    {/* Code Editor */}
-                    <div className="lg:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-4 flex flex-col gap-3 shadow-sm">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-bold text-emerald-400">
-                          {selectedFile?.path || '/htdocs/index.php'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleSaveFile}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
-                        >
-                          <Save className="w-3.5 h-3.5" />
-                          Save File
-                        </button>
+                    {/* Directory Table */}
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50/40 dark:bg-slate-900">
+                            <th className="py-3 px-4">Name</th>
+                            <th className="py-3 px-3">Type</th>
+                            <th className="py-3 px-3">Permissions</th>
+                            <th className="py-3 px-3">Size</th>
+                            <th className="py-3 px-4 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                          {directoryItems.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="py-10 text-center text-slate-400">
+                                This directory is empty. Use New File, New Folder, or Upload above.
+                              </td>
+                            </tr>
+                          ) : (
+                            directoryItems.map((item) => {
+                              const name = getBaseName(item.path);
+                              const ext = item.isFolder ? 'Directory' : name.split('.').pop()?.toUpperCase() || 'FILE';
+                              const isRenaming = renamingFileId === item.id;
+
+                              return (
+                                <tr
+                                  key={item.id}
+                                  className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                                >
+                                  <td className="py-3 px-4 font-mono font-semibold">
+                                    {isRenaming ? (
+                                      <div className="flex items-center gap-2">
+                                        <input
+                                          type="text"
+                                          value={renameDraft}
+                                          onChange={(e) => setRenameDraft(e.target.value)}
+                                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-950 border border-emerald-500 text-xs"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => handleConfirmRename(item)}
+                                          className="px-2 py-1 rounded-lg bg-emerald-500 text-slate-950 font-sans font-bold text-[11px]"
+                                        >
+                                          Save
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setRenamingFileId(null)}
+                                          className="text-slate-400 font-sans text-[11px]"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (item.isFolder) {
+                                            setCurrentDir(item.path);
+                                            setFileSearch('');
+                                          } else {
+                                            setEditingFileId(item.id);
+                                          }
+                                        }}
+                                        className="flex items-center gap-2.5 text-left hover:text-emerald-500"
+                                      >
+                                        {item.isFolder ? (
+                                          <Folder className="w-4 h-4 text-amber-500 shrink-0" />
+                                        ) : name.endsWith('.php') || name.endsWith('.css') || name.endsWith('.html') ? (
+                                          <FileCode2 className="w-4 h-4 text-sky-500 shrink-0" />
+                                        ) : (
+                                          <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+                                        )}
+                                        <span>{name}</span>
+                                      </button>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-3 text-slate-500 dark:text-slate-400">{ext}</td>
+                                  <td className="py-3 px-3 font-mono text-slate-500 dark:text-slate-400">
+                                    {item.isFolder ? '0755' : '0644'}
+                                  </td>
+                                  <td className="py-3 px-3 text-slate-500 dark:text-slate-400">
+                                    {item.isFolder ? '--' : formatBytes(item.sizeBytes)}
+                                  </td>
+                                  <td className="py-3 px-4">
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      {item.isFolder ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setCurrentDir(item.path)}
+                                          className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-500/15 hover:text-emerald-500 font-semibold"
+                                        >
+                                          Open
+                                        </button>
+                                      ) : (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingFileId(item.id)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold hover:bg-emerald-500/20"
+                                          >
+                                            <Code2 className="w-3.5 h-3.5" />
+                                            Edit
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDownloadFile(item)}
+                                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                            title="Download"
+                                          >
+                                            <Download className="w-3.5 h-3.5" />
+                                          </button>
+                                        </>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRenamingFileId(item.id);
+                                          setRenameDraft(name);
+                                        }}
+                                        className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                        title="Rename"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteFile(item)}
+                                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                                        title="Delete"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Integrated Code Editor Drawer (when a file is opened for editing) */}
+                  {editingFile && (
+                    <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 flex flex-col gap-3 shadow-xl">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <FileCode2 className="w-4 h-4 text-emerald-400" />
+                          <span className="font-mono text-xs font-bold text-emerald-400">{editingFile.path}</span>
+                          <span className="text-[11px] text-slate-400">
+                            ({formatBytes(new Blob([fileDraftContent]).size)})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleSaveFile}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            Save File
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingFileId(null)}
+                            className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800"
+                            title="Close Editor"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                       <textarea
                         value={fileDraftContent}
                         onChange={(e) => setFileDraftContent(e.target.value)}
-                        rows={15}
+                        rows={14}
                         spellCheck={false}
                         className="w-full rounded-xl bg-slate-950 text-slate-100 font-mono text-xs p-4 border border-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 leading-relaxed"
                       />
                     </div>
+                  )}
+
+                  {/* Quick FTPS Strip */}
+                  <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <span>
+                        <strong className="text-slate-400 uppercase text-[10px]">FTPS Host:</strong>{' '}
+                        <span className="font-mono font-bold">{settings.ftpHost}:21</span>
+                      </span>
+                      <span>
+                        <strong className="text-slate-400 uppercase text-[10px]">Username:</strong>{' '}
+                        <span className="font-mono font-bold">{workspace.ftpUsername}</span>
+                      </span>
+                      <span>
+                        <strong className="text-slate-400 uppercase text-[10px]">Protocol:</strong>{' '}
+                        <span className="font-semibold text-emerald-500">Explicit TLS/FTPES</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyValue('ftp-all', `Host: ${settings.ftpHost}\nPort: 21\nUser: ${workspace.ftpUsername}`)
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold hover:border-emerald-500/40 shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy FTP Details
+                    </button>
                   </div>
                 </div>
               )}
 
-              {/* SUPPORT TICKETS TAB */}
+              {/* PREMIUM SUPPORT TICKETS UI */}
               {activeTab === 'support' && (
-                <div className="space-y-6">
-                  <div>
-                    <h1 className="text-2xl font-extrabold">24/7 Priority Support Desk</h1>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Submit technical inquiries directly to our infrastructure team and track real-time responses.
-                    </p>
+                <div className="space-y-5">
+                  {/* Top Header + New Ticket CTA */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h1 className="text-2xl font-extrabold flex items-center gap-2">
+                        Support Center
+                        <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+                          24/7 Live Desk
+                        </span>
+                      </h1>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        Track active engineering threads, DNS reviews, SSL requests, and billing questions in real time.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowNewTicketModal(true)}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-emerald-500/20"
+                    >
+                      <MessageSquarePlus className="w-4 h-4" />
+                      New Support Ticket
+                    </button>
                   </div>
 
-                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-                    {/* New Ticket Form */}
-                    <form
-                      onSubmit={handleCreateTicket}
-                      className="lg:col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3 shadow-sm h-fit"
-                    >
-                      <h2 className="text-sm font-extrabold flex items-center gap-2">
-                        <MessageSquarePlus className="w-4 h-4 text-emerald-500" />
-                        Open New Ticket
-                      </h2>
-                      <input
-                        type="text"
-                        value={ticketSubject}
-                        onChange={(e) => setTicketSubject(e.target.value)}
-                        placeholder="Short issue summary (e.g. Custom domain SSL pending)"
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
-                      />
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <select
-                          value={ticketCategory}
-                          onChange={(e) => setTicketCategory(e.target.value as AdminTicket['category'])}
-                          className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-                        >
-                          <option value="DNS & Domains">DNS & Domains</option>
-                          <option value="WordPress & PHP">WordPress & PHP</option>
-                          <option value="Billing & Upgrade">Billing & Upgrade</option>
-                          <option value="Abuse Report">Abuse Report</option>
-                        </select>
-                        <select
-                          value={ticketPriority}
-                          onChange={(e) => setTicketPriority(e.target.value as AdminTicket['priority'])}
-                          className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-                        >
-                          <option value="low">Low Priority</option>
-                          <option value="medium">Medium Priority</option>
-                          <option value="high">High Priority</option>
-                        </select>
-                      </div>
-                      <textarea
-                        rows={4}
-                        value={ticketMessage}
-                        onChange={(e) => setTicketMessage(e.target.value)}
-                        placeholder="Describe what you need help with..."
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
-                      />
-                      <button
-                        type="submit"
-                        disabled={submittingTicket}
-                        className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+                  {/* Support Summary Metric Cards */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    {[
+                      { label: 'Total Tickets', value: ticketCounts.total, accent: 'text-slate-900 dark:text-white' },
+                      { label: 'Open Queue', value: ticketCounts.open, accent: 'text-amber-500' },
+                      { label: 'In Progress', value: ticketCounts.inProgress, accent: 'text-sky-500' },
+                      { label: 'Resolved', value: ticketCounts.resolved, accent: 'text-emerald-500' },
+                    ].map((stat) => (
+                      <div
+                        key={stat.label}
+                        className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3.5 shadow-sm"
                       >
-                        <Send className="w-3.5 h-3.5" />
-                        {submittingTicket ? 'Submitting...' : 'Submit Ticket'}
-                      </button>
-                    </form>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{stat.label}</p>
+                        <p className={`text-xl font-extrabold mt-1 ${stat.accent}`}>{stat.value}</p>
+                      </div>
+                    ))}
+                  </div>
 
-                    {/* Ticket Thread Viewer */}
-                    <div className="lg:col-span-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
-                      <div className="flex flex-wrap gap-2">
-                        {tickets.length === 0 ? (
-                          <p className="text-xs text-slate-500">
-                            No open support tickets yet. Use the form on the left if you need assistance.
-                          </p>
-                        ) : (
-                          tickets.map((t) => (
+                  {/* 2-Pane Split Support Inbox & Live Thread */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 min-h-[460px]">
+                    {/* Left Pane: Inbox Filter & Ticket Cards */}
+                    <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-sm">
+                      <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={ticketSearch}
+                            onChange={(e) => setTicketSearch(e.target.value)}
+                            placeholder="Search by ticket ID, subject, or topic..."
+                            className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { id: 'all', label: 'All' },
+                              { id: 'open', label: 'Open' },
+                              { id: 'in_progress', label: 'In Progress' },
+                              { id: 'resolved', label: 'Resolved' },
+                            ] as const
+                          ).map((pill) => (
                             <button
-                              key={t.id}
+                              key={pill.id}
                               type="button"
-                              onClick={() => setActiveTicketId(t.id)}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
-                                activeTicket?.id === t.id
-                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
-                                  : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                              onClick={() => setTicketFilter(pill.id)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                                ticketFilter === pill.id
+                                  ? 'bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white'
                               }`}
                             >
-                              {t.id} · {t.subject.slice(0, 24)}
+                              {pill.label}
                             </button>
-                          ))
-                        )}
+                          ))}
+                        </div>
                       </div>
 
-                      {activeTicket && (
-                        <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-                          <div className="flex items-center justify-between gap-2">
-                            <div>
-                              <h3 className="text-sm font-extrabold">{activeTicket.subject}</h3>
-                              <p className="text-[11px] text-slate-400">
-                                {activeTicket.category} · Priority: {activeTicket.priority} · Updated {activeTicket.updatedAt}
-                              </p>
+                      <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                        {filteredTickets.length === 0 ? (
+                          <div className="p-8 text-center space-y-2.5">
+                            <LifeBuoy className="w-8 h-8 text-emerald-500 mx-auto opacity-80" />
+                            <p className="text-xs font-bold">No matching support tickets</p>
+                            <p className="text-[11px] text-slate-400">
+                              Click New Support Ticket above to reach our hosting team.
+                            </p>
+                          </div>
+                        ) : (
+                          filteredTickets.map((t) => {
+                            const selected = activeTicket?.id === t.id;
+                            const lastMsg = t.messages[t.messages.length - 1];
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => setActiveTicketId(t.id)}
+                                className={`w-full text-left p-4 space-y-2 transition-colors border-l-4 ${
+                                  selected
+                                    ? 'bg-emerald-500/5 border-l-emerald-500'
+                                    : 'border-l-transparent hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-[10px] font-bold text-slate-400">{t.id}</span>
+                                  <span
+                                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                      t.status === 'resolved'
+                                        ? 'bg-emerald-500/15 text-emerald-500'
+                                        : t.status === 'in_progress'
+                                        ? 'bg-sky-500/15 text-sky-500'
+                                        : 'bg-amber-500/15 text-amber-500'
+                                    }`}
+                                  >
+                                    {t.status.replace('_', ' ')}
+                                  </span>
+                                </div>
+                                <p className="text-xs font-extrabold text-slate-900 dark:text-white line-clamp-1">
+                                  {t.subject}
+                                </p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                                  {lastMsg ? lastMsg.text : 'No messages yet'}
+                                </p>
+                                <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span
+                                      className={`w-2 h-2 rounded-full ${
+                                        t.priority === 'high'
+                                          ? 'bg-rose-500'
+                                          : t.priority === 'medium'
+                                          ? 'bg-amber-500'
+                                          : 'bg-emerald-500'
+                                      }`}
+                                    />
+                                    {t.category}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <Clock className="w-3 h-3" />
+                                    {t.updatedAt}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Right Pane: Conversation View */}
+                    <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-sm">
+                      {!activeTicket ? (
+                        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+                          <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
+                            <Sparkles className="w-6 h-6 text-emerald-500" />
+                          </div>
+                          <h3 className="text-base font-extrabold">Need Assistance With Your Hosting?</h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                            Open a priority ticket and get direct assistance for custom domains, SSL activation, WordPress setup, or plan upgrades.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setShowNewTicketModal(true)}
+                            className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
+                          >
+                            Create Your First Ticket
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {/* Conversation Header */}
+                          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono text-[11px] font-bold text-emerald-500">
+                                  #{activeTicket.id}
+                                </span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  {activeTicket.category}
+                                </span>
+                                <span className="text-[10px] font-bold uppercase text-slate-400">
+                                  Priority: {activeTicket.priority}
+                                </span>
+                              </div>
+                              <h2 className="text-sm font-extrabold mt-1 truncate">{activeTicket.subject}</h2>
                             </div>
-                            <span className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-500">
+                            <span
+                              className={`px-3 py-1 rounded-full text-[11px] font-bold uppercase ${
+                                activeTicket.status === 'resolved'
+                                  ? 'bg-emerald-500/15 text-emerald-500'
+                                  : activeTicket.status === 'in_progress'
+                                  ? 'bg-sky-500/15 text-sky-500'
+                                  : 'bg-amber-500/15 text-amber-500'
+                              }`}
+                            >
                               {activeTicket.status.replace('_', ' ')}
                             </span>
                           </div>
 
-                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                            {activeTicket.messages.map((msg, idx) => (
-                              <div
-                                key={`${activeTicket.id}-${idx}`}
-                                className={`p-3 rounded-xl text-xs ${
-                                  msg.sender === 'user'
-                                    ? 'bg-emerald-500/10 border border-emerald-500/20 ml-6'
-                                    : 'bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 mr-6'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 mb-1">
-                                  <span>{msg.sender === 'user' ? 'You' : 'Support Engineer'}</span>
-                                  <span>{msg.time}</span>
+                          {/* Thread Messages */}
+                          <div className="flex-1 overflow-y-auto p-5 space-y-4 max-h-[340px]">
+                            {activeTicket.messages.map((msg, idx) => {
+                              const isUser = msg.sender === 'user';
+                              return (
+                                <div
+                                  key={`${activeTicket.id}-${idx}`}
+                                  className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
+                                >
+                                  {!isUser && (
+                                    <div className="w-8 h-8 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold flex items-center justify-center shrink-0">
+                                      SE
+                                    </div>
+                                  )}
+                                  <div
+                                    className={`max-w-[82%] rounded-2xl px-4 py-3 text-xs space-y-1 shadow-sm ${
+                                      isUser
+                                        ? 'bg-emerald-500 text-slate-950 font-medium rounded-tr-sm'
+                                        : 'bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-tl-sm'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-4 text-[10px] font-bold opacity-75">
+                                      <span>{isUser ? session.name : 'Hosting Engineer'}</span>
+                                      <span>{msg.time}</span>
+                                    </div>
+                                    <p className="leading-relaxed whitespace-pre-wrap">{msg.text}</p>
+                                  </div>
+                                  {isUser && (
+                                    <div className="w-8 h-8 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold flex items-center justify-center shrink-0">
+                                      {(session.name || 'U').slice(0, 2).toUpperCase()}
+                                    </div>
+                                  )}
                                 </div>
-                                <p className="text-slate-800 dark:text-slate-200 leading-relaxed">{msg.text}</p>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
 
-                          <form onSubmit={handleReplyTicket} className="flex gap-2">
-                            <input
-                              type="text"
-                              value={ticketReplyText}
-                              onChange={(e) => setTicketReplyText(e.target.value)}
-                              placeholder="Write a follow-up message..."
-                              className="flex-1 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
-                            />
-                            <button
-                              type="submit"
-                              className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 font-bold text-xs"
-                            >
-                              Reply
-                            </button>
-                          </form>
-                        </div>
+                          {/* Reply Box + Quick Templates */}
+                          <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5 bg-slate-50/50 dark:bg-slate-950/30">
+                            <div className="flex flex-wrap gap-1.5">
+                              {[
+                                'Please check DNS propagation status.',
+                                'Can you re-verify my AutoSSL certificate?',
+                                'Thanks, issue is resolved!',
+                              ].map((snippet) => (
+                                <button
+                                  key={snippet}
+                                  type="button"
+                                  onClick={() => setTicketReplyText(snippet)}
+                                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-500 hover:text-emerald-500 hover:border-emerald-500/40"
+                                >
+                                  + {snippet}
+                                </button>
+                              ))}
+                            </div>
+                            <form onSubmit={handleReplyTicket} className="flex gap-2">
+                              <input
+                                type="text"
+                                value={ticketReplyText}
+                                onChange={(e) => setTicketReplyText(e.target.value)}
+                                placeholder="Write your message to our support team..."
+                                className="flex-1 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                              />
+                              <button
+                                type="submit"
+                                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 font-bold text-xs"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                Send
+                              </button>
+                            </form>
+                          </div>
+                        </>
                       )}
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* ACCOUNT & SECURITY TAB */}
+              {/* NEW DEDICATED PLANS MENU TAB */}
+              {activeTab === 'plans' && (
+                <div className="space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                      <h1 className="text-2xl font-extrabold flex items-center gap-2">
+                        Hosting Plans &amp; Upgrades
+                      </h1>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        Compare Available Hosting Tiers and request an instant zero-downtime upgrade anytime.
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setBillingCycle('monthly')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                          billingCycle === 'monthly'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        Monthly
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBillingCycle('yearly')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                          billingCycle === 'yearly'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        Yearly Save
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                    {store.plans.map((plan) => {
+                      const priceValue =
+                        billingCycle === 'yearly' ? plan.yearlyMonthlyPrice : plan.monthlyPrice;
+                      const isCurrent =
+                        session.plan.toLowerCase() === plan.name.toLowerCase() ||
+                        (plan.monthlyPrice === 0 && session.plan.toLowerCase().includes('free'));
+
+                      return (
+                        <div
+                          key={plan.id}
+                          className={`rounded-3xl p-6 border flex flex-col justify-between gap-5 shadow-sm transition-all ${
+                            plan.popular
+                              ? 'bg-gradient-to-b from-emerald-950/30 to-slate-900 border-emerald-500/50 shadow-emerald-500/10'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                          }`}
+                        >
+                          <div className="space-y-4">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-base font-extrabold">{plan.name}</span>
+                              {plan.badge && (
+                                <span
+                                  className={`text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full ${
+                                    plan.popular
+                                      ? 'bg-emerald-500 text-slate-950'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {plan.badge}
+                                </span>
+                              )}
+                            </div>
+
+                            <div>
+                              <div className="flex items-baseline gap-1">
+                                <span className="text-3xl font-extrabold text-emerald-500">
+                                  {priceValue === 0 ? 'Free' : `$${priceValue.toFixed(2)}`}
+                                </span>
+                                {priceValue > 0 && (
+                                  <span className="text-xs text-slate-400 font-semibold">/month</span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{plan.tagline}</p>
+                            </div>
+
+                            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 p-3 grid grid-cols-2 gap-2 text-[11px]">
+                              <div>
+                                <p className="text-slate-400">Storage</p>
+                                <p className="font-bold">{plan.diskQuota}</p>
+                              </div>
+                              <div>
+                                <p className="text-slate-400">Databases</p>
+                                <p className="font-bold">{plan.mysqlDatabases}</p>
+                              </div>
+                            </div>
+
+                            <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                              {plan.highlights.map((feat) => (
+                                <li key={feat} className="flex items-start gap-2">
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                                  <span>{feat}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isCurrent}
+                            onClick={() => {
+                              setTicketCategory('Billing & Upgrade');
+                              setTicketSubject(`Plan Upgrade Request: ${plan.name} (${billingCycle})`);
+                              setTicketMessage(
+                                `Hi team, please upgrade my account (${session.email}) to the ${plan.name} plan (${billingCycle} billing).`
+                              );
+                              setActiveTab('support');
+                              setShowNewTicketModal(true);
+                            }}
+                            className={`w-full py-2.5 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-2 ${
+                              isCurrent
+                                ? 'bg-slate-200 dark:bg-slate-800 text-slate-500 cursor-default'
+                                : plan.popular
+                                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20'
+                                : 'border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10'
+                            }`}
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                            {isCurrent ? 'Current Active Plan' : `Upgrade to ${plan.name}`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* ACCOUNT & SECURITY TAB (without duplicated Hosting Tiers) */}
               {activeTab === 'account' && (
                 <div className="space-y-6">
                   <div>
-                    <h1 className="text-2xl font-extrabold">Account, Security & Plan</h1>
+                    <h1 className="text-2xl font-extrabold">Account &amp; Security</h1>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Inspect your active profile, rotate your account password securely, or explore upgrade tiers.
+                      Inspect your profile, verify security controls, and update your encrypted account password.
                     </p>
                   </div>
 
@@ -1936,7 +2899,7 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
                       <h2 className="text-base font-extrabold flex items-center gap-2">
                         <UserCheck className="w-4 h-4 text-emerald-500" />
-                        Client Profile & Session
+                        Client Profile &amp; Session
                       </h2>
                       <div className="space-y-2.5 text-xs">
                         <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
@@ -1948,12 +2911,32 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                           <span className="font-mono font-semibold">{session.email}</span>
                         </div>
                         <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
+                          <span className="text-slate-500">Primary Website</span>
+                          {primaryDomain ? (
+                            <span className="font-mono font-bold text-emerald-500">{primaryDomain}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('domains')}
+                              className="text-emerald-500 font-bold hover:underline"
+                            >
+                              Not created yet — Create now
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
                           <span className="text-slate-500">Auth Method</span>
                           <span className="font-bold uppercase">{session.provider}</span>
                         </div>
                         <div className="flex justify-between py-2">
                           <span className="text-slate-500">Active Plan</span>
-                          <span className="font-bold text-emerald-500">{session.plan}</span>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('plans')}
+                            className="font-bold text-emerald-500 hover:underline"
+                          >
+                            {session.plan} (View Plans)
+                          </button>
                         </div>
                       </div>
                       <button
@@ -2013,53 +2996,6 @@ export default function ClientDashboard({ session, onSignOut }: ClientDashboardP
                         {updatingPassword ? 'Updating Password...' : 'Save New Password'}
                       </button>
                     </form>
-                  </div>
-
-                  {/* Hosting Plans Comparison */}
-                  <div className="space-y-3">
-                    <h2 className="text-base font-extrabold flex items-center gap-2">
-                      <CreditCard className="w-4 h-4 text-sky-500" />
-                      Available Hosting Tiers
-                    </h2>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      {store.plans.map((plan) => (
-                        <div
-                          key={plan.id}
-                          className={`rounded-2xl p-5 border space-y-3 ${
-                            plan.popular
-                              ? 'bg-emerald-950/20 border-emerald-500/40'
-                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <h3 className="text-sm font-extrabold">{plan.name}</h3>
-                            <span className="text-xs font-extrabold text-emerald-500">
-                              {plan.monthlyPrice === 0 ? 'Free' : `$${plan.monthlyPrice}/mo`}
-                            </span>
-                          </div>
-                          <ul className="space-y-1.5 text-xs text-slate-500 dark:text-slate-400">
-                            {plan.highlights.slice(0, 4).map((feat) => (
-                              <li key={feat} className="flex items-center gap-1.5">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                                <span>{feat}</span>
-                              </li>
-                            ))}
-                          </ul>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTicketCategory('Billing & Upgrade');
-                              setTicketSubject(`Plan inquiry: ${plan.name}`);
-                              setTicketMessage(`Hi team, please help me review / upgrade to the ${plan.name} plan.`);
-                              setActiveTab('support');
-                            }}
-                            className="w-full py-2 rounded-xl border border-emerald-500/30 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
-                          >
-                            {plan.name.toLowerCase().includes('free') ? 'Current Plan' : 'Request Upgrade'}
-                          </button>
-                        </div>
-                      ))}
-                    </div>
                   </div>
                 </div>
               )}

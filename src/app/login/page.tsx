@@ -85,20 +85,6 @@ function GoogleIcon() {
   );
 }
 
-function buildUserSubdomain(email: string, fallbackList: string) {
-  const handle = email
-    .split('@')[0]
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, '')
-    .slice(0, 18);
-  const firstSub =
-    fallbackList
-      .split(',')
-      .map((s) => s.trim())
-      .find(Boolean) || 'freehostinghub.org';
-  return `${handle || 'site'}.${firstSub}`;
-}
-
 function loadLocalAccounts(): RegisteredAccount[] {
   try {
     const raw = localStorage.getItem(ACCOUNTS_KEY);
@@ -466,7 +452,7 @@ export default function LoginPage() {
         name: name.trim(),
         email: normalizedEmail,
         password,
-        domain: buildUserSubdomain(normalizedEmail, store.settings.freeSubdomainList),
+        domain: '',
         plan: 'Free Forever',
         createdAt: new Date().toISOString(),
       };
@@ -567,8 +553,32 @@ export default function LoginPage() {
     }
   };
 
+  const handleDomainSync = (primaryDomain: string) => {
+    setSession((prev) => {
+      if (!prev || prev.domain === primaryDomain) return prev;
+      const updated = { ...prev, domain: primaryDomain };
+      try {
+        if (localStorage.getItem(SESSION_KEY)) {
+          localStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+        }
+        if (sessionStorage.getItem(SESSION_KEY)) {
+          sessionStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return updated;
+    });
+  };
+
   if (session) {
-    return <ClientDashboard session={session} onSignOut={handleSignOut} />;
+    return (
+      <ClientDashboard
+        session={session}
+        onSignOut={handleSignOut}
+        onPrimaryDomainChange={handleDomainSync}
+      />
+    );
   }
 
   return (
