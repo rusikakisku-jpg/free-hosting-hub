@@ -166,6 +166,29 @@ async function ensureD1Schema(db) {
   } catch {
     // Column already exists
   }
+  // Remove any legacy demo user account and associated data safely from D1
+  try {
+    await db.batch([
+      db.prepare("DELETE FROM auth_users WHERE id = 'usr-demo' OR LOWER(email) = 'demo@freehostinghub.com'"),
+      db.prepare("DELETE FROM client_workspaces WHERE LOWER(email) = 'demo@freehostinghub.com'"),
+      db.prepare("DELETE FROM email_tokens WHERE LOWER(email) = 'demo@freehostinghub.com'"),
+    ]);
+    for (const kvKey of ['admin_users', 'admin_tickets']) {
+      const existingList = await getKvJson(db, kvKey);
+      if (Array.isArray(existingList)) {
+        const filtered = existingList.filter((item) => {
+          const itemId = String(item?.id || '').toLowerCase();
+          const itemEmail = String(item?.email || item?.userEmail || '').toLowerCase();
+          return itemId !== 'usr-demo' && itemEmail !== 'demo@freehostinghub.com';
+        });
+        if (filtered.length !== existingList.length) {
+          await setKvJson(db, kvKey, filtered);
+        }
+      }
+    }
+  } catch {
+    // Ignore if optional cleanup rows do not exist
+  }
   schemaReady = true;
 }
 
@@ -1003,23 +1026,10 @@ async function handleUserAuthApi(request, env, url) {
     }
 
     const settings = (await getKvJson(db, 'site_settings')) || {};
-    let user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
-
-    // Seed built-in demo user on first D1 login attempt if requested
-    if (!user && email === 'demo@freehostinghub.com' && password === 'Demo@1234') {
-      const demoHash = await hashPasswordPBKDF2('Demo@1234');
-      const now = new Date().toISOString();
-      await db
-        .prepare(
-          'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, email_verified, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
-        )
-        .bind('usr-demo', 'Demo Creator', email, demoHash, 'myproject.freehostinghub.org', 'Free Forever', 'email', 'active', now)
-        .run();
-      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
-    }
+    const user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
 
     if (!user) {
-      return jsonResponse({ ok: false, error: 'No account found with this email. Create an account or try Demo User.' }, 401);
+      return jsonResponse({ ok: false, error: 'No account found with this email. Please create a new account.' }, 401);
     }
     if (user.status === 'suspended') {
       return jsonResponse({ ok: false, error: 'This account has been suspended. Contact support.' }, 403);

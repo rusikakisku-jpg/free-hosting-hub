@@ -15,7 +15,6 @@ import {
   MailCheck,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   User,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
@@ -42,15 +41,6 @@ interface RegisteredAccount {
 
 const SESSION_KEY = 'fhh_auth_session';
 const ACCOUNTS_KEY = 'fhh_registered_users';
-
-const DEFAULT_DEMO_ACCOUNT: RegisteredAccount = {
-  name: 'Demo Creator',
-  email: 'demo@freehostinghub.com',
-  password: 'Demo@1234',
-  domain: 'myproject.freehostinghub.org',
-  plan: 'Free Forever',
-  createdAt: '2026-01-01T00:00:00.000Z',
-};
 
 const DISPOSABLE_DOMAINS = new Set([
   'mailinator.com',
@@ -89,17 +79,22 @@ function loadLocalAccounts(): RegisteredAccount[] {
   try {
     const raw = localStorage.getItem(ACCOUNTS_KEY);
     if (!raw) {
-      localStorage.setItem(ACCOUNTS_KEY, JSON.stringify([DEFAULT_DEMO_ACCOUNT]));
-      return [DEFAULT_DEMO_ACCOUNT];
+      return [];
     }
     const parsed = JSON.parse(raw) as RegisteredAccount[];
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed;
+    if (Array.isArray(parsed)) {
+      const cleaned = parsed.filter(
+        (acc) => String(acc?.email || '').trim().toLowerCase() !== 'demo@freehostinghub.com',
+      );
+      if (cleaned.length !== parsed.length) {
+        localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(cleaned));
+      }
+      return cleaned;
     }
   } catch {
     // Ignore storage read errors
   }
-  return [DEFAULT_DEMO_ACCOUNT];
+  return [];
 }
 
 function saveLocalAccounts(accounts: RegisteredAccount[]) {
@@ -261,9 +256,17 @@ export default function LoginPage() {
 
       if (!active) return;
       try {
+        localStorage.removeItem('fhh_client_ws_demo@freehostinghub.com');
+        localStorage.removeItem('fhh_client_tickets_demo@freehostinghub.com');
         const saved = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
         if (saved) {
-          setSession(JSON.parse(saved) as AuthSession);
+          const parsedSession = JSON.parse(saved) as AuthSession;
+          if (String(parsedSession?.email || '').trim().toLowerCase() === 'demo@freehostinghub.com') {
+            localStorage.removeItem(SESSION_KEY);
+            sessionStorage.removeItem(SESSION_KEY);
+          } else {
+            setSession(parsedSession);
+          }
         }
       } catch {
         // Ignore storage errors
@@ -470,7 +473,7 @@ export default function LoginPage() {
 
     const found = accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
     if (!found) {
-      setError('No account found with this email. Switch to Create Account or try the Demo Account.');
+      setError('No account found with this email. Switch to Create Account to register.');
       return;
     }
     if (found.password !== password) {
@@ -515,14 +518,6 @@ export default function LoginPage() {
     } finally {
       setResending(false);
     }
-  };
-
-  const handleFillDemo = () => {
-    setMode('login');
-    setEmail(DEFAULT_DEMO_ACCOUNT.email);
-    setPassword(DEFAULT_DEMO_ACCOUNT.password);
-    setError('');
-    setNotice('Demo account credentials filled. Click Sign In to enter Client Portal.');
   };
 
   const handleGoogleClick = () => {
@@ -980,17 +975,6 @@ export default function LoginPage() {
                   />
                   <span>Keep me signed in</span>
                 </label>
-
-                {mode === 'login' && (
-                  <button
-                    type="button"
-                    onClick={handleFillDemo}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    Demo User
-                  </button>
-                )}
               </div>
 
               <button
