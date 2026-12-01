@@ -54,6 +54,10 @@ npm run build
    - **Build output directory**: `out`
    - **Environment variables**: `NODE_VERSION = 20`
 4. Click **Save and Deploy**. Security headers in `public/_headers` are automatically applied by Cloudflare Pages!
+5. **Connect Admin Subdomain (`setup.freehostinghub.com`)**:
+   - Inside your Cloudflare Pages project, open **Custom domains** → **Set up a custom domain**.
+   - Add `freehostinghub.com` (for the main website) and **`setup.freehostinghub.com`** (for the Admin Panel).
+   - `functions/_middleware.js` automatically serves the Admin Console at `https://setup.freehostinghub.com/` with `X-Robots-Tag: noindex, nofollow`.
 
 ### Option B: Cloudflare Workers Static Assets (`wrangler.jsonc` included)
 
