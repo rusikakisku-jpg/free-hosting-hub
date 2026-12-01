@@ -16,98 +16,30 @@ import {
   Tag,
   User,
 } from 'lucide-react';
-import { kbArticles, KbArticle } from '@/data/hosting';
-
-interface BlogMeta {
-  publishedAt: string;
-  views: number;
-  author: string;
-  gradient: string;
-}
-
-const blogMetaBySlug: Record<string, BlogMeta> = {
-  'getting-started-first-website': {
-    publishedAt: 'Nov 28, 2026',
-    views: 18420,
-    author: 'Aarav Patel',
-    gradient: 'from-indigo-600 via-blue-600 to-cyan-500',
-  },
-  'connect-custom-domain-nameservers': {
-    publishedAt: 'Nov 25, 2026',
-    views: 14210,
-    author: 'Elena Rostova',
-    gradient: 'from-cyan-600 via-sky-600 to-indigo-600',
-  },
-  'install-free-ssl-certificate': {
-    publishedAt: 'Nov 22, 2026',
-    views: 16890,
-    author: 'Marcus Vance',
-    gradient: 'from-emerald-600 via-teal-600 to-cyan-500',
-  },
-  'cloudflare-integration-guide': {
-    publishedAt: 'Nov 19, 2026',
-    views: 21340,
-    author: 'Aarav Patel',
-    gradient: 'from-amber-500 via-orange-600 to-rose-600',
-  },
-  'install-wordpress-softaculous': {
-    publishedAt: 'Nov 15, 2026',
-    views: 19650,
-    author: 'Sophia Chen',
-    gradient: 'from-purple-600 via-indigo-600 to-blue-600',
-  },
-  'mysql-database-phpmyadmin': {
-    publishedAt: 'Nov 11, 2026',
-    views: 11280,
-    author: 'Lucas Meyer',
-    gradient: 'from-blue-600 via-indigo-600 to-violet-600',
-  },
-  'ftp-filezilla-upload-guide': {
-    publishedAt: 'Nov 07, 2026',
-    views: 9840,
-    author: 'Elena Rostova',
-    gradient: 'from-slate-700 via-indigo-800 to-cyan-700',
-  },
-  'custom-htaccess-force-https': {
-    publishedAt: 'Nov 03, 2026',
-    views: 13490,
-    author: 'Marcus Vance',
-    gradient: 'from-rose-600 via-pink-600 to-indigo-600',
-  },
-};
-
-const defaultMeta: BlogMeta = {
-  publishedAt: 'Nov 01, 2026',
-  views: 5400,
-  author: 'Free Hosting Hub Team',
-  gradient: 'from-indigo-600 to-cyan-500',
-};
+import { ManagedBlogPost, sanitizeBlogHtml, useSiteStore } from '@/lib/siteStore';
 
 export default function BlogsPage() {
+  const { store } = useSiteStore();
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [readingSlug, setReadingSlug] = useState<string | null>(null);
 
-  const enrichedArticles = useMemo(
-    () =>
-      kbArticles.map((article) => ({
-        ...article,
-        meta: blogMetaBySlug[article.slug] || defaultMeta,
-      })),
-    []
+  const publishedPosts = useMemo(
+    () => store.blogs.filter((post) => post.status === 'published'),
+    [store.blogs]
   );
 
   const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = { All: enrichedArticles.length };
-    for (const a of enrichedArticles) {
+    const counts: Record<string, number> = { All: publishedPosts.length };
+    for (const a of publishedPosts) {
       counts[a.category] = (counts[a.category] || 0) + 1;
     }
     return Object.entries(counts);
-  }, [enrichedArticles]);
+  }, [publishedPosts]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return enrichedArticles.filter((article) => {
+    return publishedPosts.filter((article) => {
       const catMatch = activeCategory === 'All' || article.category === activeCategory;
       const textMatch =
         !q ||
@@ -116,18 +48,18 @@ export default function BlogsPage() {
         article.category.toLowerCase().includes(q);
       return catMatch && textMatch;
     });
-  }, [enrichedArticles, search, activeCategory]);
+  }, [publishedPosts, search, activeCategory]);
 
-  const recentBlogs = useMemo(() => enrichedArticles.slice(0, 4), [enrichedArticles]);
+  const recentBlogs = useMemo(() => publishedPosts.slice(0, 4), [publishedPosts]);
 
   const popularBlogs = useMemo(
-    () => [...enrichedArticles].sort((a, b) => b.meta.views - a.meta.views).slice(0, 4),
-    [enrichedArticles]
+    () => [...publishedPosts].sort((a, b) => b.views - a.views).slice(0, 4),
+    [publishedPosts]
   );
 
-  const activeArticle: (KbArticle & { meta: BlogMeta }) | undefined = useMemo(
-    () => enrichedArticles.find((a) => a.slug === readingSlug),
-    [enrichedArticles, readingSlug]
+  const activeArticle: ManagedBlogPost | undefined = useMemo(
+    () => publishedPosts.find((a) => a.slug === readingSlug),
+    [publishedPosts, readingSlug]
   );
 
   const openArticle = (slug: string) => {
@@ -156,7 +88,7 @@ export default function BlogsPage() {
             Hosting Engineering &amp; Tutorials
           </span>
           <h1 className="text-3xl sm:text-5xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Free Hosting Hub <span className="text-gradient">Blogs</span>
+            {store.settings.brandName} <span className="text-gradient">Blogs</span>
           </h1>
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 max-w-2xl mx-auto">
             In-depth articles, practical walkthroughs, and cloud tips for WordPress, Cloudflare DNS, PHP 8.3, MySQL, and HTTPS.
@@ -185,7 +117,6 @@ export default function BlogsPage() {
             {/* LEFT COLUMN: BLOG FEED OR FULL ARTICLE */}
             <div className="lg:col-span-8 space-y-8">
               {activeArticle ? (
-                /* Full Article Reader View */
                 <div className="space-y-6">
                   <button
                     type="button"
@@ -197,14 +128,14 @@ export default function BlogsPage() {
                   </button>
 
                   <article className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-                    <div className={`bg-gradient-to-r ${activeArticle.meta.gradient} p-6 sm:p-10 text-white space-y-4`}>
+                    <div className={`bg-gradient-to-r ${activeArticle.gradient} p-6 sm:p-10 text-white space-y-4`}>
                       <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-white/90">
                         <span className="px-3 py-1 rounded-full bg-white/20 backdrop-blur-sm">
                           {activeArticle.category}
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Calendar className="w-3.5 h-3.5" />
-                          {activeArticle.meta.publishedAt}
+                          {activeArticle.publishedAt}
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Clock className="w-3.5 h-3.5" />
@@ -212,7 +143,7 @@ export default function BlogsPage() {
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Eye className="w-3.5 h-3.5" />
-                          {activeArticle.meta.views.toLocaleString()} reads
+                          {activeArticle.views.toLocaleString()} reads
                         </span>
                       </div>
                       <h2 className="text-2xl sm:text-3xl font-extrabold leading-tight">{activeArticle.title}</h2>
@@ -224,21 +155,23 @@ export default function BlogsPage() {
                     <div className="p-6 sm:p-8 space-y-6">
                       <div className="flex items-center gap-3 pb-5 border-b border-slate-100 dark:border-slate-800">
                         <div className="w-9 h-9 rounded-full bg-indigo-600 text-white font-bold text-xs flex items-center justify-center">
-                          {activeArticle.meta.author
+                          {activeArticle.author
                             .split(' ')
                             .map((n) => n[0])
                             .join('')}
                         </div>
                         <div>
-                          <p className="text-sm font-bold text-slate-900 dark:text-white">{activeArticle.meta.author}</p>
-                          <p className="text-xs text-slate-500">Technical Writer &bull; Free Hosting Hub</p>
+                          <p className="text-sm font-bold text-slate-900 dark:text-white">{activeArticle.author}</p>
+                          <p className="text-xs text-slate-500">Technical Writer &bull; {store.settings.brandName}</p>
                         </div>
                       </div>
 
-                      <div className="space-y-4">
-                        <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                          Step-by-Step Guide
-                        </h3>
+                      {activeArticle.contentHtml ? (
+                        <div
+                          className="space-y-4 text-sm sm:text-base text-slate-700 dark:text-slate-200 leading-relaxed [&_h2]:text-xl [&_h2]:font-extrabold [&_h2]:text-slate-900 dark:[&_h2]:text-white [&_h2]:pt-2 [&_h3]:text-base [&_h3]:font-bold [&_h3]:text-slate-900 dark:[&_h3]:text-white [&_h3]:pt-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-2 [&_a]:text-indigo-600 dark:[&_a]:text-indigo-400 [&_a]:underline [&_pre]:rounded-xl [&_pre]:bg-slate-950 [&_pre]:text-slate-100 [&_pre]:p-4 [&_pre]:overflow-x-auto [&_code]:font-mono [&_code]:text-xs [&_blockquote]:border-l-4 [&_blockquote]:border-indigo-500 [&_blockquote]:pl-4 [&_blockquote]:italic"
+                          dangerouslySetInnerHTML={{ __html: sanitizeBlogHtml(activeArticle.contentHtml) }}
+                        />
+                      ) : activeArticle.steps ? (
                         <ol className="space-y-3.5">
                           {activeArticle.steps.map((step, idx) => (
                             <li
@@ -254,7 +187,7 @@ export default function BlogsPage() {
                             </li>
                           ))}
                         </ol>
-                      </div>
+                      ) : null}
 
                       <div className="pt-5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                         <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -272,7 +205,6 @@ export default function BlogsPage() {
                   </article>
                 </div>
               ) : (
-                /* Blog Feed View */
                 <div className="space-y-8">
                   {(activeCategory !== 'All' || search.trim() !== '') && (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 px-4 py-3 text-xs sm:text-sm">
@@ -305,10 +237,9 @@ export default function BlogsPage() {
                     </div>
                   ) : (
                     <>
-                      {/* Featured Lead Blog Card */}
                       {featuredPost && (
                         <article className="group rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm hover:shadow-xl hover:border-indigo-500/40 transition-all">
-                          <div className={`bg-gradient-to-r ${featuredPost.meta.gradient} p-6 sm:p-8 text-white`}>
+                          <div className={`bg-gradient-to-r ${featuredPost.gradient} p-6 sm:p-8 text-white`}>
                             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-sm text-xs font-bold">
                                 <Sparkles className="w-3.5 h-3.5" />
@@ -316,7 +247,7 @@ export default function BlogsPage() {
                               </span>
                               <span className="text-xs font-medium text-white/90 inline-flex items-center gap-1">
                                 <Eye className="w-3.5 h-3.5" />
-                                {featuredPost.meta.views.toLocaleString()} reads
+                                {featuredPost.views.toLocaleString()} reads
                               </span>
                             </div>
                             <h2 className="text-2xl sm:text-3xl font-extrabold leading-snug">
@@ -339,11 +270,11 @@ export default function BlogsPage() {
                               <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
                                 <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
                                   <User className="w-3.5 h-3.5 text-indigo-500" />
-                                  {featuredPost.meta.author}
+                                  {featuredPost.author}
                                 </span>
                                 <span className="inline-flex items-center gap-1">
                                   <Calendar className="w-3.5 h-3.5" />
-                                  {featuredPost.meta.publishedAt}
+                                  {featuredPost.publishedAt}
                                 </span>
                                 <span className="inline-flex items-center gap-1">
                                   <Clock className="w-3.5 h-3.5" />
@@ -364,7 +295,6 @@ export default function BlogsPage() {
                         </article>
                       )}
 
-                      {/* Remaining Blog Cards Grid */}
                       {gridPosts.length > 0 && (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                           {gridPosts.map((post) => (
@@ -373,7 +303,7 @@ export default function BlogsPage() {
                               className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 overflow-hidden shadow-sm hover:shadow-xl hover:-translate-y-0.5 hover:border-indigo-500/40 transition-all flex flex-col justify-between"
                             >
                               <div>
-                                <div className={`h-2.5 bg-gradient-to-r ${post.meta.gradient}`} />
+                                <div className={`h-2.5 bg-gradient-to-r ${post.gradient}`} />
                                 <div className="p-5 sm:p-6 space-y-3">
                                   <div className="flex items-center justify-between gap-2 text-[11px]">
                                     <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-bold">
@@ -404,7 +334,7 @@ export default function BlogsPage() {
                               <div className="px-5 sm:px-6 pb-5 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-xs">
                                 <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
                                   <Calendar className="w-3.5 h-3.5" />
-                                  {post.meta.publishedAt}
+                                  {post.publishedAt}
                                 </span>
                                 <button
                                   type="button"
@@ -427,7 +357,6 @@ export default function BlogsPage() {
 
             {/* RIGHT SIDEBAR: CATEGORIES, RECENT BLOGS, POPULAR BLOGS */}
             <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-6">
-              {/* 1. Categories Widget */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-4">
                 <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
                   <FolderOpen className="w-4 h-4 text-indigo-500" />
@@ -466,7 +395,6 @@ export default function BlogsPage() {
                 </div>
               </div>
 
-              {/* 2. Recent Blogs Widget */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-4">
                 <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
                   <Clock className="w-4 h-4 text-cyan-500" />
@@ -484,7 +412,7 @@ export default function BlogsPage() {
                         {post.title}
                       </p>
                       <div className="flex items-center gap-2.5 text-[11px] text-slate-500">
-                        <span>{post.meta.publishedAt}</span>
+                        <span>{post.publishedAt}</span>
                         <span>&bull;</span>
                         <span>{post.readTime}</span>
                       </div>
@@ -493,7 +421,6 @@ export default function BlogsPage() {
                 </div>
               </div>
 
-              {/* 3. Popular Blogs Widget */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-4">
                 <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
                   <Flame className="w-4 h-4 text-amber-500" />
@@ -516,7 +443,7 @@ export default function BlogsPage() {
                         </p>
                         <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                           <Eye className="w-3 h-3 text-emerald-500" />
-                          {post.meta.views.toLocaleString()} reads
+                          {post.views.toLocaleString()} reads
                         </p>
                       </div>
                     </button>

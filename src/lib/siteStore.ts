@@ -1,0 +1,205 @@
+'use client';
+
+import { useEffect, useState, useCallback } from 'react';
+import { siteConfig } from '@/config/site';
+import { hostingPlans, HostingPlan, kbArticles } from '@/data/hosting';
+
+export interface SiteSettingsState {
+  brandName: string;
+  tagline: string;
+  supportEmail: string;
+  abuseEmail: string;
+  googleClientId: string;
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  allowRegistrations: boolean;
+  requireEmailVerification: boolean;
+  showAnnouncement: boolean;
+  announcementText: string;
+}
+
+export interface ManagedPlan extends HostingPlan {
+  diskQuota: string;
+  bandwidthLabel: string;
+  dailyHitsLimit: string;
+  mysqlDatabases: string;
+  autoSsl: boolean;
+  softaculous: boolean;
+}
+
+export interface ManagedBlogPost {
+  id: string;
+  slug: string;
+  category: string;
+  title: string;
+  readTime: string;
+  author: string;
+  publishedAt: string;
+  status: 'published' | 'draft';
+  views: number;
+  gradient: string;
+  summary: string;
+  contentHtml: string;
+  steps?: string[];
+}
+
+export interface LiveSiteStore {
+  settings: SiteSettingsState;
+  plans: ManagedPlan[];
+  blogs: ManagedBlogPost[];
+}
+
+const STORAGE_KEY = 'fhh_live_site_store_v1';
+const UPDATE_EVENT = 'fhh-store-updated';
+
+const blogGradients = [
+  'from-indigo-600 via-blue-600 to-cyan-500',
+  'from-cyan-600 via-sky-600 to-indigo-600',
+  'from-emerald-600 via-teal-600 to-cyan-500',
+  'from-amber-500 via-orange-600 to-rose-600',
+  'from-purple-600 via-indigo-600 to-blue-600',
+  'from-blue-600 via-indigo-600 to-violet-600',
+  'from-slate-700 via-indigo-800 to-cyan-700',
+  'from-rose-600 via-pink-600 to-indigo-600',
+];
+
+const blogDates = [
+  'Nov 28, 2026',
+  'Nov 25, 2026',
+  'Nov 22, 2026',
+  'Nov 19, 2026',
+  'Nov 15, 2026',
+  'Nov 11, 2026',
+  'Nov 07, 2026',
+  'Nov 03, 2026',
+];
+
+const blogViews = [18420, 14210, 16890, 21340, 19650, 11280, 9840, 13490];
+const blogAuthors = [
+  'Aarav Patel',
+  'Elena Rostova',
+  'Marcus Vance',
+  'Aarav Patel',
+  'Sophia Chen',
+  'Lucas Meyer',
+  'Elena Rostova',
+  'Marcus Vance',
+];
+
+export const defaultSiteStore: LiveSiteStore = {
+  settings: {
+    brandName: siteConfig.name,
+    tagline: siteConfig.tagline,
+    supportEmail: siteConfig.email.support,
+    abuseEmail: siteConfig.email.abuse,
+    googleClientId: siteConfig.integrations.googleClientId || '',
+    maintenanceMode: false,
+    maintenanceMessage: 'Scheduled server optimization is in progress. All hosted websites remain online.',
+    allowRegistrations: true,
+    requireEmailVerification: true,
+    showAnnouncement: false,
+    announcementText: 'PHP 8.3 and LiteSpeed edge caching are now active across all cloud nodes.',
+  },
+  plans: hostingPlans.map((plan) => ({
+    ...plan,
+    diskQuota: plan.id === 'free' ? '5 GB SSD' : 'Unlimited NVMe',
+    bandwidthLabel: 'Unlimited',
+    dailyHitsLimit: plan.id === 'free' ? '50,000 / day' : 'Unlimited',
+    mysqlDatabases: plan.id === 'free' ? '400' : 'Unlimited',
+    autoSsl: true,
+    softaculous: true,
+  })),
+  blogs: kbArticles.map((article, idx) => ({
+    id: `post-${idx + 1}`,
+    slug: article.slug,
+    category: article.category,
+    title: article.title,
+    readTime: article.readTime,
+    author: blogAuthors[idx % blogAuthors.length],
+    publishedAt: blogDates[idx % blogDates.length],
+    status: 'published',
+    views: blogViews[idx % blogViews.length],
+    gradient: blogGradients[idx % blogGradients.length],
+    summary: article.summary,
+    steps: article.steps,
+    contentHtml: `<p>${article.summary}</p><h3>Step-by-Step Guide</h3><ol>${article.steps
+      .map((s) => `<li>${s}</li>`)
+      .join('')}</ol>`,
+  })),
+};
+
+export function sanitizeBlogHtml(html: string): string {
+  if (!html) return '';
+  return html
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, '')
+    .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '#');
+}
+
+export function readSiteStore(): LiveSiteStore {
+  if (typeof window === 'undefined') return defaultSiteStore;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaultSiteStore;
+    const parsed = JSON.parse(raw) as Partial<LiveSiteStore>;
+    return {
+      settings: { ...defaultSiteStore.settings, ...(parsed.settings || {}) },
+      plans: Array.isArray(parsed.plans) && parsed.plans.length > 0 ? parsed.plans : defaultSiteStore.plans,
+      blogs: Array.isArray(parsed.blogs) && parsed.blogs.length > 0 ? parsed.blogs : defaultSiteStore.blogs,
+    };
+  } catch {
+    return defaultSiteStore;
+  }
+}
+
+export function writeSiteStore(next: LiveSiteStore): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event(UPDATE_EVENT));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function resetSiteStore(): LiveSiteStore {
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      window.dispatchEvent(new Event(UPDATE_EVENT));
+    } catch {
+      // Ignore
+    }
+  }
+  return defaultSiteStore;
+}
+
+export function useSiteStore() {
+  const [store, setStore] = useState<LiveSiteStore>(defaultSiteStore);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+    setStore(readSiteStore());
+
+    const sync = () => setStore(readSiteStore());
+    window.addEventListener(UPDATE_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(UPDATE_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  const updateStore = useCallback((updater: (prev: LiveSiteStore) => LiveSiteStore) => {
+    setStore((prev) => {
+      const next = updater(prev);
+      writeSiteStore(next);
+      return next;
+    });
+  }, []);
+
+  return { store, updateStore, mounted };
+}

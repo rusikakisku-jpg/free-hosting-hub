@@ -5,6 +5,7 @@ import { ThemeProvider } from '@/components/ThemeProvider';
 import { Navbar } from '@/components/Navbar';
 import { Footer } from '@/components/Footer';
 import { QuickScrollTop } from '@/components/QuickScrollTop';
+import { LiveSiteBanner } from '@/components/LiveSiteBanner';
 import { siteConfig } from '@/config/site';
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -54,6 +55,7 @@ export default function RootLayout({
     <html lang="en" className={`${plusJakarta.variable} ${jetbrainsMono.variable}`} suppressHydrationWarning>
       <body className="font-sans min-h-screen flex flex-col selection:bg-indigo-500 selection:text-white">
         <ThemeProvider>
+          <LiveSiteBanner />
           <Navbar />
           <main className="flex-1">{children}</main>
           <Footer />

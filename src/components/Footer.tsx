@@ -3,9 +3,11 @@
 import React from 'react';
 import Link from 'next/link';
 import { Logo } from './Logo';
-import { siteConfig } from '@/config/site';
+import { useSiteStore } from '@/lib/siteStore';
 
 export function Footer() {
+  const { store } = useSiteStore();
+
   return (
     <footer className="bg-slate-950 text-slate-300 border-t border-slate-800/90">
       {/* Main Footer Grid */}
@@ -56,8 +58,8 @@ export function Footer() {
 
         {/* Bottom Legal Line */}
         <div className="mt-10 pt-6 border-t border-slate-900 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <p>&copy; {new Date().getFullYear()} {siteConfig.name}. All rights reserved.</p>
-          <p className="text-slate-400">Fast, Ad-Free Web Hosting</p>
+          <p>&copy; {new Date().getFullYear()} {store.settings.brandName}. All rights reserved.</p>
+          <p className="text-slate-400">{store.settings.tagline}</p>
         </div>
       </div>
     </footer>

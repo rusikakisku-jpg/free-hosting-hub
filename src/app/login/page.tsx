@@ -14,7 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
-import { siteConfig } from '@/config/site';
+import { useSiteStore } from '@/lib/siteStore';
 
 interface AuthSession {
   name: string;
@@ -47,6 +47,7 @@ function GoogleIcon() {
 }
 
 export default function LoginPage() {
+  const { store } = useSiteStore();
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -101,7 +102,7 @@ export default function LoginPage() {
 
   const handleGoogleClick = () => {
     setError('');
-    const clientId = siteConfig.integrations.googleClientId?.trim();
+    const clientId = store.settings.googleClientId?.trim();
     if (clientId) {
       const redirectUri = `${window.location.origin}/login/`;
       const oauthUrl =
