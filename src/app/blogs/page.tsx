@@ -1,16 +1,18 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
   Calendar,
+  Check,
   Clock,
   Eye,
   Flame,
   FolderOpen,
+  Link2,
   Search,
   Sparkles,
   Tag,
@@ -23,6 +25,17 @@ export default function BlogsPage() {
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [readingSlug, setReadingSlug] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const slug = params.get('post');
+      if (slug) setReadingSlug(slug);
+    } catch {
+      // Ignore
+    }
+  }, []);
 
   const publishedPosts = useMemo(
     () => store.blogs.filter((post) => post.status === 'published'),
@@ -65,13 +78,30 @@ export default function BlogsPage() {
   const openArticle = (slug: string) => {
     setReadingSlug(slug);
     if (typeof window !== 'undefined') {
+      const nextUrl = `/blogs/?post=${encodeURIComponent(slug)}`;
+      window.history.replaceState(null, '', nextUrl);
       window.scrollTo({ top: 180, behavior: 'smooth' });
     }
   };
 
+  const closeArticle = () => {
+    setReadingSlug(null);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '/blogs/');
+    }
+  };
+
+  const copyArticleUrl = (slug: string) => {
+    const url =
+      typeof window !== 'undefined' ? `${window.location.origin}/blogs/?post=${encodeURIComponent(slug)}` : `/blogs/?post=${slug}`;
+    navigator.clipboard?.writeText(url);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 1800);
+  };
+
   const handleCategorySelect = (cat: string) => {
     setActiveCategory(cat);
-    setReadingSlug(null);
+    closeArticle();
   };
 
   const featuredPost = filtered[0];
@@ -118,14 +148,25 @@ export default function BlogsPage() {
             <div className="lg:col-span-8 space-y-8">
               {activeArticle ? (
                 <div className="space-y-6">
-                  <button
-                    type="button"
-                    onClick={() => setReadingSlug(null)}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-500/50 transition"
-                  >
-                    <ArrowLeft className="w-4 h-4" />
-                    Back to All Blog Posts
-                  </button>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={closeArticle}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-500/50 transition"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      Back to All Blog Posts
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => copyArticleUrl(activeArticle.slug)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-500/50 transition"
+                    >
+                      {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Link2 className="w-3.5 h-3.5 text-indigo-500" />}
+                      {copiedLink ? 'Link Copied' : 'Copy Post Link'}
+                    </button>
+                  </div>
 
                   <article className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
                     <div className={`bg-gradient-to-r ${activeArticle.gradient} p-6 sm:p-10 text-white space-y-4`}>

@@ -10,7 +10,6 @@ import {
   Bell,
   BookOpen,
   CheckCircle2,
-  Cloud,
   Crown,
   Download,
   Edit3,
@@ -18,7 +17,7 @@ import {
   Globe,
   HardDrive,
   LayoutDashboard,
-  Lock,
+  Link2,
   LogOut,
   Menu,
   MessageSquare,
@@ -29,7 +28,6 @@ import {
   RefreshCw,
   Save,
   Search,
-  Send,
   Server,
   Settings,
   Shield,
@@ -43,6 +41,8 @@ import { Logo } from '@/components/Logo';
 import { useTheme } from '@/components/ThemeProvider';
 import { AdminCharts, AdminDonutBreakdown } from './AdminCharts';
 import { TinyMceEditor } from './TinyMceEditor';
+import { DomainsSslPanel } from './DomainsSslPanel';
+import { SupportDeskPanel } from './SupportDeskPanel';
 import {
   AccountStatus,
   AdminDomain,
@@ -107,8 +107,11 @@ export function AdminDashboard() {
   const [domains, setDomains] = useState<AdminDomain[]>(initialDomains);
   const [clusters, setClusters] = useState<ServerCluster[]>(initialClusters);
   const [tickets, setTickets] = useState<AdminTicket[]>(initialTickets);
-  const [selectedTicketId, setSelectedTicketId] = useState<string>(initialTickets[0].id);
-  const [replyText, setReplyText] = useState('');
+  const [auditLogs, setAuditLogs] = useState<{ id: string; action: string; time: string }[]>([
+    { id: 'log-1', action: 'AutoSSL engine synced across 4 clusters', time: '2 mins ago' },
+    { id: 'log-2', action: 'Verified Cloudflare Full Strict TLS profile', time: '18 mins ago' },
+    { id: 'log-3', action: 'Published "How to launch your first free website"', time: '1 hr ago' },
+  ]);
 
   // Blog TinyMCE Editor state
   const [editingBlog, setEditingBlog] = useState<ManagedBlogPost | null>(null);
@@ -136,6 +139,7 @@ export function AdminDashboard() {
 
   const notify = (msg: string) => {
     setToast(msg);
+    setAuditLogs((prev) => [{ id: `log-${Date.now()}`, action: msg, time: 'Just now' }, ...prev].slice(0, 8));
     setTimeout(() => setToast(null), 3200);
   };
 
@@ -154,12 +158,6 @@ export function AdminDashboard() {
     });
   }, [users, userFilter, planFilter, search]);
 
-  const filteredDomains = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return domains.filter((d) => !q || d.domain.toLowerCase().includes(q) || d.ownerEmail.toLowerCase().includes(q));
-  }, [domains, search]);
-
-  const activeTicket = tickets.find((t) => t.id === selectedTicketId) || tickets[0];
   const openTicketsCount = tickets.filter((t) => t.status !== 'resolved').length;
   const activeUsersCount = users.filter((u) => u.status === 'active').length;
 
@@ -238,25 +236,12 @@ export function AdminDashboard() {
     notify('Exported users & accounts CSV report.');
   };
 
-  const handleSendReply = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!replyText.trim() || !activeTicket) return;
-    const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    setTickets((prev) =>
-      prev.map((t) =>
-        t.id === activeTicket.id
-          ? {
-              ...t,
-              status: 'in_progress',
-              updatedAt: 'Just now',
-              messages: [...t.messages, { sender: 'admin', text: replyText.trim(), time: now }],
-            }
-          : t
-      )
-    );
-    setReplyText('');
-    notify(`Reply sent on ${activeTicket.id}`);
-  };
+  const toSlug = (text: string) =>
+    text
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
 
   const openNewBlogComposer = () => {
     setPreviewBlogHtml(false);
@@ -816,62 +801,114 @@ export function AdminDashboard() {
                 </div>
               </div>
 
-              {/* Cluster Health */}
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Server className="w-4 h-4 text-indigo-500" />
-                    Global Server Cluster Health
-                  </h2>
-                  <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">4 Nodes Online</span>
+              {/* Cluster Health + Quick Actions & Audit Log */}
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+                <div className="xl:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4 shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Server className="w-4 h-4 text-indigo-500" />
+                      Global Server Cluster Health
+                    </h2>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab('blogs');
+                          openNewBlogComposer();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold"
+                      >
+                        + Write Blog
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab('users');
+                          setShowAddUserModal(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold"
+                      >
+                        + Add User
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleExportCsv}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold"
+                      >
+                        Export CSV
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    {clusters.map((cl) => (
+                      <div key={cl.id} className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900 dark:text-white truncate">{cl.name}</p>
+                            <p className="text-[11px] text-slate-500 font-mono truncate">{cl.ip} &bull; {cl.region}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setClusters((prev) =>
+                                prev.map((c) =>
+                                  c.id === cl.id
+                                    ? { ...c, status: c.status === 'operational' ? 'maintenance' : 'operational' }
+                                    : c
+                                )
+                              );
+                              notify(`Toggled cluster status for ${cl.name}`);
+                            }}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                              cl.status === 'operational'
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {cl.status === 'operational' ? 'Online' : 'Maint.'}
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-500">
+                          <div>
+                            <div className="flex justify-between mb-1"><span>CPU</span><span className="font-mono">{cl.cpu}%</span></div>
+                            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800"><div className="h-full rounded-full bg-indigo-500" style={{ width: `${cl.cpu}%` }} /></div>
+                          </div>
+                          <div>
+                            <div className="flex justify-between mb-1"><span>RAM</span><span className="font-mono">{cl.ram}%</span></div>
+                            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800"><div className="h-full rounded-full bg-cyan-500" style={{ width: `${cl.ram}%` }} /></div>
+                          </div>
+                          <div>
+                            <div className="flex justify-between mb-1"><span>SSD</span><span className="font-mono">{cl.disk}%</span></div>
+                            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800"><div className="h-full rounded-full bg-emerald-500" style={{ width: `${cl.disk}%` }} /></div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-                  {clusters.map((cl) => (
-                    <div key={cl.id} className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900 dark:text-white truncate">{cl.name}</p>
-                          <p className="text-[11px] text-slate-500 font-mono truncate">{cl.ip} &bull; {cl.region}</p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setClusters((prev) =>
-                              prev.map((c) =>
-                                c.id === cl.id
-                                  ? { ...c, status: c.status === 'operational' ? 'maintenance' : 'operational' }
-                                  : c
-                              )
-                            );
-                            notify(`Toggled cluster status for ${cl.name}`);
-                          }}
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                            cl.status === 'operational'
-                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                              : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {cl.status === 'operational' ? 'Online' : 'Maint.'}
-                        </button>
+                {/* Live Audit Log */}
+                <div className="xl:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-cyan-500" />
+                      Audit Activity Log
+                    </h2>
+                    <span className="text-[11px] font-semibold text-slate-400">Live</span>
+                  </div>
+                  <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                    {auditLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 px-3 py-2.5 text-xs space-y-0.5"
+                      >
+                        <p className="font-semibold text-slate-800 dark:text-slate-200">{log.action}</p>
+                        <p className="text-[10px] text-slate-400">{log.time}</p>
                       </div>
-
-                      <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-500">
-                        <div>
-                          <div className="flex justify-between mb-1"><span>CPU</span><span className="font-mono">{cl.cpu}%</span></div>
-                          <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800"><div className="h-full rounded-full bg-indigo-500" style={{ width: `${cl.cpu}%` }} /></div>
-                        </div>
-                        <div>
-                          <div className="flex justify-between mb-1"><span>RAM</span><span className="font-mono">{cl.ram}%</span></div>
-                          <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800"><div className="h-full rounded-full bg-cyan-500" style={{ width: `${cl.ram}%` }} /></div>
-                        </div>
-                        <div>
-                          <div className="flex justify-between mb-1"><span>SSD</span><span className="font-mono">{cl.disk}%</span></div>
-                          <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800"><div className="h-full rounded-full bg-emerald-500" style={{ width: `${cl.disk}%` }} /></div>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1110,67 +1147,7 @@ export function AdminDashboard() {
 
           {/* TAB 3: DOMAINS & SSL */}
           {tab === 'domains' && (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 shadow-sm">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-extrabold text-slate-900 dark:text-white">Hosted Domains &amp; TLS Registry</h2>
-                <span className="text-xs text-slate-500">{filteredDomains.length} domains</span>
-              </div>
-
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredDomains.map((dom) => (
-                  <div key={dom.id} className="py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-bold text-sm text-slate-900 dark:text-white break-all">{dom.domain}</span>
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold">
-                          {dom.type}
-                        </span>
-                        <span className="text-[11px] text-slate-500">&bull; {dom.cluster}</span>
-                      </div>
-                      <p className="text-xs text-slate-500 truncate">Owner: {dom.ownerEmail}</p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDomains((prev) =>
-                            prev.map((d) => (d.id === dom.id ? { ...d, cloudflareProxied: !d.cloudflareProxied } : d))
-                          );
-                          notify(`Updated Cloudflare Proxy for ${dom.domain}`);
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
-                          dom.cloudflareProxied
-                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-500'
-                        }`}
-                      >
-                        <Cloud className="w-3.5 h-3.5" />
-                        {dom.cloudflareProxied ? 'CF Proxied' : 'DNS Only'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDomains((prev) =>
-                            prev.map((d) => (d.id === dom.id ? { ...d, ssl: 'Active' } : d))
-                          );
-                          notify(`Issued AutoSSL for ${dom.domain}`);
-                        }}
-                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold ${
-                          dom.ssl === 'Active'
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-indigo-600 text-white'
-                        }`}
-                      >
-                        <Lock className="w-3.5 h-3.5" />
-                        {dom.ssl === 'Active' ? 'SSL Active' : 'Issue SSL'}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <DomainsSslPanel domains={domains} setDomains={setDomains} search={search} onNotify={notify} />
           )}
 
           {/* TAB 4: PROFESSIONAL PLANS & QUOTAS (SYNCED TO MAIN SITE) */}
@@ -1369,100 +1346,7 @@ export function AdminDashboard() {
 
           {/* TAB 5: SUPPORT TICKETS */}
           {tab === 'tickets' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              <div className="lg:col-span-5 space-y-2.5">
-                {tickets.map((t) => {
-                  const active = activeTicket?.id === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setSelectedTicketId(t.id)}
-                      className={`w-full text-left rounded-2xl border p-4 transition space-y-1.5 ${
-                        active
-                          ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-500 shadow-sm'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{t.id}</span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full font-bold capitalize ${
-                            t.status === 'resolved'
-                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                              : t.priority === 'high'
-                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                              : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {t.status.replace('_', ' ')}
-                        </span>
-                      </div>
-                      <p className="text-sm font-bold text-slate-900 dark:text-white">{t.subject}</p>
-                      <p className="text-xs text-slate-500 truncate">{t.userEmail} &bull; {t.updatedAt}</p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {activeTicket && (
-                <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 shadow-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-                    <div>
-                      <span className="text-xs font-mono font-bold text-indigo-500">{activeTicket.id} &bull; {activeTicket.category}</span>
-                      <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">{activeTicket.subject}</h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTickets((prev) =>
-                          prev.map((t) => (t.id === activeTicket.id ? { ...t, status: 'resolved', updatedAt: 'Just now' } : t))
-                        );
-                        notify(`${activeTicket.id} marked as resolved`);
-                      }}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
-                    >
-                      Mark Resolved
-                    </button>
-                  </div>
-
-                  <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
-                    {activeTicket.messages.map((m, i) => (
-                      <div
-                        key={i}
-                        className={`rounded-2xl p-3.5 text-xs sm:text-sm ${
-                          m.sender === 'admin'
-                            ? 'bg-indigo-600 text-white ml-4 sm:ml-6'
-                            : 'bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-200 mr-4 sm:mr-6'
-                        }`}
-                      >
-                        <p>{m.text}</p>
-                        <p className={`text-[10px] mt-1.5 ${m.sender === 'admin' ? 'text-indigo-200' : 'text-slate-400'}`}>
-                          {m.sender === 'admin' ? 'Admin Support' : activeTicket.userEmail} &bull; {m.time}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-
-                  <form onSubmit={handleSendReply} className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    <input
-                      type="text"
-                      value={replyText}
-                      onChange={(e) => setReplyText(e.target.value)}
-                      placeholder="Write a reply to the customer..."
-                      className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold shrink-0"
-                    >
-                      <Send className="w-4 h-4" />
-                      Reply
-                    </button>
-                  </form>
-                </div>
-              )}
-            </div>
+            <SupportDeskPanel tickets={tickets} setTickets={setTickets} search={search} onNotify={notify} />
           )}
 
           {/* TAB 6: PROFESSIONAL BLOGS CMS WITH TINYMCE */}
@@ -1511,10 +1395,50 @@ export function AdminDashboard() {
                         type="text"
                         required
                         value={editingBlog.title}
-                        onChange={(e) => setEditingBlog({ ...editingBlog, title: e.target.value })}
+                        onChange={(e) => {
+                          const nextTitle = e.target.value;
+                          setEditingBlog((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  title: nextTitle,
+                                  slug: prev.slug === '' || prev.slug === toSlug(prev.title) ? toSlug(nextTitle) : prev.slug,
+                                }
+                              : prev
+                          );
+                        }}
                         placeholder="e.g. How to Deploy WordPress with Cloudflare Free SSL"
                         className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-4 py-2.5 text-sm font-semibold"
                       />
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                          <Link2 className="w-3.5 h-3.5 text-indigo-500" />
+                          URL Slug
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setEditingBlog({ ...editingBlog, slug: toSlug(editingBlog.title) })}
+                          className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                        >
+                          Generate from Title
+                        </button>
+                      </div>
+                      <div className="flex items-center rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden">
+                        <span className="px-3 py-2.5 bg-slate-100 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-500 shrink-0">
+                          /blogs/?post=
+                        </span>
+                        <input
+                          type="text"
+                          required
+                          value={editingBlog.slug}
+                          onChange={(e) => setEditingBlog({ ...editingBlog, slug: toSlug(e.target.value) })}
+                          placeholder="your-custom-blog-slug"
+                          className="w-full bg-transparent px-3 py-2.5 text-sm font-mono text-slate-900 dark:text-white focus:outline-none"
+                        />
+                      </div>
                     </div>
 
                     <div>
@@ -1669,6 +1593,9 @@ export function AdminDashboard() {
                             </span>
                           </div>
                           <p className="font-bold text-sm text-slate-900 dark:text-white">{post.title}</p>
+                          <p className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400">
+                            Slug: /blogs/?post={post.slug}
+                          </p>
                           <p className="text-xs text-slate-500">
                             By {post.author} &bull; {post.views.toLocaleString()} reads &bull; {post.publishedAt}
                           </p>
