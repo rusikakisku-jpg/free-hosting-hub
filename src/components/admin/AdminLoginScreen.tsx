@@ -8,69 +8,68 @@ import {
   Eye,
   EyeOff,
   Globe,
+  KeyRound,
+  Loader2,
   Lock,
   Mail,
   Server,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 
 interface AdminLoginScreenProps {
-  defaultEmail?: string;
-  onUnlock: (info: { name: string; email: string }, remember: boolean) => void;
+  configured?: boolean;
+  onUnlock: (info: { name: string; email: string }) => void;
 }
 
-const DEFAULT_ADMIN_EMAIL = 'admin@freehostinghub.com';
-const DEFAULT_ADMIN_PASSWORD = 'Admin@2026';
-
 export function AdminLoginScreen({
-  defaultEmail = DEFAULT_ADMIN_EMAIL,
+  configured = true,
   onUnlock,
 }: AdminLoginScreenProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-
-    const normalizedEmail = email.trim().toLowerCase();
-    let storedPass = DEFAULT_ADMIN_PASSWORD;
-    let storedEmail = DEFAULT_ADMIN_EMAIL;
+    setSubmitting(true);
 
     try {
-      const customCreds = localStorage.getItem('fhh_admin_credentials');
-      if (customCreds) {
-        const parsed = JSON.parse(customCreds) as { email?: string; password?: string };
-        if (parsed.email) storedEmail = parsed.email.toLowerCase();
-        if (parsed.password) storedPass = parsed.password;
+      const response = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          password,
+          remember,
+        }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        admin?: { name?: string; email?: string };
+      };
+
+      if (!response.ok || !data.ok || !data.admin?.email) {
+        setError(data.error || 'Authentication failed. Please check your credentials.');
+        setSubmitting(false);
+        return;
       }
+
+      onUnlock({
+        name: data.admin.name || 'Super Admin',
+        email: data.admin.email,
+      });
     } catch {
-      // Fall back to defaults
+      setError('Unable to reach Cloudflare Edge auth endpoint. Please refresh and try again.');
+      setSubmitting(false);
     }
-
-    if (normalizedEmail !== storedEmail && normalizedEmail !== defaultEmail.toLowerCase()) {
-      setError('Unrecognized administrator email. Use admin@freehostinghub.com or Auto-fill.');
-      return;
-    }
-
-    if (password !== storedPass) {
-      setError('Invalid administrator password. Please try again.');
-      return;
-    }
-
-    const displayName = normalizedEmail.split('@')[0] === 'admin' ? 'Super Admin' : normalizedEmail.split('@')[0];
-    onUnlock({ name: displayName, email: normalizedEmail }, remember);
-  };
-
-  const handleAutoFill = () => {
-    setEmail(DEFAULT_ADMIN_EMAIL);
-    setPassword(DEFAULT_ADMIN_PASSWORD);
-    setError('');
   };
 
   return (
@@ -99,15 +98,15 @@ export function AdminLoginScreen({
                 Operations &amp; Cloud Control Center
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Manage hosting accounts, quotas, DNS/SSL automation, TinyMCE blog publishing, and live platform settings from one unified console.
+                Protected by Cloudflare Edge Secrets &amp; signed HttpOnly cookies. Manage accounts, DNS/SSL, TinyMCE blogs, and live site settings.
               </p>
             </div>
 
             <div className="space-y-2.5 pt-2">
               {[
                 { icon: Server, label: '4 Edge Clusters Operational', color: 'text-emerald-400' },
-                { icon: ShieldCheck, label: 'Host-Locked + Edge NoIndex Enforced', color: 'text-indigo-400' },
-                { icon: CheckCircle2, label: 'Live Site Store Sync Active', color: 'text-cyan-400' },
+                { icon: ShieldCheck, label: 'Cloudflare Secret Verification Active', color: 'text-indigo-400' },
+                { icon: CheckCircle2, label: 'Signed HttpOnly Session Cookie', color: 'text-cyan-400' },
               ].map((item) => (
                 <div
                   key={item.label}
@@ -128,7 +127,7 @@ export function AdminLoginScreen({
               <Globe className="w-3.5 h-3.5" />
               Public Website
             </a>
-            <span className="font-mono text-emerald-400">TLS 1.3</span>
+            <span className="font-mono text-emerald-400">Edge Auth</span>
           </div>
         </div>
 
@@ -149,9 +148,19 @@ export function AdminLoginScreen({
               Administrator Sign In
             </h1>
             <p className="text-xs text-slate-400">
-              Verify your credentials to unlock the Free Hosting Hub console.
+              Sign in with your Cloudflare <code className="font-mono text-slate-300">ADMIN_EMAIL</code> and <code className="font-mono text-slate-300">ADMIN_PASSWORD</code> secret.
             </p>
           </div>
+
+          {!configured && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2">
+              <KeyRound className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Set <code className="font-mono font-bold">ADMIN_EMAIL</code> and{' '}
+                <code className="font-mono font-bold">ADMIN_PASSWORD</code> in Cloudflare Workers → Settings → Variables and Secrets to activate login.
+              </span>
+            </div>
+          )}
 
           {error && (
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
@@ -189,7 +198,7 @@ export function AdminLoginScreen({
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter administrator password"
+                  placeholder="Enter administrator secret password"
                   className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 pl-10 pr-10 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition"
                 />
                 <button
@@ -211,33 +220,33 @@ export function AdminLoginScreen({
                   onChange={(e) => setRemember(e.target.checked)}
                   className="rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-indigo-500"
                 />
-                <span>Keep console unlocked</span>
+                <span>Keep console unlocked for 7 days</span>
               </label>
-
-              <button
-                type="button"
-                onClick={handleAutoFill}
-                className="inline-flex items-center gap-1 font-semibold text-indigo-400 hover:text-indigo-300 transition"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                Auto-fill Demo Admin
-              </button>
             </div>
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold shadow-lg shadow-indigo-600/30 transition"
+              disabled={submitting}
+              className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-semibold shadow-lg shadow-indigo-600/30 transition"
             >
-              Sign In to Admin Console
-              <ArrowRight className="w-4 h-4" />
+              {submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Verifying with Cloudflare Edge...
+                </>
+              ) : (
+                <>
+                  Sign In to Admin Console
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
             </button>
           </form>
 
           <div className="rounded-xl bg-slate-950/80 border border-slate-800/90 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-            <span>
-              Default Login:{' '}
-              <code className="font-mono text-slate-200">admin@freehostinghub.com</code> /{' '}
-              <code className="font-mono text-emerald-400">Admin@2026</code>
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              Verified at Edge via Cloudflare Variables &amp; Secrets
             </span>
             <a
               href="https://freehostinghub.com/"

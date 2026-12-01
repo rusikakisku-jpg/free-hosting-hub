@@ -76,6 +76,8 @@ export function AdminDashboard() {
   const { store, updateStore, mounted } = useSiteStore();
 
   const [unlocked, setUnlocked] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [edgeConfigured, setEdgeConfigured] = useState(true);
   const [adminName, setAdminName] = useState('Super Admin');
   const [adminEmailInput, setAdminEmailInput] = useState('admin@freehostinghub.com');
 
@@ -125,22 +127,42 @@ export function AdminDashboard() {
   }, [store.plans, store.settings]);
 
   useEffect(() => {
-    try {
-      const savedSession =
-        sessionStorage.getItem('fhh_admin_session') || localStorage.getItem('fhh_admin_session');
-      if (savedSession) {
-        const parsed = JSON.parse(savedSession) as { name?: string; email?: string };
-        if (parsed.email) {
-          setAdminEmailInput(parsed.email);
-          if (parsed.name) setAdminName(parsed.name);
-          setUnlocked(true);
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch('/api/admin/session', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (res.ok && active) {
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            configured?: boolean;
+            admin?: { name?: string; email?: string };
+          };
+          setEdgeConfigured(data.configured !== false);
+          if (data.authenticated && data.admin?.email) {
+            setAdminEmailInput(data.admin.email);
+            if (data.admin.name) setAdminName(data.admin.name);
+            setUnlocked(true);
+          }
         }
+      } catch {
+        // Ignore network errors and stay locked
+      } finally {
+        if (active) setAuthChecked(true);
       }
+    })();
+
+    try {
       const savedUsers = localStorage.getItem('fhh_admin_users');
       if (savedUsers) setUsers(JSON.parse(savedUsers));
     } catch {
       // Ignore storage errors
     }
+    return () => {
+      active = false;
+    };
   }, []);
 
   const notify = (msg: string) => {
@@ -370,35 +392,28 @@ export function AdminDashboard() {
     return 'bg-rose-500/15 text-rose-600 dark:text-rose-400';
   };
 
-  if (!mounted) {
+  if (!mounted || !authChecked) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <div className="text-sm font-semibold text-slate-500 animate-pulse">Loading Admin Console...</div>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950">
+        <div className="text-sm font-semibold text-slate-400 animate-pulse">Verifying Cloudflare Admin Session...</div>
       </div>
     );
   }
 
-  const handleUnlock = (info: { name: string; email: string }, remember: boolean) => {
+  const handleUnlock = (info: { name: string; email: string }) => {
     setAdminName(info.name);
     setAdminEmailInput(info.email);
     setUnlocked(true);
-    try {
-      const payload = JSON.stringify({ ...info, unlockedAt: new Date().toISOString() });
-      if (remember) {
-        localStorage.setItem('fhh_admin_session', payload);
-        sessionStorage.removeItem('fhh_admin_session');
-      } else {
-        sessionStorage.setItem('fhh_admin_session', payload);
-        localStorage.removeItem('fhh_admin_session');
-      }
-    } catch {
-      // Ignore storage errors
-    }
   };
 
-  const handleLockConsole = () => {
+  const handleLockConsole = async () => {
     setUnlocked(false);
     setMobileMenuOpen(false);
+    try {
+      await fetch('/api/admin/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // Ignore network errors
+    }
     try {
       localStorage.removeItem('fhh_admin_session');
       sessionStorage.removeItem('fhh_admin_session');
@@ -409,7 +424,7 @@ export function AdminDashboard() {
   };
 
   if (!unlocked) {
-    return <AdminLoginScreen defaultEmail={adminEmailInput} onUnlock={handleUnlock} />;
+    return <AdminLoginScreen configured={edgeConfigured} onUnlock={handleUnlock} />;
   }
 
   return (
