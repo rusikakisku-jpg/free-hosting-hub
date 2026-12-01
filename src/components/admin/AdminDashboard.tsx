@@ -28,7 +28,6 @@ import {
   Search,
   Server,
   Settings,
-  Shield,
   Sun,
   Trash2,
   Users,
@@ -37,6 +36,7 @@ import {
 import { Logo } from '@/components/Logo';
 import { useTheme } from '@/components/ThemeProvider';
 import { AdminCharts, AdminDonutBreakdown } from './AdminCharts';
+import { AdminLoginScreen } from './AdminLoginScreen';
 import { TinyMceEditor } from './TinyMceEditor';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -75,7 +75,7 @@ export function AdminDashboard() {
   const { theme, toggleTheme } = useTheme();
   const { store, updateStore, mounted } = useSiteStore();
 
-  const [unlocked, setUnlocked] = useState(true);
+  const [unlocked, setUnlocked] = useState(false);
   const [adminName, setAdminName] = useState('Super Admin');
   const [adminEmailInput, setAdminEmailInput] = useState('admin@freehostinghub.com');
 
@@ -126,8 +126,16 @@ export function AdminDashboard() {
 
   useEffect(() => {
     try {
-      const savedLock = localStorage.getItem('fhh_admin_unlocked');
-      if (savedLock === 'false') setUnlocked(false);
+      const savedSession =
+        sessionStorage.getItem('fhh_admin_session') || localStorage.getItem('fhh_admin_session');
+      if (savedSession) {
+        const parsed = JSON.parse(savedSession) as { name?: string; email?: string };
+        if (parsed.email) {
+          setAdminEmailInput(parsed.email);
+          if (parsed.name) setAdminName(parsed.name);
+          setUnlocked(true);
+        }
+      }
       const savedUsers = localStorage.getItem('fhh_admin_users');
       if (savedUsers) setUsers(JSON.parse(savedUsers));
     } catch {
@@ -370,57 +378,38 @@ export function AdminDashboard() {
     );
   }
 
+  const handleUnlock = (info: { name: string; email: string }, remember: boolean) => {
+    setAdminName(info.name);
+    setAdminEmailInput(info.email);
+    setUnlocked(true);
+    try {
+      const payload = JSON.stringify({ ...info, unlockedAt: new Date().toISOString() });
+      if (remember) {
+        localStorage.setItem('fhh_admin_session', payload);
+        sessionStorage.removeItem('fhh_admin_session');
+      } else {
+        sessionStorage.setItem('fhh_admin_session', payload);
+        localStorage.removeItem('fhh_admin_session');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleLockConsole = () => {
+    setUnlocked(false);
+    setMobileMenuOpen(false);
+    try {
+      localStorage.removeItem('fhh_admin_session');
+      sessionStorage.removeItem('fhh_admin_session');
+      localStorage.removeItem('fhh_admin_unlocked');
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   if (!unlocked) {
-    return (
-      <section className="fixed inset-0 z-50 bg-slate-50 dark:bg-slate-950 bg-grid-pattern flex items-center justify-center p-4 overflow-y-auto">
-        <div className="max-w-md w-full rounded-3xl glass-card p-6 sm:p-8 shadow-2xl space-y-5 text-center">
-          <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-600/30">
-            <Shield className="w-6 h-6" />
-          </div>
-          <div className="space-y-1.5">
-            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">Admin Console Locked</h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              Sign in to manage Free Hosting Hub users, plans, TinyMCE blogs, and site settings.
-            </p>
-          </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              setAdminName(adminEmailInput.split('@')[0] || 'Super Admin');
-              setUnlocked(true);
-              try {
-                localStorage.setItem('fhh_admin_unlocked', 'true');
-              } catch {
-                // Ignore
-              }
-            }}
-            className="space-y-3 text-left"
-          >
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Email</label>
-              <input
-                type="email"
-                required
-                value={adminEmailInput}
-                onChange={(e) => setAdminEmailInput(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold shadow-lg shadow-indigo-600/25 transition"
-            >
-              Unlock Admin Dashboard
-            </button>
-          </form>
-          <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-            <Link href="/" className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
-              &larr; Return to Public Website
-            </Link>
-          </div>
-        </div>
-      </section>
-    );
+    return <AdminLoginScreen defaultEmail={adminEmailInput} onUnlock={handleUnlock} />;
   }
 
   return (
@@ -522,14 +511,7 @@ export function AdminDashboard() {
             </Link>
             <button
               type="button"
-              onClick={() => {
-                setUnlocked(false);
-                try {
-                  localStorage.setItem('fhh_admin_unlocked', 'false');
-                } catch {
-                  // Ignore
-                }
-              }}
+              onClick={handleLockConsole}
               title="Lock Admin Console"
               className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-rose-950/50 border border-slate-800 hover:border-rose-500/40 text-xs font-semibold text-slate-300 hover:text-rose-400 transition"
             >
@@ -611,10 +593,7 @@ export function AdminDashboard() {
               </Link>
               <button
                 type="button"
-                onClick={() => {
-                  setUnlocked(false);
-                  setMobileMenuOpen(false);
-                }}
+                onClick={handleLockConsole}
                 className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs font-semibold text-rose-400"
               >
                 <LogOut className="w-3.5 h-3.5" />

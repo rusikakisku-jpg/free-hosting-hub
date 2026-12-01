@@ -3,14 +3,21 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertCircle,
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   Eye,
   EyeOff,
+  Globe,
+  HardDrive,
+  KeyRound,
   Lock,
   LogOut,
   Mail,
+  Server,
   ShieldCheck,
+  Sparkles,
   User,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
@@ -19,9 +26,42 @@ import { useSiteStore } from '@/lib/siteStore';
 interface AuthSession {
   name: string;
   email: string;
+  domain: string;
+  plan: string;
   provider: 'email' | 'google';
   signedInAt: string;
 }
+
+interface RegisteredAccount {
+  name: string;
+  email: string;
+  password: string;
+  domain: string;
+  plan: string;
+  createdAt: string;
+}
+
+const SESSION_KEY = 'fhh_auth_session';
+const ACCOUNTS_KEY = 'fhh_registered_users';
+
+const DEFAULT_DEMO_ACCOUNT: RegisteredAccount = {
+  name: 'Demo Creator',
+  email: 'demo@freehostinghub.com',
+  password: 'Demo@1234',
+  domain: 'myproject.freehostinghub.org',
+  plan: 'Free Forever',
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+
+const DISPOSABLE_DOMAINS = new Set([
+  'mailinator.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'guerrillamail.com',
+  'yopmail.com',
+  'trashmail.com',
+  'throwawaymail.com',
+]);
 
 function GoogleIcon() {
   return (
@@ -46,15 +86,55 @@ function GoogleIcon() {
   );
 }
 
+function buildUserSubdomain(email: string, fallbackList: string) {
+  const handle = email
+    .split('@')[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '')
+    .slice(0, 18);
+  const firstSub =
+    fallbackList
+      .split(',')
+      .map((s) => s.trim())
+      .find(Boolean) || 'freehostinghub.org';
+  return `${handle || 'site'}.${firstSub}`;
+}
+
+function loadAccounts(): RegisteredAccount[] {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_KEY);
+    if (!raw) {
+      localStorage.setItem(ACCOUNTS_KEY, JSON.stringify([DEFAULT_DEMO_ACCOUNT]));
+      return [DEFAULT_DEMO_ACCOUNT];
+    }
+    const parsed = JSON.parse(raw) as RegisteredAccount[];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return [DEFAULT_DEMO_ACCOUNT];
+}
+
+function saveAccounts(accounts: RegisteredAccount[]) {
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 export default function LoginPage() {
   const { store } = useSiteStore();
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [mode, setMode] = useState<'login' | 'signup' | 'reset'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
-  const [resetSent, setResetSent] = useState(false);
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [session, setSession] = useState<AuthSession | null>(null);
   const [showGoogleModal, setShowGoogleModal] = useState(false);
@@ -62,7 +142,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('fhh_auth_session');
+      const saved = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
       if (saved) {
         setSession(JSON.parse(saved) as AuthSession);
       }
@@ -71,37 +151,136 @@ export default function LoginPage() {
     }
   }, []);
 
-  const persistSession = (next: AuthSession) => {
+  const persistSession = (next: AuthSession, persistLongTerm = rememberMe) => {
     setSession(next);
     try {
-      localStorage.setItem('fhh_auth_session', JSON.stringify(next));
+      const serialized = JSON.stringify(next);
+      if (persistLongTerm) {
+        localStorage.setItem(SESSION_KEY, serialized);
+        sessionStorage.removeItem(SESSION_KEY);
+      } else {
+        sessionStorage.setItem(SESSION_KEY, serialized);
+        localStorage.removeItem(SESSION_KEY);
+      }
     } catch {
-      // Ignore
+      // Ignore storage errors
     }
+  };
+
+  const isDisposable = (addr: string) => {
+    const domain = addr.split('@')[1]?.toLowerCase() || '';
+    return store.settings.blockDisposableEmails && DISPOSABLE_DOMAINS.has(domain);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!email.includes('@') || password.length < 6) {
-      setError('Please enter a valid email address and a password of at least 6 characters.');
+    setNotice('');
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError('Please enter a valid email address.');
       return;
     }
-    if (mode === 'signup' && name.trim().length < 2) {
-      setError('Please enter your full name to create an account.');
+
+    const accounts = loadAccounts();
+
+    if (mode === 'reset') {
+      if (newPassword.length < 6) {
+        setError('New password must be at least 6 characters.');
+        return;
+      }
+      const existing = accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
+      if (!existing) {
+        setError('No account found for that email address.');
+        return;
+      }
+      const updated = accounts.map((a) =>
+        a.email.toLowerCase() === normalizedEmail ? { ...a, password: newPassword } : a,
+      );
+      saveAccounts(updated);
+      setPassword(newPassword);
+      setNewPassword('');
+      setMode('login');
+      setNotice('Password updated successfully. You can now sign in.');
+      return;
+    }
+
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
+    if (mode === 'signup') {
+      if (!store.settings.allowRegistrations) {
+        setError('New user registrations are temporarily paused by the administrator.');
+        return;
+      }
+      if (name.trim().length < 2) {
+        setError('Please enter your full name (at least 2 characters).');
+        return;
+      }
+      if (isDisposable(normalizedEmail)) {
+        setError('Disposable email addresses are blocked. Please use a valid permanent email.');
+        return;
+      }
+      if (accounts.some((a) => a.email.toLowerCase() === normalizedEmail)) {
+        setError('An account with this email already exists. Please sign in instead.');
+        return;
+      }
+
+      const newAcc: RegisteredAccount = {
+        name: name.trim(),
+        email: normalizedEmail,
+        password,
+        domain: buildUserSubdomain(normalizedEmail, store.settings.freeSubdomainList),
+        plan: 'Free Forever',
+        createdAt: new Date().toISOString(),
+      };
+      saveAccounts([newAcc, ...accounts]);
+      persistSession({
+        name: newAcc.name,
+        email: newAcc.email,
+        domain: newAcc.domain,
+        plan: newAcc.plan,
+        provider: 'email',
+        signedInAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    // Sign In verification
+    const found = accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
+    if (!found) {
+      setError('No account found with this email. Switch to Create Account or try the Demo Account.');
+      return;
+    }
+    if (found.password !== password) {
+      setError('Incorrect password. Please check your credentials or use Forgot password.');
       return;
     }
 
     persistSession({
-      name: name.trim() || email.split('@')[0] || 'Member',
-      email: email.trim(),
+      name: found.name,
+      email: found.email,
+      domain: found.domain,
+      plan: found.plan,
       provider: 'email',
       signedInAt: new Date().toISOString(),
     });
   };
 
+  const handleFillDemo = () => {
+    setMode('login');
+    setEmail(DEFAULT_DEMO_ACCOUNT.email);
+    setPassword(DEFAULT_DEMO_ACCOUNT.password);
+    setError('');
+    setNotice('Demo account credentials filled. Click Sign In to enter Client Portal.');
+  };
+
   const handleGoogleClick = () => {
     setError('');
+    setNotice('');
     const clientId = store.settings.googleClientId?.trim();
     if (clientId) {
       const redirectUri = `${window.location.origin}/login/`;
@@ -117,12 +296,34 @@ export default function LoginPage() {
 
   const handleGoogleContinue = (e: React.FormEvent) => {
     e.preventDefault();
-    const chosen = googleEmailInput.trim() || 'creator@gmail.com';
-    if (!chosen.includes('@')) return;
-    const displayName = chosen.split('@')[0].replace(/[._-]/g, ' ');
+    const chosen = (googleEmailInput.trim() || 'creator@gmail.com').toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(chosen)) return;
+    const rawName = chosen.split('@')[0].replace(/[._-]/g, ' ');
+    const displayName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
+
+    const accounts = loadAccounts();
+    const existing = accounts.find((a) => a.email.toLowerCase() === chosen);
+    const domain = existing?.domain || buildUserSubdomain(chosen, store.settings.freeSubdomainList);
+
+    if (!existing) {
+      saveAccounts([
+        {
+          name: displayName,
+          email: chosen,
+          password: `oauth-${Date.now()}`,
+          domain,
+          plan: 'Free Forever',
+          createdAt: new Date().toISOString(),
+        },
+        ...accounts,
+      ]);
+    }
+
     persistSession({
-      name: displayName.charAt(0).toUpperCase() + displayName.slice(1),
+      name: existing?.name || displayName,
       email: chosen,
+      domain,
+      plan: existing?.plan || 'Free Forever',
       provider: 'google',
       signedInAt: new Date().toISOString(),
     });
@@ -132,64 +333,192 @@ export default function LoginPage() {
 
   const handleSignOut = () => {
     setSession(null);
+    setNotice('');
+    setError('');
     try {
-      localStorage.removeItem('fhh_auth_session');
+      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
     } catch {
-      // Ignore
+      // Ignore storage errors
     }
   };
 
   return (
-    <section className="min-h-[calc(100vh-68px)] bg-grid-pattern flex items-center justify-center py-4 sm:py-6 px-4">
-      <div className="max-w-[420px] w-full rounded-2xl sm:rounded-3xl glass-card p-5 sm:p-6 shadow-2xl space-y-3.5">
+    <section className="min-h-[calc(100vh-68px)] bg-grid-pattern flex items-center justify-center py-4 sm:py-5 px-4">
+      <div className="max-w-[440px] w-full rounded-2xl sm:rounded-3xl glass-card p-5 sm:p-6 shadow-2xl space-y-3">
         <div className="text-center space-y-1">
           <div className="flex justify-center scale-90">
             <Logo />
           </div>
-          <h1 className="text-xl font-extrabold text-slate-900 dark:text-white pt-0.5">
+          <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white pt-0.5">
             {session
-              ? 'Signed In Successfully'
+              ? 'Client Hosting Portal'
               : mode === 'login'
               ? 'Welcome Back'
-              : 'Create Your Account'}
+              : mode === 'signup'
+              ? 'Create Your Free Account'
+              : 'Reset Account Password'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {session
-              ? 'Your Free Hosting Hub account session is active.'
-              : 'Access your Free Hosting Hub account securely.'}
+              ? 'Your Free Hosting Hub account & hosting node are active.'
+              : mode === 'reset'
+              ? 'Enter your account email and choose a new password.'
+              : `Access your ${store.settings.brandName} client dashboard securely.`}
           </p>
         </div>
 
+        {store.settings.maintenanceMode && !session && (
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="truncate">{store.settings.maintenanceMessage}</span>
+          </div>
+        )}
+
         {session ? (
-          <div className="space-y-5">
-            <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 p-4 flex items-start gap-3">
+          <div className="space-y-3.5">
+            <div className="rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 p-3.5 flex items-start gap-3">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{session.name}</p>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{session.name}</p>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">
+                    {session.plan}
+                  </span>
+                </div>
                 <p className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">{session.email}</p>
-                <span className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-900 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                  {session.provider === 'google' ? 'Signed in with Google' : 'Email Authentication'}
+                <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-900 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                  {session.provider === 'google' ? 'Signed in with Google' : 'Authenticated Session'}
                 </span>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            {/* Client Hosting Info Summary */}
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-indigo-500" />
+                  Primary Site
+                </span>
+                <span className="font-mono font-semibold text-slate-900 dark:text-white truncate max-w-[210px]">
+                  {session.domain}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500 flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 text-cyan-500" />
+                  Control Panel
+                </span>
+                <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 truncate max-w-[210px]">
+                  {store.settings.controlPanelHost}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500 flex items-center gap-1.5">
+                  <HardDrive className="w-3.5 h-3.5 text-emerald-500" />
+                  SSD / PHP
+                </span>
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                  {store.settings.freeDiskQuota} &bull; PHP {store.settings.defaultPhpVersion}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <Link
+                href="/domain-checker/"
+                className="flex items-center justify-center py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
+              >
+                Check Domains
+              </Link>
               <Link
                 href="/free-hosting/"
-                className="flex items-center justify-center py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold transition"
+                className="flex items-center justify-center py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition"
               >
-                Explore Hosting
+                Hosting Specs
               </Link>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold transition"
-              >
-                <LogOut className="w-4 h-4" />
-                Sign Out
-              </button>
             </div>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-xs font-semibold transition"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
           </div>
+        ) : mode === 'reset' ? (
+          <form onSubmit={handleSubmit} className="space-y-3">
+            {error && (
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-2.5 text-xs text-rose-700 dark:text-rose-300">
+                {error}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Account Email
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                New Password
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-10 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((s) => !s)}
+                  aria-label="Toggle password visibility"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
+            >
+              Update Password
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError('');
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Sign In
+            </button>
+          </form>
         ) : (
           <>
             {/* Mode Tabs */}
@@ -199,6 +528,7 @@ export default function LoginPage() {
                 onClick={() => {
                   setMode('login');
                   setError('');
+                  setNotice('');
                 }}
                 className={`py-1.5 rounded-lg text-xs font-bold transition ${
                   mode === 'login'
@@ -213,6 +543,7 @@ export default function LoginPage() {
                 onClick={() => {
                   setMode('signup');
                   setError('');
+                  setNotice('');
                 }}
                 className={`py-1.5 rounded-lg text-xs font-bold transition ${
                   mode === 'signup'
@@ -228,7 +559,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={handleGoogleClick}
-              className="w-full inline-flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs sm:text-sm shadow-sm transition"
+              className="w-full inline-flex items-center justify-center gap-2.5 py-2 px-4 rounded-xl bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs sm:text-sm shadow-sm transition"
             >
               <GoogleIcon />
               <span>{mode === 'login' ? 'Sign in with Google' : 'Continue with Google'}</span>
@@ -242,19 +573,19 @@ export default function LoginPage() {
               <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
             </div>
 
-            {resetSent && (
-              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-                If an account exists for that email, a password reset link has been sent.
+            {notice && (
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2 text-xs text-emerald-700 dark:text-emerald-300">
+                {notice}
               </div>
             )}
 
             {error && (
-              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-2.5 text-xs text-rose-700 dark:text-rose-300">
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-2 text-xs text-rose-700 dark:text-rose-300">
                 {error}
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-3">
+            <form onSubmit={handleSubmit} className="space-y-2.5">
               {mode === 'signup' && (
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -297,7 +628,11 @@ export default function LoginPage() {
                   {mode === 'login' && (
                     <button
                       type="button"
-                      onClick={() => setResetSent(true)}
+                      onClick={() => {
+                        setError('');
+                        setNotice('');
+                        setMode('reset');
+                      }}
                       className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
                     >
                       Forgot password?
@@ -326,15 +661,28 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                />
-                <span>Keep me signed in on this device</span>
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>Keep me signed in</span>
+                </label>
+
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={handleFillDemo}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Demo User
+                  </button>
+                )}
+              </div>
 
               <button
                 type="submit"
@@ -345,7 +693,7 @@ export default function LoginPage() {
               </button>
             </form>
 
-            <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
                 Protected Login
@@ -358,7 +706,7 @@ export default function LoginPage() {
         )}
       </div>
 
-      {/* Safe Interactive Google Account Chooser when live OAuth Client ID is not configured */}
+      {/* Interactive Google Account Chooser when live OAuth Client ID is not configured */}
       {showGoogleModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="max-w-sm w-full rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
@@ -367,7 +715,7 @@ export default function LoginPage() {
               <h2 className="text-base font-extrabold text-slate-900 dark:text-white">Sign in with Google</h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Enter your Gmail / Google Workspace address to continue (or set <code className="font-mono">googleClientId</code> in <code className="font-mono">src/config/site.ts</code> for live Google OAuth redirect).
+              Enter your Gmail / Google Workspace address to continue (or configure <code className="font-mono">googleClientId</code> in Admin Settings for live OAuth redirect).
             </p>
             <form onSubmit={handleGoogleContinue} className="space-y-3">
               <input
