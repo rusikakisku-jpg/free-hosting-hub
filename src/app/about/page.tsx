@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { Globe, HeartHandshake, Server, ShieldCheck } from 'lucide-react';
+import { PageHeader } from '@/components/PageHeader';
 import { CtaBanner } from '@/components/CtaBanner';
 
 export const metadata: Metadata = {
@@ -11,19 +12,13 @@ export const metadata: Metadata = {
 export default function AboutPage() {
   return (
     <>
-      <section className="bg-grid-pattern pt-14 pb-16 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-4">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-400 text-xs font-bold">
-            Our Mission
-          </span>
-          <h1 className="text-4xl sm:text-5xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Making Web Hosting Accessible to Everyone
-          </h1>
-          <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed">
-            Free Hosting Hub was built on a simple belief: learning to code, launching a portfolio, or testing a startup idea should never be blocked by monthly hosting bills or intrusive forced ads.
-          </p>
-        </div>
-      </section>
+      <PageHeader
+        badge="Our Mission"
+        title="Making Web Hosting Accessible"
+        highlight="to Everyone"
+        description="Free Hosting Hub was built on a simple belief: learning to code, launching a portfolio, or testing a startup idea should never be blocked by monthly hosting bills or intrusive forced ads."
+        breadcrumb="About Us"
+      />
 
       <section className="py-16">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-2 gap-6">

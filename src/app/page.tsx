@@ -7,20 +7,18 @@ import {
   CheckCircle2,
   Cloud,
   Code2,
-  Cpu,
   Database,
   FileCode2,
   FolderOpen,
   Globe,
   HardDrive,
-  Infinity as InfinityIcon,
   Lock,
   Rocket,
-  Server,
   Shield,
   ShieldCheck,
   Sparkles,
   Terminal,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import { DomainCheckerWidget } from '@/components/DomainCheckerWidget';
@@ -459,6 +457,63 @@ export default function HomePage() {
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      </section>
+
+      {/* WHY FREE HOSTING HUB VS LEGACY FREE HOSTS */}
+      <section className="py-16 sm:py-20 bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="text-center max-w-2xl mx-auto space-y-3 mb-12">
+            <span className="text-xs font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
+              Built Better
+            </span>
+            <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Why Creators Switch to Free Hosting Hub
+            </h2>
+            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300">
+              Most free hosts inject banners, throttle PHP, or lock SSL behind paid plans. We do the exact opposite.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 max-w-5xl mx-auto">
+            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 p-6 sm:p-8 space-y-4">
+              <p className="text-xs font-bold uppercase tracking-widest text-slate-500">Typical Legacy Free Hosts</p>
+              <ul className="space-y-3 text-sm text-slate-600 dark:text-slate-400">
+                {[
+                  'Forced banner ads or "Hosted By" watermarks on your pages',
+                  'Outdated PHP 5/7 versions and crippled database limits',
+                  'No custom domain SSL or complex manual certificate uploads',
+                  'Cluttered 2000s control panels with slow file uploads',
+                  'Accounts deleted abruptly without clear notice',
+                ].map((item) => (
+                  <li key={item} className="flex items-start gap-2.5">
+                    <XCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="rounded-3xl border border-indigo-500/40 bg-gradient-to-br from-indigo-50 via-white to-cyan-50/70 dark:from-indigo-950/50 dark:via-slate-900 dark:to-slate-900 p-6 sm:p-8 space-y-4 shadow-lg">
+              <p className="text-xs font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
+                Free Hosting Hub Advantage
+              </p>
+              <ul className="space-y-3 text-sm font-medium text-slate-800 dark:text-slate-200">
+                {[
+                  '100% Zero Forced Ads — your website looks completely clean',
+                  'Modern PHP 7.4 to 8.3 selector + 400 MySQL / MariaDB databases',
+                  'Free Let’s Encrypt & ZeroSSL HTTPS + Cloudflare Full (Strict) ready',
+                  'Fast SSD storage, Softaculous 400+ apps & sleek Client Portal',
+                  'Seamless one-click upgrade path when your traffic explodes',
+                ].map((item) => (
+                  <li key={item} className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         </div>
       </section>

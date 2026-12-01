@@ -3,7 +3,6 @@ import {
   Blocks,
   Cloud,
   Code2,
-  Cpu,
   Database,
   FileCode2,
   FolderOpen,
@@ -13,6 +12,7 @@ import {
   Shield,
   Terminal,
 } from 'lucide-react';
+import { PageHeader } from '@/components/PageHeader';
 import { CtaBanner } from '@/components/CtaBanner';
 import { oneClickApps } from '@/data/hosting';
 
@@ -73,20 +73,13 @@ const featureGroups = [
 export default function FeaturesPage() {
   return (
     <>
-      <section className="bg-grid-pattern pt-14 pb-16 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-400 text-xs font-bold mb-4">
-            <Cpu className="w-3.5 h-3.5" />
-            Full-Featured Web Platform
-          </span>
-          <h1 className="text-4xl sm:text-5xl font-extrabold text-slate-900 dark:text-white tracking-tight max-w-3xl mx-auto">
-            Developer-Friendly Infrastructure Without the Price Tag
-          </h1>
-          <p className="mt-4 text-base sm:text-lg text-slate-600 dark:text-slate-300 max-w-2xl mx-auto">
-            Built for speed, reliability, and simplicity. Everything you need to build, deploy, and manage real websites on a $0/month footprint.
-          </p>
-        </div>
-      </section>
+      <PageHeader
+        badge="Full-Featured Web Platform"
+        title="Developer-Friendly Infrastructure"
+        highlight="Without the Price Tag"
+        description="Built for speed, reliability, and simplicity. Everything you need to build, deploy, and manage real websites on a $0/month footprint."
+        breadcrumb="Platform Features"
+      />
 
       <section className="py-16 sm:py-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -108,7 +101,7 @@ export default function FeaturesPage() {
       </section>
 
       {/* Supported Stack Matrix */}
-      <section className="py-16 bg-slate-100/70 dark:bg-slate-900/40 border-y border-slate-200 dark:border-slate-800">
+      <section id="apps" className="py-16 bg-slate-100/70 dark:bg-slate-900/40 border-y border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 items-center">
             <div className="space-y-4">
