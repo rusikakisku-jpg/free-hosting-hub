@@ -1,70 +1,22 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  BookOpen,
-  ChevronDown,
-  Crown,
-  Globe,
-  HelpCircle,
   Menu,
   Moon,
-  Server,
   Sun,
   X,
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { useTheme } from './ThemeProvider';
 
-interface DropdownItem {
-  label: string;
-  desc: string;
-  href: string;
-  icon: React.ComponentType<{ className?: string }>;
-  badge?: string;
-}
-
-const hostingItems: DropdownItem[] = [
-  {
-    label: 'Free Web Hosting',
-    desc: '5 GB SSD, Unlimited Bandwidth, PHP 8.3 & Zero Ads',
-    href: '/free-hosting/',
-    icon: Server,
-    badge: '$0/mo',
-  },
-  {
-    label: 'Premium Cloud Hosting',
-    desc: 'Unlimited NVMe, cPanel, SSH & Daily Backups',
-    href: '/premium-hosting/',
-    icon: Crown,
-    badge: 'Pro',
-  },
-];
-
-const platformItems: DropdownItem[] = [
-  {
-    label: 'Subdomain & Domain Checker',
-    desc: 'Claim a free subdomain or connect custom domains',
-    href: '/domain-checker/',
-    icon: Globe,
-  },
-  {
-    label: 'Blogs & Hosting Guides',
-    desc: 'Tutorials on WordPress, DNS, Cloudflare & PHP',
-    href: '/blogs/',
-    icon: BookOpen,
-  },
-];
-
 export function Navbar() {
   const pathname = usePathname();
   const { theme, toggleTheme, mounted } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'hosting' | 'platform' | null>(null);
   const [scrolled, setScrolled] = useState(false);
-  const navRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 10);
@@ -74,24 +26,12 @@ export function Navbar() {
 
   useEffect(() => {
     setMobileOpen(false);
-    setOpenMenu(null);
   }, [pathname]);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (navRef.current && !navRef.current.contains(e.target as Node)) {
-        setOpenMenu(null);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   const isActive = (href: string) => pathname === href || pathname === href.slice(0, -1);
 
   return (
     <header
-      ref={navRef}
       className={`sticky top-0 z-50 transition-all duration-200 ${
         scrolled
           ? 'bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-800/90 shadow-sm'
@@ -105,101 +45,8 @@ export function Navbar() {
             <Logo />
           </Link>
 
-          {/* Desktop Mega Menu */}
+          {/* Desktop Navigation */}
           <nav className="hidden lg:flex items-center gap-1" aria-label="Main Navigation">
-            {/* Hosting Dropdown */}
-            <div
-              className="relative"
-              onMouseEnter={() => setOpenMenu('hosting')}
-              onMouseLeave={() => setOpenMenu(null)}
-            >
-              <button
-                type="button"
-                onClick={() => setOpenMenu((m) => (m === 'hosting' ? null : 'hosting'))}
-                aria-expanded={openMenu === 'hosting'}
-                className={`inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-sm font-semibold transition-colors ${
-                  openMenu === 'hosting' || isActive('/free-hosting/') || isActive('/premium-hosting/')
-                    ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/60'
-                    : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                Hosting
-                <ChevronDown className={`w-4 h-4 transition-transform ${openMenu === 'hosting' ? 'rotate-180' : ''}`} />
-              </button>
-
-              {openMenu === 'hosting' && (
-                <div className="absolute left-0 top-full pt-2 w-[420px]">
-                  <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 space-y-1">
-                    {hostingItems.map((item) => (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        className="flex items-start gap-3.5 p-3 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/70 transition group"
-                      >
-                        <div className="w-9 h-9 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 group-hover:bg-indigo-600 group-hover:text-white transition">
-                          <item.icon className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-bold text-slate-900 dark:text-white">{item.label}</span>
-                            {item.badge && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                                {item.badge}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{item.desc}</p>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Platform Dropdown */}
-            <div
-              className="relative"
-              onMouseEnter={() => setOpenMenu('platform')}
-              onMouseLeave={() => setOpenMenu(null)}
-            >
-              <button
-                type="button"
-                onClick={() => setOpenMenu((m) => (m === 'platform' ? null : 'platform'))}
-                aria-expanded={openMenu === 'platform'}
-                className={`inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-sm font-semibold transition-colors ${
-                  openMenu === 'platform' || isActive('/domain-checker/')
-                    ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/60'
-                    : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                Tools &amp; Guides
-                <ChevronDown className={`w-4 h-4 transition-transform ${openMenu === 'platform' ? 'rotate-180' : ''}`} />
-              </button>
-
-              {openMenu === 'platform' && (
-                <div className="absolute left-0 top-full pt-2 w-[420px]">
-                  <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 space-y-1">
-                    {platformItems.map((item) => (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        className="flex items-start gap-3.5 p-3 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/70 transition group"
-                      >
-                        <div className="w-9 h-9 rounded-lg bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0 group-hover:bg-cyan-600 group-hover:text-white transition">
-                          <item.icon className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <span className="text-sm font-bold text-slate-900 dark:text-white block">{item.label}</span>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{item.desc}</p>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
             <Link
               href="/premium-hosting/"
               className={`px-3.5 py-2 rounded-xl text-sm font-semibold transition-colors ${
@@ -276,44 +123,27 @@ export function Navbar() {
         </div>
       </div>
 
-      {/* Structured Mobile Drawer */}
+      {/* Mobile Navigation Drawer */}
       {mobileOpen && (
-        <div className="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-5 space-y-5 shadow-2xl max-h-[82vh] overflow-y-auto">
-          <div>
-            <p className="px-2 text-[11px] font-bold uppercase tracking-widest text-slate-400 mb-2">Hosting</p>
-            <div className="space-y-1">
-              {hostingItems.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900"
-                >
-                  <item.icon className="w-4 h-4 text-indigo-500 shrink-0" />
-                  <span>{item.label}</span>
-                  {item.badge && (
-                    <span className="ml-auto px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                      {item.badge}
-                    </span>
-                  )}
-                </Link>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <p className="px-2 text-[11px] font-bold uppercase tracking-widest text-slate-400 mb-2">Tools &amp; Support</p>
-            <div className="grid grid-cols-2 gap-1.5">
-              {[...platformItems, { label: 'About Us', href: '/about/', icon: Server, desc: '' }, { label: 'Contact Us', href: '/contact/', icon: HelpCircle, desc: '' }].map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-800"
-                >
-                  <item.icon className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </Link>
-              ))}
-            </div>
+        <div className="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-5 space-y-4 shadow-2xl max-h-[82vh] overflow-y-auto">
+          <div className="space-y-1">
+            {[
+              { label: 'Pricing', href: '/premium-hosting/' },
+              { label: 'Blogs', href: '/blogs/' },
+              { label: 'About', href: '/about/' },
+            ].map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`flex items-center px-3 py-2.5 rounded-xl text-sm font-semibold transition ${
+                  isActive(item.href)
+                    ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                    : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900'
+                }`}
+              >
+                {item.label}
+              </Link>
+            ))}
           </div>
 
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800">

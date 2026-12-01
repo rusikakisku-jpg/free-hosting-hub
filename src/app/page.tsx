@@ -20,6 +20,8 @@ import { DomainCheckerWidget } from '@/components/DomainCheckerWidget';
 import { FaqAccordion } from '@/components/FaqAccordion';
 import { HeroPanelPreview } from '@/components/HeroPanelPreview';
 import { GlobalEdgeSection } from '@/components/GlobalEdgeSection';
+import { HostingerGraphicShowcase } from '@/components/HostingerGraphicShowcase';
+import { AnimatedStatValue } from '@/components/AnimatedStatValue';
 import { PlansGrid } from '@/components/PlansGrid';
 import { RevealOnScroll } from '@/components/RevealOnScroll';
 import { faqs, oneClickApps } from '@/data/hosting';
@@ -150,10 +152,28 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Hero Control Panel Visual Card with Smooth Floating Animation */}
+            {/* Hero Control Panel Visual Card with Smooth Floating & Orbital Ring */}
             <div className="lg:col-span-5 relative">
-              <div className="animate-float-slow">
+              <div
+                className="hidden sm:block absolute -inset-6 rounded-full border border-dashed border-indigo-400/25 dark:border-indigo-500/20 animate-orbit-slow pointer-events-none"
+                aria-hidden="true"
+              />
+              <div className="animate-float-slow relative">
                 <HeroPanelPreview />
+              </div>
+              <div
+                className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg text-[11px] font-bold text-slate-800 dark:text-slate-100 absolute -bottom-3 -left-3 pointer-events-none animate-float-slow"
+                style={{ animationDelay: '1.2s' }}
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                24ms Edge TTFB
+              </div>
+              <div
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-600 text-white shadow-lg shadow-indigo-600/30 text-[11px] font-bold absolute -top-3 right-4 pointer-events-none animate-float-slow"
+                style={{ animationDelay: '2.4s' }}
+              >
+                <Zap className="w-3 h-3 text-cyan-300" />
+                1-Click Deploy
               </div>
             </div>
           </div>
@@ -170,14 +190,20 @@ export default function HomePage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-8 text-center">
             {[
-              { value: '450,000+', label: 'Websites Powered' },
-              { value: '99.9%', label: 'Cluster Uptime SLA' },
-              { value: '400+', label: 'One-Click Script Apps' },
-              { value: '$0 / Forever', label: 'No Forced Ads' },
+              { target: 450000, decimals: 0, prefix: '', suffix: '+', fallbackText: '450,000+', label: 'Websites Powered' },
+              { target: 99.9, decimals: 1, prefix: '', suffix: '%', fallbackText: '99.9%', label: 'Cluster Uptime SLA' },
+              { target: 400, decimals: 0, prefix: '', suffix: '+', fallbackText: '400+', label: 'One-Click Script Apps' },
+              { target: 0, decimals: 0, prefix: '$', suffix: ' / Forever', fallbackText: '$0 / Forever', label: 'No Forced Ads' },
             ].map((stat, idx) => (
               <RevealOnScroll key={stat.label} delayMs={idx * 70}>
                 <div className="space-y-1 p-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-900/80 transition-colors">
-                  <p className="text-2xl sm:text-3xl font-extrabold text-gradient">{stat.value}</p>
+                  <AnimatedStatValue
+                    target={stat.target}
+                    decimals={stat.decimals}
+                    prefix={stat.prefix}
+                    suffix={stat.suffix}
+                    fallbackText={stat.fallbackText}
+                  />
                   <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400">{stat.label}</p>
                 </div>
               </RevealOnScroll>
@@ -222,6 +248,9 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+
+      {/* INTERACTIVE HOSTINGER-STYLE GRAPHIC SHOWCASE */}
+      <HostingerGraphicShowcase />
 
       {/* CORE FEATURES BENTO GRID */}
       <section className="py-20 sm:py-24">

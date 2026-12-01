@@ -67,6 +67,40 @@
   }
 }
 
+@keyframes orbitSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sonarWave {
+  0% {
+    transform: scale(0.82);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes beamTravel {
+  0% {
+    transform: translateX(-20%);
+    opacity: 0;
+  }
+  20%, 80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(460%);
+    opacity: 0;
+  }
+}
+
 @layer utilities {
   .bg-grid-pattern {
     background-image: radial-gradient(rgba(100, 116, 139, 0.2) 1px, transparent 1px);
@@ -119,6 +153,18 @@
     background-size: 200% 100%;
     animation: dashSlide 3.5s linear infinite;
   }
+
+  .animate-orbit-slow {
+    animation: orbitSpin 26s linear infinite;
+  }
+
+  .animate-sonar-wave {
+    animation: sonarWave 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+  }
+
+  .animate-beam-travel {
+    animation: beamTravel 2.2s ease-in-out infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -126,7 +172,10 @@
   .animate-blob,
   .animate-marquee,
   .animate-flow-dot,
-  .animate-dash-slide {
+  .animate-dash-slide,
+  .animate-orbit-slow,
+  .animate-sonar-wave,
+  .animate-beam-travel {
     animation: none !important;
   }
 }
