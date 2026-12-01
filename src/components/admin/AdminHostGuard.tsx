@@ -12,7 +12,9 @@ export function AdminHostGuard() {
   useEffect(() => {
     try {
       const host = window.location.hostname.toLowerCase();
-      setStatus(host === ADMIN_HOST ? 'allowed' : 'blocked');
+      const pathname = window.location.pathname;
+      const isRootPath = pathname === '/' || pathname === '';
+      setStatus(host === ADMIN_HOST && isRootPath ? 'allowed' : 'blocked');
     } catch {
       setStatus('blocked');
     }

@@ -9,31 +9,10 @@ export async function onRequest(context) {
   const { request, env, next } = context;
   const url = new URL(request.url);
   const host = url.hostname.toLowerCase();
-  const isAdminPath = url.pathname === '/admin' || url.pathname.startsWith('/admin/');
-
-  if (host === ADMIN_HOST) {
-    const isAsset =
-      url.pathname.startsWith('/_next/') ||
-      url.pathname.startsWith('/tinymce/') ||
-      /\.[a-zA-Z0-9]+$/.test(url.pathname);
-
-    if (isAsset) {
-      return next();
-    }
-
-    if (url.pathname === '/' || url.pathname === '' || isAdminPath) {
-      const adminUrl = new URL('/admin/', url.origin);
-      const response = await env.ASSETS.fetch(new Request(adminUrl.toString(), request));
-      const secured = new Response(response.body, response);
-      secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
-      return secured;
-    }
-
-    const res = await next();
-    const secured = new Response(res.body, res);
-    secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
-    return secured;
-  }
+  const isAdminPath =
+    url.pathname === '/admin' ||
+    url.pathname.startsWith('/admin/') ||
+    url.pathname === '/admin.txt';
 
   if (isAdminPath) {
     const notFoundUrl = new URL('/404.html', url.origin);
@@ -45,6 +24,30 @@ export async function onRequest(context) {
         'x-robots-tag': 'noindex, nofollow',
       },
     });
+  }
+
+  if (host === ADMIN_HOST) {
+    const isAsset =
+      url.pathname.startsWith('/_next/') ||
+      url.pathname.startsWith('/tinymce/') ||
+      /\.[a-zA-Z0-9]+$/.test(url.pathname);
+
+    if (isAsset) {
+      return next();
+    }
+
+    if (url.pathname === '/' || url.pathname === '') {
+      const adminUrl = new URL('/admin/', url.origin);
+      const response = await env.ASSETS.fetch(new Request(adminUrl.toString(), request));
+      const secured = new Response(response.body, response);
+      secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      return secured;
+    }
+
+    const res = await next();
+    const secured = new Response(res.body, res);
+    secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    return secured;
   }
 
   return next();
