@@ -129,17 +129,17 @@ export default function HomePage() {
               {/* Hero CTAs */}
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <Link
-                  href="/register/"
+                  href="/free-hosting/"
                   className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/30 transition"
                 >
-                  Create Free Account
+                  Explore Free Hosting
                   <ArrowRight className="w-4 h-4" />
                 </Link>
                 <Link
-                  href="/client-area/"
+                  href="/features/"
                   className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-sm transition"
                 >
-                  Explore Client Area
+                  View Features
                 </Link>
               </div>
             </div>

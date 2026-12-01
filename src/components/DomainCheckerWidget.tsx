@@ -230,10 +230,10 @@ export function DomainCheckerWidget({ compact = false }: { compact?: boolean }) 
 
           {result.available && (
             <Link
-              href={`/register/?domain=${encodeURIComponent(result.domain)}`}
+              href={`/contact/?domain=${encodeURIComponent(result.domain)}`}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition shrink-0"
             >
-              Claim &amp; Host Free
+              Get Started Free
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           )}

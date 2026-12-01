@@ -21,7 +21,7 @@ export const siteConfig = {
   integrations: {
     // Replace these with your live VistaPanel / MyOwnFreeHost / WHMCS endpoints when ready
     cpanelDemoMode: true,
-    controlPanelUrl: '/client-area/',
+    controlPanelUrl: '/features/',
     communityForumUrl: '/knowledge-base/',
   },
   social: {

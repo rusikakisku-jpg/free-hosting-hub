@@ -5,8 +5,8 @@ import { ArrowRight, Sparkles } from 'lucide-react';
 export function CtaBanner({
   title = 'Ready to launch your website for free?',
   subtitle = 'Join thousands of creators, students, and developers running fast PHP, MySQL & WordPress sites on Free Hosting Hub — no credit card and zero forced ads.',
-  primaryLabel = 'Create Free Account',
-  primaryHref = '/register/',
+  primaryLabel = 'Explore Free Hosting',
+  primaryHref = '/free-hosting/',
   secondaryLabel = 'Compare Plans',
   secondaryHref = '/premium-hosting/',
 }: {

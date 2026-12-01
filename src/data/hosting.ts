@@ -51,8 +51,8 @@ export const hostingPlans: HostingPlan[] = [
     tagline: 'Everything you need to launch personal sites, portfolios, blogs & student projects.',
     monthlyPrice: 0,
     yearlyMonthlyPrice: 0,
-    ctaLabel: 'Start Hosting Free',
-    ctaHref: '/register/',
+    ctaLabel: 'Explore Free Plan',
+    ctaHref: '/free-hosting/',
     highlights: [
       '5 GB Fast SSD Storage',
       'Unlimited Bandwidth',
@@ -73,7 +73,7 @@ export const hostingPlans: HostingPlan[] = [
     yearlyMonthlyPrice: 2.49,
     popular: true,
     ctaLabel: 'Choose Super Cloud',
-    ctaHref: '/register/?plan=super-cloud',
+    ctaHref: '/contact/',
     highlights: [
       'Unlimited NVMe SSD Space',
       'Unlimited Bandwidth & Daily Hits',
@@ -93,7 +93,7 @@ export const hostingPlans: HostingPlan[] = [
     monthlyPrice: 7.99,
     yearlyMonthlyPrice: 5.49,
     ctaLabel: 'Choose Business Turbo',
-    ctaHref: '/register/?plan=business-turbo',
+    ctaHref: '/contact/',
     highlights: [
       'Everything in Super Cloud',
       '4x CPU & 4 GB Dedicated RAM',

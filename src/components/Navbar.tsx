@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Activity,
-  ArrowRight,
   Blocks,
   BookOpen,
   ChevronDown,
@@ -13,12 +12,10 @@ import {
   Crown,
   Globe,
   HelpCircle,
-  LayoutDashboard,
   Lock,
   Menu,
   Moon,
   Server,
-  ShieldCheck,
   Sun,
   X,
 } from 'lucide-react';
@@ -76,12 +73,6 @@ const platformItems: DropdownItem[] = [
     icon: Globe,
   },
   {
-    label: 'Client Area Portal',
-    desc: 'Manage sites, FTP credentials, DNS & SSL',
-    href: '/client-area/',
-    icon: LayoutDashboard,
-  },
-  {
     label: 'System & Server Status',
     desc: 'Live node uptime across US, EU & Asia clusters',
     href: '/status/',
@@ -129,33 +120,6 @@ export function Navbar() {
           : 'bg-white/85 dark:bg-slate-950/85 backdrop-blur-lg border-b border-slate-200/50 dark:border-slate-800/50'
       }`}
     >
-      {/* Top Utility Bar */}
-      <div className="bg-slate-950 text-slate-300 border-b border-slate-800/80 text-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-9 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2 truncate">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="truncate">
-              <strong className="text-white font-semibold">Free Forever Hosting:</strong> 5 GB SSD, PHP 8.3, MySQL &amp; Free SSL — Zero Forced Ads.
-            </span>
-          </div>
-
-          <div className="hidden md:flex items-center gap-5 shrink-0">
-            <Link href="/status/" className="inline-flex items-center gap-1.5 hover:text-white transition">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>All Systems Operational</span>
-            </Link>
-            <Link href="/knowledge-base/" className="inline-flex items-center gap-1 hover:text-white transition">
-              <BookOpen className="w-3.5 h-3.5 text-slate-400" />
-              Docs
-            </Link>
-            <Link href="/contact/" className="inline-flex items-center gap-1 hover:text-white transition">
-              <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
-              Support
-            </Link>
-          </div>
-        </div>
-      </div>
-
       {/* Main Navigation Row */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-[68px]">
@@ -309,22 +273,6 @@ export function Navbar() {
             >
               Login
             </Link>
-
-            <Link
-              href="/client-area/"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 transition"
-            >
-              <LayoutDashboard className="w-4 h-4 text-indigo-500" />
-              Client Area
-            </Link>
-
-            <Link
-              href="/register/"
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-500 shadow-md shadow-indigo-600/25 transition"
-            >
-              Start Free
-              <ArrowRight className="w-4 h-4" />
-            </Link>
           </div>
 
           {/* Mobile Controls */}
@@ -390,18 +338,12 @@ export function Navbar() {
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-2.5">
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
             <Link
               href="/login/"
-              className="flex items-center justify-center py-2.5 rounded-xl text-sm font-semibold border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200"
+              className="flex items-center justify-center w-full py-2.5 rounded-xl text-sm font-semibold border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200"
             >
               Client Login
-            </Link>
-            <Link
-              href="/register/"
-              className="flex items-center justify-center py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 text-white"
-            >
-              Start Free
             </Link>
           </div>
         </div>

@@ -2,20 +2,13 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Check, Copy, Globe, Lock, Mail, Server, ShieldCheck, Zap } from 'lucide-react';
+import { ArrowRight, Check, Mail } from 'lucide-react';
 import { Logo } from './Logo';
 import { siteConfig } from '@/config/site';
 
 export function Footer() {
-  const [copiedNs, setCopiedNs] = useState<string | null>(null);
   const [newsletterEmail, setNewsletterEmail] = useState('');
   const [subscribed, setSubscribed] = useState(false);
-
-  const copyNs = (ns: string) => {
-    navigator.clipboard?.writeText(ns);
-    setCopiedNs(ns);
-    setTimeout(() => setCopiedNs(null), 1800);
-  };
 
   const handleSubscribe = (e: React.FormEvent) => {
     e.preventDefault();
@@ -80,31 +73,6 @@ export function Footer() {
             <p className="text-sm text-slate-400 max-w-sm leading-relaxed">
               Free Hosting Hub delivers dependable, ad-free cloud web hosting with PHP 8.3, 400 MySQL databases, Free SSL certificates, and Cloudflare edge compatibility.
             </p>
-
-            {/* Nameserver Quick Copy */}
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400 mb-2 flex items-center gap-1.5">
-                <Server className="w-3.5 h-3.5 text-cyan-400" />
-                Official Nameservers (Click to Copy)
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {siteConfig.nameservers.map((ns) => (
-                  <button
-                    key={ns}
-                    type="button"
-                    onClick={() => copyNs(ns)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/60 text-xs font-mono text-slate-200 transition"
-                  >
-                    <span>{ns}</span>
-                    {copiedNs === ns ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5 text-slate-500" />
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
 
           {/* Hosting */}
@@ -123,7 +91,6 @@ export function Footer() {
             <h3 className="text-xs font-bold uppercase tracking-widest text-white mb-4">Platform</h3>
             <ul className="space-y-2.5 text-sm text-slate-400">
               <li><Link href="/features/" className="hover:text-white transition">Features &amp; Stack</Link></li>
-              <li><Link href="/client-area/" className="hover:text-white transition">Client Area</Link></li>
               <li><Link href="/knowledge-base/" className="hover:text-white transition">Knowledge Base</Link></li>
               <li><Link href="/status/" className="hover:text-white transition">Server Status</Link></li>
             </ul>
@@ -135,7 +102,6 @@ export function Footer() {
             <ul className="space-y-2.5 text-sm text-slate-400">
               <li><Link href="/about/" className="hover:text-white transition">About Us</Link></li>
               <li><Link href="/contact/" className="hover:text-white transition">Contact Support</Link></li>
-              <li><Link href="/register/" className="hover:text-white transition">Create Account</Link></li>
               <li><Link href="/login/" className="hover:text-white transition">Member Login</Link></li>
             </ul>
           </div>
@@ -150,24 +116,6 @@ export function Footer() {
               <li><Link href="/abuse/" className="hover:text-white transition">Report Abuse</Link></li>
             </ul>
           </div>
-        </div>
-
-        {/* Guarantees Strip */}
-        <div className="mt-12 pt-8 border-t border-slate-800/80 grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { icon: ShieldCheck, text: 'No Forced Ads Guarantee', color: 'text-emerald-400' },
-            { icon: Lock, text: 'Free Let’s Encrypt & ZeroSSL', color: 'text-cyan-400' },
-            { icon: Zap, text: '99.9% Clustered Uptime', color: 'text-amber-400' },
-            { icon: Globe, text: 'Cloudflare Edge Compatible', color: 'text-indigo-400' },
-          ].map((badge) => (
-            <div
-              key={badge.text}
-              className="rounded-xl bg-slate-900/70 border border-slate-800/80 px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-medium text-slate-300"
-            >
-              <badge.icon className={`w-4 h-4 shrink-0 ${badge.color}`} />
-              <span>{badge.text}</span>
-            </div>
-          ))}
         </div>
 
         {/* Bottom Legal Line */}

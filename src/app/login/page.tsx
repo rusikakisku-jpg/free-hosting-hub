@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, Eye, EyeOff, LayoutDashboard, Lock, Mail } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 
 export default function LoginPage() {
@@ -27,7 +27,7 @@ export default function LoginPage() {
     } catch {
       // Ignore storage errors
     }
-    router.push('/client-area/');
+    router.push('/');
   };
 
   return (
@@ -103,23 +103,16 @@ export default function LoginPage() {
             type="submit"
             className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
           >
-            Sign In to Client Area
+            Sign In
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
 
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3 text-center">
-          <Link
-            href="/client-area/"
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-          >
-            <LayoutDashboard className="w-4 h-4 text-indigo-500" />
-            Launch Interactive Client Area Demo
-          </Link>
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-center">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            New to Free Hosting Hub?{' '}
-            <Link href="/register/" className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
-              Create a free account
+            Need assistance accessing your account?{' '}
+            <Link href="/contact/" className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
+              Contact Support
             </Link>
           </p>
         </div>

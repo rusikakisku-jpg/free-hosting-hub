@@ -30,17 +30,17 @@ export default function FreeHostingPage() {
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               <Link
-                href="/register/"
+                href="/contact/"
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold shadow-lg shadow-indigo-600/25 transition"
               >
-                Create Free Account
+                Get Started Free
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
-                href="/client-area/"
+                href="/features/"
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition"
               >
-                Preview Control Panel
+                Explore Features
               </Link>
             </div>
           </div>

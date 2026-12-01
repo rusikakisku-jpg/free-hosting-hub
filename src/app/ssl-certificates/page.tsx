@@ -128,10 +128,10 @@ export default function SslCertificatesPage() {
                 Using our nameservers? The Client Area configures this CNAME automatically in 1 click.
               </p>
               <Link
-                href="/client-area/"
+                href="/contact/"
                 className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
               >
-                Manage SSL in Client Area
+                Contact Support for SSL Help
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
