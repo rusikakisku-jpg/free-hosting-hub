@@ -304,43 +304,278 @@ async function handleContactApi(request, env) {
   }
 }
 
+async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmail, verifiedName, settings) {
+  const signedInAt = new Date().toISOString();
+  const rawName = verifiedEmail.split('@')[0].replace(/[._-]/g, ' ');
+  const displayName = verifiedName || rawName.charAt(0).toUpperCase() + rawName.slice(1);
+  let userSession = {
+    name: displayName,
+    email: verifiedEmail,
+    domain: buildUserSubdomain(verifiedEmail, settings?.freeSubdomainList),
+    plan: 'Free Forever',
+    provider: 'google',
+    signedInAt,
+  };
+
+  if (db) {
+    await ensureD1Schema(db);
+    let user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
+    if (!user) {
+      const oauthHash = await hashPasswordPBKDF2(`oauth-${crypto.randomUUID()}`);
+      await db
+        .prepare(
+          'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          `usr-${Date.now().toString().slice(-6)}`,
+          displayName,
+          verifiedEmail,
+          oauthHash,
+          userSession.domain,
+          'Free Forever',
+          'google',
+          'active',
+          signedInAt,
+        )
+        .run();
+      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
+    }
+    if (user?.status === 'suspended') {
+      return { suspended: true };
+    }
+    if (user) {
+      userSession = {
+        name: user.name,
+        email: user.email,
+        domain: user.domain,
+        plan: user.plan,
+        provider: 'google',
+        signedInAt,
+      };
+    }
+  }
+
+  const key = await getUserSigningKey(env);
+  const token = await signTokenWithKey(
+    { ...userSession, iat: signedInAt, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 },
+    key,
+  );
+  const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=${7 * 24 * 60 * 60};`;
+  return { suspended: false, userSession, cookie };
+}
+
 async function handleUserAuthApi(request, env, url) {
   const secureFlag = url.protocol === 'https:' ? ' Secure;' : '';
   const db = env.DB;
 
   if (url.pathname === '/api/auth/session' && request.method === 'GET') {
-    if (!db) {
-      return jsonResponse({ dbConnected: false, authenticated: false });
+    let settings = {};
+    if (db) {
+      try {
+        await ensureD1Schema(db);
+        settings = (await getKvJson(db, 'site_settings')) || {};
+      } catch {
+        settings = {};
+      }
     }
+    const googleConfigured = Boolean(
+      String(env.GOOGLE_CLIENT_ID || settings?.googleClientId || url.searchParams.get('clientId') || '').trim(),
+    );
+
     try {
-      await ensureD1Schema(db);
       const token = readCookie(request, USER_COOKIE);
       const key = await getUserSigningKey(env);
       const payload = await verifyTokenWithKey(token, key);
       if (!payload || !payload.email) {
-        return jsonResponse({ dbConnected: true, authenticated: false });
+        return jsonResponse({ dbConnected: Boolean(db), googleConfigured, authenticated: false });
       }
-      const user = await db
-        .prepare('SELECT id, name, email, domain, plan, provider, status, created_at FROM auth_users WHERE email = ?')
-        .bind(String(payload.email).toLowerCase())
-        .first();
-      if (!user || user.status === 'suspended') {
-        return jsonResponse({ dbConnected: true, authenticated: false });
+      if (db) {
+        const user = await db
+          .prepare('SELECT id, name, email, domain, plan, provider, status, created_at FROM auth_users WHERE email = ?')
+          .bind(String(payload.email).toLowerCase())
+          .first();
+        if (!user || user.status === 'suspended') {
+          return jsonResponse({ dbConnected: true, googleConfigured, authenticated: false });
+        }
+        return jsonResponse({
+          dbConnected: true,
+          googleConfigured,
+          authenticated: true,
+          user: {
+            name: user.name,
+            email: user.email,
+            domain: user.domain,
+            plan: user.plan,
+            provider: user.provider,
+            signedInAt: payload.iat || user.created_at,
+          },
+        });
       }
       return jsonResponse({
-        dbConnected: true,
+        dbConnected: false,
+        googleConfigured,
         authenticated: true,
         user: {
-          name: user.name,
-          email: user.email,
-          domain: user.domain,
-          plan: user.plan,
-          provider: user.provider,
-          signedInAt: payload.iat || user.created_at,
+          name: payload.name || 'Member',
+          email: payload.email,
+          domain: payload.domain || 'myproject.freehostinghub.org',
+          plan: payload.plan || 'Free Forever',
+          provider: payload.provider || 'google',
+          signedInAt: payload.iat || new Date().toISOString(),
         },
       });
     } catch {
-      return jsonResponse({ dbConnected: false, authenticated: false });
+      return jsonResponse({ dbConnected: Boolean(db), googleConfigured, authenticated: false });
+    }
+  }
+
+  if (url.pathname === '/api/auth/google/start' && request.method === 'GET') {
+    let settings = {};
+    if (db) {
+      try {
+        await ensureD1Schema(db);
+        settings = (await getKvJson(db, 'site_settings')) || {};
+      } catch {
+        settings = {};
+      }
+    }
+    const clientId = String(env.GOOGLE_CLIENT_ID || settings?.googleClientId || url.searchParams.get('clientId') || '').trim();
+    const clientSecret = String(env.GOOGLE_CLIENT_SECRET || '').trim();
+
+    if (!clientId) {
+      return Response.redirect(`${url.origin}/login/?oauth_error=missing_config`, 302);
+    }
+
+    if (clientSecret) {
+      const key = await getUserSigningKey(env);
+      const state = await signTokenWithKey(
+        { nonce: crypto.randomUUID(), exp: Date.now() + 10 * 60 * 1000 },
+        key,
+      );
+      const callbackUri = `${url.origin}/api/auth/google/callback`;
+      const googleAuthUrl =
+        `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
+        `&redirect_uri=${encodeURIComponent(callbackUri)}` +
+        `&response_type=code&scope=${encodeURIComponent('openid email profile')}` +
+        `&state=${encodeURIComponent(state)}&prompt=select_account`;
+      const stateCookie = `fhh_oauth_state=${encodeURIComponent(state)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=600`;
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: googleAuthUrl,
+          'set-cookie': stateCookie,
+          'cache-control': 'no-store',
+        },
+      });
+    }
+
+    const tokenRedirectUri = `${url.origin}/login/`;
+    const googleImplicitUrl =
+      `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(tokenRedirectUri)}` +
+      `&response_type=token&scope=${encodeURIComponent('openid email profile')}&prompt=select_account`;
+    return Response.redirect(googleImplicitUrl, 302);
+  }
+
+  if (url.pathname === '/api/auth/google/callback' && request.method === 'GET') {
+    const oauthErr = url.searchParams.get('error');
+    const code = url.searchParams.get('code');
+    const stateParam = url.searchParams.get('state') || '';
+    const clearStateCookie = `fhh_oauth_state=; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+
+    if (oauthErr || !code) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: `${url.origin}/login/?oauth_error=canceled`,
+          'set-cookie': clearStateCookie,
+        },
+      });
+    }
+
+    const stateCookie = readCookie(request, 'fhh_oauth_state');
+    const key = await getUserSigningKey(env);
+    const statePayload = await verifyTokenWithKey(stateParam, key);
+    if (!stateCookie || stateCookie !== stateParam || !statePayload) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: `${url.origin}/login/?oauth_error=failed`,
+          'set-cookie': clearStateCookie,
+        },
+      });
+    }
+
+    let settings = {};
+    if (db) {
+      try {
+        await ensureD1Schema(db);
+        settings = (await getKvJson(db, 'site_settings')) || {};
+      } catch {
+        settings = {};
+      }
+    }
+    const clientId = String(env.GOOGLE_CLIENT_ID || settings?.googleClientId || '').trim();
+    const clientSecret = String(env.GOOGLE_CLIENT_SECRET || '').trim();
+
+    try {
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: `${url.origin}/api/auth/google/callback`,
+          grant_type: 'authorization_code',
+        }).toString(),
+      });
+      const tokenData = await tokenRes.json();
+      if (!tokenRes.ok || !tokenData.access_token) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: `${url.origin}/login/?oauth_error=failed`, 'set-cookie': clearStateCookie },
+        });
+      }
+
+      const gRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { authorization: `Bearer ${tokenData.access_token}` },
+      });
+      const profile = await gRes.json();
+      const verifiedEmail = String(profile?.email || '').trim().toLowerCase();
+      if (!gRes.ok || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedEmail)) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: `${url.origin}/login/?oauth_error=failed`, 'set-cookie': clearStateCookie },
+        });
+      }
+
+      const result = await upsertGoogleUserAndCreateCookie(
+        db,
+        env,
+        secureFlag,
+        verifiedEmail,
+        String(profile?.name || '').trim(),
+        settings,
+      );
+      if (result.suspended) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: `${url.origin}/login/?oauth_error=suspended`, 'set-cookie': clearStateCookie },
+        });
+      }
+
+      const headers = new Headers();
+      headers.set('location', `${url.origin}/login/`);
+      headers.append('set-cookie', clearStateCookie);
+      headers.append('set-cookie', result.cookie);
+      headers.set('cache-control', 'no-store');
+      return new Response(null, { status: 302, headers });
+    } catch {
+      return new Response(null, {
+        status: 302,
+        headers: { location: `${url.origin}/login/?oauth_error=failed`, 'set-cookie': clearStateCookie },
+      });
     }
   }
 
@@ -461,65 +696,38 @@ async function handleUserAuthApi(request, env, url) {
   if (url.pathname === '/api/auth/google' && request.method === 'POST') {
     const settings = (await getKvJson(db, 'site_settings')) || {};
     const accessToken = String(body.accessToken || '').trim();
-    let verifiedEmail = email;
-    let verifiedName = '';
+    if (!accessToken) {
+      return jsonResponse({ ok: false, error: 'Google OAuth access token is required.' }, 401);
+    }
 
-    if (accessToken) {
-      try {
-        const gRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { authorization: `Bearer ${accessToken}` },
-        });
-        if (!gRes.ok) {
-          return jsonResponse({ ok: false, error: 'Google OAuth token verification failed.' }, 401);
-        }
-        const profile = await gRes.json();
-        if (!profile || !profile.email) {
-          return jsonResponse({ ok: false, error: 'Google account email not returned.' }, 401);
-        }
-        verifiedEmail = String(profile.email).trim().toLowerCase();
-        verifiedName = String(profile.name || '').trim();
-      } catch {
-        return jsonResponse({ ok: false, error: 'Unable to reach Google verification service.' }, 502);
+    let verifiedEmail = '';
+    let verifiedName = '';
+    try {
+      const gRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { authorization: `Bearer ${accessToken}` },
+      });
+      if (!gRes.ok) {
+        return jsonResponse({ ok: false, error: 'Google OAuth token verification failed.' }, 401);
       }
-    } else if (settings.googleClientId && String(settings.googleClientId).trim().length > 0) {
-      return jsonResponse({ ok: false, error: 'Real Google OAuth verification is required.' }, 401);
+      const profile = await gRes.json();
+      if (!profile || !profile.email) {
+        return jsonResponse({ ok: false, error: 'Google account email not returned.' }, 401);
+      }
+      verifiedEmail = String(profile.email).trim().toLowerCase();
+      verifiedName = String(profile.name || '').trim();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Unable to reach Google verification service.' }, 502);
     }
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedEmail)) {
       return jsonResponse({ ok: false, error: 'Valid Google email is required.' }, 400);
     }
 
-    let user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
-    if (!user) {
-      const rawName = verifiedEmail.split('@')[0].replace(/[._-]/g, ' ');
-      const displayName = verifiedName || rawName.charAt(0).toUpperCase() + rawName.slice(1);
-      const domain = buildUserSubdomain(verifiedEmail, settings.freeSubdomainList);
-      const oauthHash = await hashPasswordPBKDF2(`oauth-${crypto.randomUUID()}`);
-      const now = new Date().toISOString();
-      await db
-        .prepare(
-          'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        )
-        .bind(`usr-${Date.now().toString().slice(-6)}`, displayName, verifiedEmail, oauthHash, domain, 'Free Forever', 'google', 'active', now)
-        .run();
-      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
-    }
-    if (user.status === 'suspended') {
+    const result = await upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmail, verifiedName, settings);
+    if (result.suspended) {
       return jsonResponse({ ok: false, error: 'This account has been suspended. Contact support.' }, 403);
     }
-    const signedInAt = new Date().toISOString();
-    const userSession = {
-      name: user.name,
-      email: user.email,
-      domain: user.domain,
-      plan: user.plan,
-      provider: 'google',
-      signedInAt,
-    };
-    const key = await getUserSigningKey(env);
-    const token = await signTokenWithKey({ email: user.email, iat: signedInAt, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 }, key);
-    const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=${7 * 24 * 60 * 60};`;
-    return jsonResponse({ ok: true, dbConnected: true, user: userSession }, 200, { 'set-cookie': cookie });
+    return jsonResponse({ ok: true, dbConnected: true, user: result.userSession }, 200, { 'set-cookie': result.cookie });
   }
 
   if (url.pathname === '/api/auth/reset' && request.method === 'POST') {

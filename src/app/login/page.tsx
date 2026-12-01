@@ -140,12 +140,35 @@ export default function LoginPage() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [session, setSession] = useState<AuthSession | null>(null);
-  const [showGoogleModal, setShowGoogleModal] = useState(false);
-  const [googleEmailInput, setGoogleEmailInput] = useState('');
+  const [googleRedirecting, setGoogleRedirecting] = useState(false);
 
   useEffect(() => {
     let active = true;
     (async () => {
+      // Handle query error redirects from /api/auth/google/start or /callback
+      try {
+        const searchParams = new URLSearchParams(window.location.search);
+        const oauthErrCode = searchParams.get('oauth_error');
+        if (oauthErrCode) {
+          window.history.replaceState(null, '', window.location.pathname);
+          if (active) {
+            if (oauthErrCode === 'missing_config') {
+              setError(
+                'Google OAuth Client ID is not configured yet. Add GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in Cloudflare Variables & Secrets (or Google OAuth Client ID in Admin Settings).',
+              );
+            } else if (oauthErrCode === 'canceled') {
+              setError('Google sign-in was canceled.');
+            } else if (oauthErrCode === 'suspended') {
+              setError('This account has been suspended. Contact support.');
+            } else {
+              setError('Google authentication failed. Please try again.');
+            }
+          }
+        }
+      } catch {
+        // Ignore query parse error
+      }
+
       // Handle real Google OAuth redirect callback (#access_token=... or #error=...)
       try {
         const hash = window.location.hash;
@@ -413,74 +436,12 @@ export default function LoginPage() {
   const handleGoogleClick = () => {
     setError('');
     setNotice('');
-    const clientId = store.settings.googleClientId?.trim();
-    if (clientId) {
-      const redirectUri = `${window.location.origin}/login/`;
-      const oauthUrl =
-        `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
-        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-        `&response_type=token&scope=${encodeURIComponent('openid email profile')}`;
-      window.location.href = oauthUrl;
-      return;
-    }
-    setShowGoogleModal(true);
-  };
-
-  const handleGoogleContinue = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const chosen = (googleEmailInput.trim() || 'creator@gmail.com').toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(chosen)) return;
-
-    try {
-      const res = await fetch('/api/auth/google', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ email: chosen }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { ok?: boolean; user?: AuthSession };
-        if (data.ok && data.user) {
-          setSession(data.user);
-          setShowGoogleModal(false);
-          setGoogleEmailInput('');
-          return;
-        }
-      }
-    } catch {
-      // Fallback to localStorage below
-    }
-
-    const rawName = chosen.split('@')[0].replace(/[._-]/g, ' ');
-    const displayName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
-    const accounts = loadLocalAccounts();
-    const existing = accounts.find((a) => a.email.toLowerCase() === chosen);
-    const domain = existing?.domain || buildUserSubdomain(chosen, store.settings.freeSubdomainList);
-
-    if (!existing) {
-      saveLocalAccounts([
-        {
-          name: displayName,
-          email: chosen,
-          password: `oauth-${Date.now()}`,
-          domain,
-          plan: 'Free Forever',
-          createdAt: new Date().toISOString(),
-        },
-        ...accounts,
-      ]);
-    }
-
-    persistLocalSession({
-      name: existing?.name || displayName,
-      email: chosen,
-      domain,
-      plan: existing?.plan || 'Free Forever',
-      provider: 'google',
-      signedInAt: new Date().toISOString(),
-    });
-    setShowGoogleModal(false);
-    setGoogleEmailInput('');
+    setGoogleRedirecting(true);
+    const localClientId = store.settings.googleClientId?.trim();
+    const startUrl = localClientId
+      ? `/api/auth/google/start?clientId=${encodeURIComponent(localClientId)}`
+      : '/api/auth/google/start';
+    window.location.href = startUrl;
   };
 
   const handleSignOut = async () => {
@@ -717,10 +678,17 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={handleGoogleClick}
-              className="w-full inline-flex items-center justify-center gap-2.5 py-2 px-4 rounded-xl bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs sm:text-sm shadow-sm transition"
+              disabled={googleRedirecting || submitting}
+              className="w-full inline-flex items-center justify-center gap-2.5 py-2 px-4 rounded-xl bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-900 disabled:opacity-60 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs sm:text-sm shadow-sm transition"
             >
               <GoogleIcon />
-              <span>{mode === 'login' ? 'Sign in with Google' : 'Continue with Google'}</span>
+              <span>
+                {googleRedirecting
+                  ? 'Connecting to Google...'
+                  : mode === 'login'
+                  ? 'Sign in with Google'
+                  : 'Continue with Google'}
+              </span>
             </button>
 
             <div className="relative flex items-center">
@@ -873,46 +841,6 @@ export default function LoginPage() {
           </>
         )}
       </div>
-
-      {/* Interactive Google Account Chooser when live OAuth Client ID is not configured */}
-      {showGoogleModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
-            <div className="flex items-center gap-2.5">
-              <GoogleIcon />
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">Sign in with Google</h2>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Enter your Gmail / Google Workspace address to continue (or configure <code className="font-mono">googleClientId</code> in Admin Settings for live OAuth redirect).
-            </p>
-            <form onSubmit={handleGoogleContinue} className="space-y-3">
-              <input
-                type="email"
-                required
-                value={googleEmailInput}
-                onChange={(e) => setGoogleEmailInput(e.target.value)}
-                placeholder="yourname@gmail.com"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowGoogleModal(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
-                >
-                  Continue
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </section>
   );
 }
