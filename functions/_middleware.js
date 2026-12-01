@@ -321,10 +321,10 @@ async function sendTransactionalEmail(env, settings, { to, toName, subject, html
 
 function buildAuthEmailTemplate({ brand, title, intro, otp, actionUrl, actionLabel }) {
   const linkBlock = actionUrl
-    ? `<p style="margin:24px 0;"><a href="${actionUrl}" style="display:inline-block;padding:12px 24px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;">${actionLabel}</a></p>`
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0;"><tr><td align="center"><a href="${actionUrl}" style="display:inline-block;padding:13px 30px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;">${actionLabel}</a></td></tr></table>`
     : '';
   return {
-    html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#0f172a;color:#e2e8f0;border-radius:16px;">
+    html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:28px;background:#0f172a;color:#e2e8f0;border-radius:16px;border:1px solid #1e293b;">
       <p style="font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:#818cf8;font-weight:700;margin:0 0 8px;">${brand}</p>
       <h1 style="font-size:22px;color:#ffffff;margin:0 0 12px;">${title}</h1>
       <p style="font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 20px;">${intro}</p>
@@ -333,9 +333,34 @@ function buildAuthEmailTemplate({ brand, title, intro, otp, actionUrl, actionLab
         <strong style="font-size:30px;letter-spacing:0.25em;color:#34d399;font-family:monospace;">${otp}</strong>
       </div>
       ${linkBlock}
-      <p style="font-size:12px;color:#64748b;margin:20px 0 0;">This code expires in 15 minutes. If you did not request this, you can safely ignore this email.</p>
+      <p style="font-size:12px;color:#64748b;margin:20px 0 0;text-align:center;">This code expires in 15 minutes. If you did not request this, you can safely ignore this email.</p>
     </div>`,
     text: `${brand} — ${title}\n\n${intro}\n\nYour 6-digit code: ${otp}\n${actionUrl ? `${actionLabel}: ${actionUrl}\n` : ''}\nExpires in 15 minutes.`,
+  };
+}
+
+function buildAccountActiveEmailTemplate({ brand, name, email, domain, plan, controlPanelHost, portalUrl }) {
+  return {
+    html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:28px;background:#0f172a;color:#e2e8f0;border-radius:16px;border:1px solid #1e293b;">
+      <p style="font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:#34d399;font-weight:700;margin:0 0 8px;">${brand} &bull; Account Active</p>
+      <h1 style="font-size:22px;color:#ffffff;margin:0 0 12px;">Welcome Aboard, ${name}!</h1>
+      <p style="font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 20px;">Your email address has been verified and your free hosting account is now <strong>Active</strong>.</p>
+      <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-bottom:20px;">
+        <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Account Email:</strong> ${email}</p>
+        <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Primary Domain:</strong> <span style="color:#34d399;font-family:monospace;">${domain}</span></p>
+        <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Active Plan:</strong> ${plan}</p>
+        <p style="margin:0;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Control Panel:</strong> <span style="font-family:monospace;">${controlPanelHost}</span></p>
+      </div>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0;">
+        <tr>
+          <td align="center">
+            <a href="${portalUrl}" style="display:inline-block;padding:13px 30px;background:#10b981;color:#022c22;text-decoration:none;border-radius:10px;font-weight:800;font-size:14px;">Open Client Portal</a>
+          </td>
+        </tr>
+      </table>
+      <p style="font-size:12px;color:#64748b;margin:20px 0 0;text-align:center;">Thank you for choosing ${brand}. Zero forced ads &bull; Free SSL included.</p>
+    </div>`,
+    text: `${brand} — Account Active!\n\nHi ${name},\nYour email has been verified and your hosting account is now Active.\n\nAccount Email: ${email}\nPrimary Domain: ${domain}\nActive Plan: ${plan}\nControl Panel: ${controlPanelHost}\n\nOpen Client Portal: ${portalUrl}`,
   };
 }
 
@@ -837,7 +862,7 @@ async function handleUserAuthApi(request, env, url) {
         intro: `Welcome ${name}! Enter the 6-digit verification code below or click the verification button to activate your free hosting account.`,
         otp,
         actionUrl: verifyUrl,
-        actionLabel: 'Verify Email & Sign In',
+        actionLabel: 'Verify Email',
       });
       const mailRes = await sendTransactionalEmail(env, settings, {
         to: email,
@@ -877,11 +902,37 @@ async function handleUserAuthApi(request, env, url) {
     if (!valid) {
       return jsonResponse({ ok: false, error: 'Invalid or expired verification code. Click Resend Code to get a fresh one.' }, 400);
     }
+    const preUser = await db.prepare('SELECT email_verified FROM auth_users WHERE email = ?').bind(email).first();
     await db.prepare('UPDATE auth_users SET email_verified = 1 WHERE email = ?').bind(email).run();
     const user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
     if (!user) {
       return jsonResponse({ ok: false, error: 'Account not found.' }, 404);
     }
+
+    if (hasEmailProvider(env) && preUser && Number(preUser.email_verified) === 0) {
+      try {
+        const settings = (await getKvJson(db, 'site_settings')) || {};
+        const brand = String(settings.brandName || 'Free Hosting Hub');
+        const activeTpl = buildAccountActiveEmailTemplate({
+          brand,
+          name: user.name,
+          email: user.email,
+          domain: user.domain,
+          plan: user.plan || 'Free Forever',
+          controlPanelHost: String(settings.controlPanelHost || 'cpanel.freehostinghub.com'),
+          portalUrl: `${url.origin}/login/`,
+        });
+        await sendTransactionalEmail(env, settings, {
+          to: user.email,
+          toName: user.name,
+          subject: `Your ${brand} account is now active!`,
+          ...activeTpl,
+        });
+      } catch {
+        // Non-blocking activation confirmation
+      }
+    }
+
     const signedInAt = new Date().toISOString();
     const userSession = {
       name: user.name,
@@ -920,7 +971,7 @@ async function handleUserAuthApi(request, env, url) {
       intro: `Hi ${user.name}, use the fresh 6-digit code below or click the button to verify your email address.`,
       otp,
       actionUrl: verifyUrl,
-      actionLabel: 'Verify Email & Sign In',
+      actionLabel: 'Verify Email',
     });
     const mailRes = await sendTransactionalEmail(env, settings, {
       to: email,
