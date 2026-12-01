@@ -10,6 +10,7 @@ import {
   BookOpen,
   CheckCircle2,
   Crown,
+  Database,
   Download,
   Edit3,
   Eye,
@@ -58,6 +59,7 @@ import {
   ManagedPlan,
   resetSiteStore,
   sanitizeBlogHtml,
+  syncAdminStoreToD1,
   useSiteStore,
 } from '@/lib/siteStore';
 
@@ -73,11 +75,12 @@ const GRADIENT_OPTIONS = [
 
 export function AdminDashboard() {
   const { theme, toggleTheme } = useTheme();
-  const { store, updateStore, mounted } = useSiteStore();
+  const { store, updateStore, mounted, dbConnected } = useSiteStore();
 
   const [unlocked, setUnlocked] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [edgeConfigured, setEdgeConfigured] = useState(true);
+  const [d1Ready, setD1Ready] = useState(false);
   const [adminName, setAdminName] = useState('Super Admin');
   const [adminEmailInput, setAdminEmailInput] = useState('admin@freehostinghub.com');
 
@@ -138,9 +141,11 @@ export function AdminDashboard() {
           const data = (await res.json()) as {
             authenticated?: boolean;
             configured?: boolean;
+            dbConnected?: boolean;
             admin?: { name?: string; email?: string };
           };
           setEdgeConfigured(data.configured !== false);
+          if (data.dbConnected) setD1Ready(true);
           if (data.authenticated && data.admin?.email) {
             setAdminEmailInput(data.admin.email);
             if (data.admin.name) setAdminName(data.admin.name);
@@ -165,9 +170,50 @@ export function AdminDashboard() {
     };
   }, []);
 
+  // Hydrate operational tables (Users, Domains, Clusters, Tickets) from Cloudflare D1 when unlocked
+  useEffect(() => {
+    if (!unlocked) return;
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch('/api/admin/ops', { cache: 'no-store', credentials: 'same-origin' });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          dbConnected?: boolean;
+          users?: AdminUser[] | null;
+          registeredSignups?: AdminUser[];
+          domains?: AdminDomain[] | null;
+          clusters?: ServerCluster[] | null;
+          tickets?: AdminTicket[] | null;
+          auditLogs?: { id: string; action: string; time: string }[] | null;
+        };
+        if (data.dbConnected) setD1Ready(true);
+        if (Array.isArray(data.users) || (Array.isArray(data.registeredSignups) && data.registeredSignups.length > 0)) {
+          const base = Array.isArray(data.users) && data.users.length > 0 ? data.users : initialUsers;
+          const seen = new Set(base.map((u) => u.email.toLowerCase()));
+          const extra = (data.registeredSignups || []).filter((u) => !seen.has(u.email.toLowerCase()));
+          setUsers([...extra, ...base]);
+        }
+        if (Array.isArray(data.domains) && data.domains.length > 0) setDomains(data.domains);
+        if (Array.isArray(data.clusters) && data.clusters.length > 0) setClusters(data.clusters);
+        if (Array.isArray(data.tickets) && data.tickets.length > 0) setTickets(data.tickets);
+        if (Array.isArray(data.auditLogs) && data.auditLogs.length > 0) setAuditLogs(data.auditLogs);
+      } catch {
+        // Keep local defaults cleanly
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [unlocked]);
+
   const notify = (msg: string) => {
     setToast(msg);
-    setAuditLogs((prev) => [{ id: `log-${Date.now()}`, action: msg, time: 'Just now' }, ...prev].slice(0, 8));
+    setAuditLogs((prev) => {
+      const next = [{ id: `log-${Date.now()}`, action: msg, time: 'Just now' }, ...prev].slice(0, 8);
+      void syncAdminStoreToD1('auditLogs', next);
+      return next;
+    });
     setTimeout(() => setToast(null), 3200);
   };
 
@@ -200,6 +246,23 @@ export function AdminDashboard() {
     } catch {
       // Ignore
     }
+    void syncAdminStoreToD1('users', next);
+  };
+
+  const updateDomains: React.Dispatch<React.SetStateAction<AdminDomain[]>> = (updater) => {
+    setDomains((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      void syncAdminStoreToD1('domains', next);
+      return next;
+    });
+  };
+
+  const updateTickets: React.Dispatch<React.SetStateAction<AdminTicket[]>> = (updater) => {
+    setTickets((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      void syncAdminStoreToD1('tickets', next);
+      return next;
+    });
   };
 
   const handleAddUser = (e: React.FormEvent) => {
@@ -311,9 +374,13 @@ export function AdminDashboard() {
 
     updateStore((prev) => {
       const exists = prev.blogs.some((b) => b.id === finalized.id);
+      const nextBlogs = exists
+        ? prev.blogs.map((b) => (b.id === finalized.id ? finalized : b))
+        : [finalized, ...prev.blogs];
+      void syncAdminStoreToD1('blogs', nextBlogs);
       return {
         ...prev,
-        blogs: exists ? prev.blogs.map((b) => (b.id === finalized.id ? finalized : b)) : [finalized, ...prev.blogs],
+        blogs: nextBlogs,
       };
     });
 
@@ -324,10 +391,14 @@ export function AdminDashboard() {
   const handleSavePlan = (planId: string) => {
     const target = draftPlans.find((p) => p.id === planId);
     if (!target) return;
-    updateStore((prev) => ({
-      ...prev,
-      plans: prev.plans.map((p) => (p.id === planId ? target : p)),
-    }));
+    updateStore((prev) => {
+      const nextPlans = prev.plans.map((p) => (p.id === planId ? target : p));
+      void syncAdminStoreToD1('plans', nextPlans);
+      return {
+        ...prev,
+        plans: nextPlans,
+      };
+    });
     notify(`Saved ${target.name} — synced live to Home & Pricing pages!`);
   };
 
@@ -337,6 +408,7 @@ export function AdminDashboard() {
       ...prev,
       settings: draftSettings,
     }));
+    void syncAdminStoreToD1('settings', draftSettings);
     notify('Global settings saved — synced live across the main site!');
   };
 
@@ -348,6 +420,7 @@ export function AdminDashboard() {
     setDomains(initialDomains);
     setClusters(initialClusters);
     setTickets(initialTickets);
+    void syncAdminStoreToD1('reset');
     try {
       localStorage.removeItem('fhh_admin_users');
     } catch {
@@ -646,9 +719,15 @@ export function AdminDashboard() {
                 <h1 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
                   {allNavItems.find((n) => n.id === tab)?.label}
                 </h1>
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  Synced Live
+                <span
+                  className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    d1Ready || dbConnected
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  <Database className="w-3 h-3" />
+                  {d1Ready || dbConnected ? 'D1 Database Live' : 'Local Fallback (Bind DB)'}
                 </span>
               </div>
               <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
@@ -1139,7 +1218,7 @@ export function AdminDashboard() {
 
           {/* TAB 3: DOMAINS & SSL */}
           {tab === 'domains' && (
-            <DomainsSslPanel domains={domains} setDomains={setDomains} search={search} onNotify={notify} />
+            <DomainsSslPanel domains={domains} setDomains={updateDomains} search={search} onNotify={notify} />
           )}
 
           {/* TAB 4: PROFESSIONAL PLANS & QUOTAS (SYNCED TO MAIN SITE) */}
@@ -1338,7 +1417,7 @@ export function AdminDashboard() {
 
           {/* TAB 5: SUPPORT TICKETS */}
           {tab === 'tickets' && (
-            <SupportDeskPanel tickets={tickets} setTickets={setTickets} search={search} onNotify={notify} />
+            <SupportDeskPanel tickets={tickets} setTickets={updateTickets} search={search} onNotify={notify} />
           )}
 
           {/* TAB 6: PROFESSIONAL BLOGS CMS WITH TINYMCE */}
@@ -1607,14 +1686,15 @@ export function AdminDashboard() {
                           <button
                             type="button"
                             onClick={() => {
-                              updateStore((prev) => ({
-                                ...prev,
-                                blogs: prev.blogs.map((b) =>
+                              updateStore((prev) => {
+                                const nextBlogs: ManagedBlogPost[] = prev.blogs.map((b) =>
                                   b.id === post.id
                                     ? { ...b, status: b.status === 'published' ? 'draft' : 'published' }
                                     : b
-                                ),
-                              }));
+                                );
+                                void syncAdminStoreToD1('blogs', nextBlogs);
+                                return { ...prev, blogs: nextBlogs };
+                              });
                               notify(`Updated publish status for "${post.title}"`);
                             }}
                             className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
@@ -1624,10 +1704,11 @@ export function AdminDashboard() {
                           <button
                             type="button"
                             onClick={() => {
-                              updateStore((prev) => ({
-                                ...prev,
-                                blogs: prev.blogs.filter((b) => b.id !== post.id),
-                              }));
+                              updateStore((prev) => {
+                                const nextBlogs = prev.blogs.filter((b) => b.id !== post.id);
+                                void syncAdminStoreToD1('blogs', nextBlogs);
+                                return { ...prev, blogs: nextBlogs };
+                              });
                               notify('Blog post deleted');
                             }}
                             aria-label="Delete blog post"

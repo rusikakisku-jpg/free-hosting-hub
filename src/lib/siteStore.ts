@@ -242,18 +242,68 @@ export function resetSiteStore(): LiveSiteStore {
   return defaultSiteStore;
 }
 
+export async function syncAdminStoreToD1(
+  kind: 'settings' | 'plans' | 'blogs' | 'users' | 'domains' | 'clusters' | 'tickets' | 'auditLogs' | 'reset',
+  payload?: unknown,
+): Promise<{ ok: boolean; dbConnected?: boolean }> {
+  try {
+    const res = await fetch('/api/admin/store', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ kind, payload }),
+    });
+    if (!res.ok) return { ok: false };
+    const data = (await res.json()) as { ok?: boolean; dbConnected?: boolean };
+    return { ok: Boolean(data.ok), dbConnected: data.dbConnected };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export function useSiteStore() {
   const [store, setStore] = useState<LiveSiteStore>(defaultSiteStore);
   const [mounted, setMounted] = useState(false);
+  const [dbConnected, setDbConnected] = useState<boolean | null>(null);
 
   useEffect(() => {
+    let active = true;
     setMounted(true);
     setStore(readSiteStore());
+
+    // Hydrate global live settings, plans, and blogs from Cloudflare D1 when available
+    (async () => {
+      try {
+        const res = await fetch('/api/site/store', { cache: 'no-store', credentials: 'same-origin' });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          dbConnected?: boolean;
+          settings?: Partial<SiteSettingsState> | null;
+          plans?: ManagedPlan[] | null;
+          blogs?: ManagedBlogPost[] | null;
+        };
+        setDbConnected(Boolean(data.dbConnected));
+        if (data.dbConnected && (data.settings || data.plans || data.blogs)) {
+          setStore((prev) => {
+            const merged: LiveSiteStore = {
+              settings: data.settings ? { ...defaultSiteStore.settings, ...data.settings } : prev.settings,
+              plans: Array.isArray(data.plans) && data.plans.length > 0 ? data.plans : prev.plans,
+              blogs: Array.isArray(data.blogs) && data.blogs.length > 0 ? data.blogs : prev.blogs,
+            };
+            writeSiteStore(merged);
+            return merged;
+          });
+        }
+      } catch {
+        if (active) setDbConnected(false);
+      }
+    })();
 
     const sync = () => setStore(readSiteStore());
     window.addEventListener(UPDATE_EVENT, sync);
     window.addEventListener('storage', sync);
     return () => {
+      active = false;
       window.removeEventListener(UPDATE_EVENT, sync);
       window.removeEventListener('storage', sync);
     };
@@ -267,5 +317,5 @@ export function useSiteStore() {
     });
   }, []);
 
-  return { store, updateStore, mounted };
+  return { store, updateStore, mounted, dbConnected };
 }

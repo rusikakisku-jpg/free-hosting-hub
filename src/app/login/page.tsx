@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Database,
   Eye,
   EyeOff,
   Globe,
@@ -100,7 +101,7 @@ function buildUserSubdomain(email: string, fallbackList: string) {
   return `${handle || 'site'}.${firstSub}`;
 }
 
-function loadAccounts(): RegisteredAccount[] {
+function loadLocalAccounts(): RegisteredAccount[] {
   try {
     const raw = localStorage.getItem(ACCOUNTS_KEY);
     if (!raw) {
@@ -117,7 +118,7 @@ function loadAccounts(): RegisteredAccount[] {
   return [DEFAULT_DEMO_ACCOUNT];
 }
 
-function saveAccounts(accounts: RegisteredAccount[]) {
+function saveLocalAccounts(accounts: RegisteredAccount[]) {
   try {
     localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
   } catch {
@@ -134,6 +135,8 @@ export default function LoginPage() {
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [d1Active, setD1Active] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -141,17 +144,44 @@ export default function LoginPage() {
   const [googleEmailInput, setGoogleEmailInput] = useState('');
 
   useEffect(() => {
-    try {
-      const saved = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
-      if (saved) {
-        setSession(JSON.parse(saved) as AuthSession);
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/session', { cache: 'no-store', credentials: 'same-origin' });
+        if (res.ok && active) {
+          const data = (await res.json()) as {
+            dbConnected?: boolean;
+            authenticated?: boolean;
+            user?: AuthSession;
+          };
+          if (data.dbConnected) {
+            setD1Active(true);
+            if (data.authenticated && data.user) {
+              setSession(data.user);
+            }
+            return;
+          }
+        }
+      } catch {
+        // Fallback to localStorage below
       }
-    } catch {
-      // Ignore storage errors
-    }
+
+      if (!active) return;
+      try {
+        const saved = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+        if (saved) {
+          setSession(JSON.parse(saved) as AuthSession);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const persistSession = (next: AuthSession, persistLongTerm = rememberMe) => {
+  const persistLocalSession = (next: AuthSession, persistLongTerm = rememberMe) => {
     setSession(next);
     try {
       const serialized = JSON.stringify(next);
@@ -172,7 +202,7 @@ export default function LoginPage() {
     return store.settings.blockDisposableEmails && DISPOSABLE_DOMAINS.has(domain);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setNotice('');
@@ -183,7 +213,68 @@ export default function LoginPage() {
       return;
     }
 
-    const accounts = loadAccounts();
+    setSubmitting(true);
+
+    // Try Cloudflare D1 Edge API first
+    try {
+      const endpoint =
+        mode === 'signup'
+          ? '/api/auth/register'
+          : mode === 'reset'
+          ? '/api/auth/reset'
+          : '/api/auth/login';
+
+      const payload =
+        mode === 'signup'
+          ? { name: name.trim(), email: normalizedEmail, password, remember: rememberMe }
+          : mode === 'reset'
+          ? { email: normalizedEmail, newPassword }
+          : { email: normalizedEmail, password, remember: rememberMe };
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        dbConnected?: boolean;
+        error?: string;
+        user?: AuthSession;
+      };
+
+      if (data.dbConnected !== false && res.status !== 503 && res.status !== 404) {
+        setD1Active(true);
+        setSubmitting(false);
+
+        if (!res.ok || !data.ok) {
+          setError(data.error || 'Authentication request failed.');
+          return;
+        }
+
+        if (mode === 'reset') {
+          setPassword(newPassword);
+          setNewPassword('');
+          setMode('login');
+          setNotice('Password updated in Cloudflare D1. You can now sign in.');
+          return;
+        }
+
+        if (data.user) {
+          setSession(data.user);
+        }
+        return;
+      }
+    } catch {
+      // Fall back safely to local storage when running without D1 binding
+    }
+
+    setSubmitting(false);
+
+    // Local fallback mode when D1 binding is not yet attached
+    const accounts = loadLocalAccounts();
 
     if (mode === 'reset') {
       if (newPassword.length < 6) {
@@ -198,7 +289,7 @@ export default function LoginPage() {
       const updated = accounts.map((a) =>
         a.email.toLowerCase() === normalizedEmail ? { ...a, password: newPassword } : a,
       );
-      saveAccounts(updated);
+      saveLocalAccounts(updated);
       setPassword(newPassword);
       setNewPassword('');
       setMode('login');
@@ -237,8 +328,8 @@ export default function LoginPage() {
         plan: 'Free Forever',
         createdAt: new Date().toISOString(),
       };
-      saveAccounts([newAcc, ...accounts]);
-      persistSession({
+      saveLocalAccounts([newAcc, ...accounts]);
+      persistLocalSession({
         name: newAcc.name,
         email: newAcc.email,
         domain: newAcc.domain,
@@ -249,7 +340,6 @@ export default function LoginPage() {
       return;
     }
 
-    // Sign In verification
     const found = accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
     if (!found) {
       setError('No account found with this email. Switch to Create Account or try the Demo Account.');
@@ -260,7 +350,7 @@ export default function LoginPage() {
       return;
     }
 
-    persistSession({
+    persistLocalSession({
       name: found.name,
       email: found.email,
       domain: found.domain,
@@ -294,19 +384,39 @@ export default function LoginPage() {
     setShowGoogleModal(true);
   };
 
-  const handleGoogleContinue = (e: React.FormEvent) => {
+  const handleGoogleContinue = async (e: React.FormEvent) => {
     e.preventDefault();
     const chosen = (googleEmailInput.trim() || 'creator@gmail.com').toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(chosen)) return;
+
+    try {
+      const res = await fetch('/api/auth/google', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email: chosen }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; user?: AuthSession };
+        if (data.ok && data.user) {
+          setSession(data.user);
+          setShowGoogleModal(false);
+          setGoogleEmailInput('');
+          return;
+        }
+      }
+    } catch {
+      // Fallback to localStorage below
+    }
+
     const rawName = chosen.split('@')[0].replace(/[._-]/g, ' ');
     const displayName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
-
-    const accounts = loadAccounts();
+    const accounts = loadLocalAccounts();
     const existing = accounts.find((a) => a.email.toLowerCase() === chosen);
     const domain = existing?.domain || buildUserSubdomain(chosen, store.settings.freeSubdomainList);
 
     if (!existing) {
-      saveAccounts([
+      saveLocalAccounts([
         {
           name: displayName,
           email: chosen,
@@ -319,7 +429,7 @@ export default function LoginPage() {
       ]);
     }
 
-    persistSession({
+    persistLocalSession({
       name: existing?.name || displayName,
       email: chosen,
       domain,
@@ -331,10 +441,15 @@ export default function LoginPage() {
     setGoogleEmailInput('');
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
     setSession(null);
     setNotice('');
     setError('');
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // Ignore
+    }
     try {
       localStorage.removeItem(SESSION_KEY);
       sessionStorage.removeItem(SESSION_KEY);
@@ -501,9 +616,10 @@ export default function LoginPage() {
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
+              disabled={submitting}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
             >
-              Update Password
+              {submitting ? 'Updating...' : 'Update Password'}
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -686,17 +802,27 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
+                disabled={submitting}
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition"
               >
-                {mode === 'login' ? 'Sign In' : 'Create Free Account'}
+                {submitting ? 'Authenticating...' : mode === 'login' ? 'Sign In' : 'Create Free Account'}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
 
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                Protected Login
+                {d1Active ? (
+                  <>
+                    <Database className="w-3.5 h-3.5 text-emerald-500" />
+                    D1 Cloud Auth
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    Protected Login
+                  </>
+                )}
               </span>
               <Link href="/contact/" className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
                 Need Help?

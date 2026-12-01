@@ -1,14 +1,14 @@
 /**
- * Cloudflare Pages Edge Middleware & Admin Auth API
- * - Serves Admin Console strictly at https://setup.freehostinghub.com/
- * - Blocks /admin paths with 404 on ALL domains (including setup.freehostinghub.com)
- * - Verifies Admin credentials via Cloudflare env.ADMIN_EMAIL & env.ADMIN_PASSWORD
- *   with HMAC-SHA256 HttpOnly session cookies.
+ * Cloudflare Pages Edge Middleware, Admin Auth & D1 Backend API
+ * Mirrors worker.js for Cloudflare Pages deployments.
  */
 const ADMIN_HOST = 'setup.freehostinghub.com';
-const COOKIE_NAME = 'fhh_admin_token';
+const ADMIN_COOKIE = 'fhh_admin_token';
+const USER_COOKIE = 'fhh_user_token';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+let schemaReady = false;
 
 function toBase64Url(bytes) {
   let binary = '';
@@ -28,6 +28,12 @@ function fromBase64Url(str) {
   return bytes;
 }
 
+function toHex(bytes) {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 async function safeEqual(a, b) {
   const digestA = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(a)));
   const digestB = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(b)));
@@ -38,36 +44,72 @@ async function safeEqual(a, b) {
   return diff === 0;
 }
 
-async function getSigningKey(env) {
-  const secretSeed = `${env.ADMIN_SESSION_SECRET || ''}:${env.ADMIN_EMAIL || ''}:${env.ADMIN_PASSWORD || ''}`;
-  const rawHash = await crypto.subtle.digest('SHA-256', encoder.encode(secretSeed));
+async function hashPasswordPBKDF2(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyMat = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    keyMat,
+    256,
+  );
+  return `${toHex(salt)}$${toHex(new Uint8Array(derived))}`;
+}
+
+async function verifyPasswordPBKDF2(password, storedHash) {
+  if (!storedHash || !storedHash.includes('$')) return false;
+  const [saltHex, expectedHex] = storedHash.split('$');
+  if (!saltHex || !expectedHex || saltHex.length % 2 !== 0) return false;
+  const salt = new Uint8Array(saltHex.match(/.{1,2}/g).map((byte) => parseInt(byte, 16)));
+  const keyMat = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    keyMat,
+    256,
+  );
+  return safeEqual(toHex(new Uint8Array(derived)), expectedHex);
+}
+
+async function getAdminSigningKey(env) {
+  const seed = `${env.ADMIN_SESSION_SECRET || ''}:${env.ADMIN_EMAIL || ''}:${env.ADMIN_PASSWORD || ''}`;
+  const rawHash = await crypto.subtle.digest('SHA-256', encoder.encode(seed));
   return crypto.subtle.importKey('raw', rawHash, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 
-async function signSessionToken(payload, env) {
-  const key = await getSigningKey(env);
+async function getUserSigningKey(env) {
+  const seed = `fhh-user:${env.ADMIN_SESSION_SECRET || env.USER_SESSION_SECRET || env.ADMIN_PASSWORD || 'freehostinghub-default-key'}`;
+  const rawHash = await crypto.subtle.digest('SHA-256', encoder.encode(seed));
+  return crypto.subtle.importKey('raw', rawHash, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+
+async function signTokenWithKey(payload, key) {
   const payloadB64 = toBase64Url(encoder.encode(JSON.stringify(payload)));
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(payloadB64)));
   return `${payloadB64}.${toBase64Url(sig)}`;
 }
 
-async function verifySessionToken(token, env) {
+async function verifyTokenWithKey(token, key) {
   if (!token || !token.includes('.')) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   try {
-    const key = await getSigningKey(env);
-    const sigBytes = fromBase64Url(parts[1]);
-    const valid = await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(parts[0]));
+    const valid = await crypto.subtle.verify('HMAC', key, fromBase64Url(parts[1]), encoder.encode(parts[0]));
     if (!valid) return null;
     const payload = JSON.parse(decoder.decode(fromBase64Url(parts[0])));
-    const expectedEmail = String(env.ADMIN_EMAIL || '').trim().toLowerCase();
     if (!payload || !payload.exp || payload.exp <= Date.now()) return null;
-    if (String(payload.email || '').toLowerCase() !== expectedEmail) return null;
     return payload;
   } catch {
     return null;
   }
+}
+
+async function verifyAdminCookie(request, env) {
+  const expectedEmail = String(env.ADMIN_EMAIL || '').trim().toLowerCase();
+  if (!expectedEmail || !env.ADMIN_PASSWORD) return null;
+  const token = readCookie(request, ADMIN_COOKIE);
+  const key = await getAdminSigningKey(env);
+  const payload = await verifyTokenWithKey(token, key);
+  if (!payload || String(payload.email || '').toLowerCase() !== expectedEmail) return null;
+  return payload;
 }
 
 function readCookie(request, name) {
@@ -76,8 +118,7 @@ function readCookie(request, name) {
   for (const part of pairs) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
-    const key = part.slice(0, idx).trim();
-    if (key === name) {
+    if (part.slice(0, idx).trim() === name) {
       return decodeURIComponent(part.slice(idx + 1).trim());
     }
   }
@@ -96,6 +137,371 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
   });
 }
 
+async function ensureD1Schema(db) {
+  if (!db || schemaReady) return;
+  await db.batch([
+    db.prepare(
+      'CREATE TABLE IF NOT EXISTS site_kv (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)',
+    ),
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS auth_users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, domain TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'Free Forever', provider TEXT NOT NULL DEFAULT 'email', status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL)",
+    ),
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS blog_posts (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, category TEXT NOT NULL, read_time TEXT NOT NULL, author TEXT NOT NULL, published_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'published', views INTEGER NOT NULL DEFAULT 0, gradient TEXT NOT NULL, summary TEXT NOT NULL, content_html TEXT NOT NULL, steps_json TEXT, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
+    ),
+  ]);
+  schemaReady = true;
+}
+
+async function getKvJson(db, key) {
+  const row = await db.prepare('SELECT value_json FROM site_kv WHERE key = ?').bind(key).first();
+  if (!row || !row.value_json) return null;
+  try {
+    return JSON.parse(row.value_json);
+  } catch {
+    return null;
+  }
+}
+
+async function setKvJson(db, key, value) {
+  await db
+    .prepare(
+      'INSERT INTO site_kv (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at',
+    )
+    .bind(key, JSON.stringify(value), new Date().toISOString())
+    .run();
+}
+
+function mapBlogRow(r) {
+  let steps;
+  if (r.steps_json) {
+    try {
+      steps = JSON.parse(r.steps_json);
+    } catch {
+      steps = undefined;
+    }
+  }
+  return {
+    id: r.id,
+    slug: r.slug,
+    category: r.category,
+    title: r.title,
+    readTime: r.read_time,
+    author: r.author,
+    publishedAt: r.published_at,
+    status: r.status,
+    views: Number(r.views || 0),
+    gradient: r.gradient,
+    summary: r.summary,
+    contentHtml: r.content_html,
+    steps,
+  };
+}
+
+function buildUserSubdomain(email, freeSubdomainList) {
+  const handle = email
+    .split('@')[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '')
+    .slice(0, 18);
+  const firstSub =
+    String(freeSubdomainList || 'freehostinghub.org')
+      .split(',')
+      .map((s) => s.trim())
+      .find(Boolean) || 'freehostinghub.org';
+  return `${handle || 'site'}.${firstSub}`;
+}
+
+const DISPOSABLE_DOMAINS = new Set([
+  'mailinator.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'guerrillamail.com',
+  'yopmail.com',
+  'trashmail.com',
+  'throwawaymail.com',
+]);
+
+async function handlePublicStoreApi(request, env) {
+  if (request.method !== 'GET') {
+    return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  }
+  if (!env.DB) {
+    return jsonResponse({ dbConnected: false, settings: null, plans: null, blogs: null });
+  }
+  try {
+    await ensureD1Schema(env.DB);
+    const [settings, plans, blogsResult] = await Promise.all([
+      getKvJson(env.DB, 'site_settings'),
+      getKvJson(env.DB, 'site_plans'),
+      env.DB.prepare('SELECT * FROM blog_posts ORDER BY sort_order ASC, updated_at DESC').all(),
+    ]);
+    const blogs = blogsResult.results && blogsResult.results.length > 0 ? blogsResult.results.map(mapBlogRow) : null;
+    return jsonResponse({ dbConnected: true, settings, plans, blogs });
+  } catch (err) {
+    return jsonResponse({ dbConnected: false, error: err?.message || 'Database read error', settings: null, plans: null, blogs: null });
+  }
+}
+
+async function handleContactApi(request, env) {
+  if (request.method !== 'POST') {
+    return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  }
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid request body' }, 400);
+  }
+  const name = String(body.name || '').trim();
+  const email = String(body.email || '').trim().toLowerCase();
+  const topic = String(body.topic || 'General Support').trim();
+  const message = String(body.message || '').trim();
+  if (name.length < 2 || !email.includes('@') || message.length < 5) {
+    return jsonResponse({ ok: false, error: 'Please complete all required fields.' }, 400);
+  }
+  if (!env.DB) {
+    return jsonResponse({ ok: true, dbConnected: false });
+  }
+  try {
+    await ensureD1Schema(env.DB);
+    const existing = (await getKvJson(env.DB, 'admin_tickets')) || [];
+    const mappedCategory = topic.toLowerCase().includes('abuse')
+      ? 'Abuse Report'
+      : topic.toLowerCase().includes('bill')
+      ? 'Billing & Upgrade'
+      : topic.toLowerCase().includes('word') || topic.toLowerCase().includes('php')
+      ? 'WordPress & PHP'
+      : 'DNS & Domains';
+
+    const newTicket = {
+      id: `tkt-${Date.now().toString().slice(-5)}`,
+      subject: `${topic} — ${name}`,
+      userEmail: email,
+      category: mappedCategory,
+      priority: 'medium',
+      status: 'open',
+      updatedAt: 'Just now',
+      messages: [
+        {
+          sender: 'user',
+          text: message,
+          time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ],
+    };
+
+    await setKvJson(env.DB, 'admin_tickets', [newTicket, ...(Array.isArray(existing) ? existing : [])]);
+    return jsonResponse({ ok: true, dbConnected: true, ticketId: newTicket.id });
+  } catch {
+    return jsonResponse({ ok: true, dbConnected: false });
+  }
+}
+
+async function handleUserAuthApi(request, env, url) {
+  const secureFlag = url.protocol === 'https:' ? ' Secure;' : '';
+  const db = env.DB;
+
+  if (url.pathname === '/api/auth/session' && request.method === 'GET') {
+    if (!db) {
+      return jsonResponse({ dbConnected: false, authenticated: false });
+    }
+    try {
+      await ensureD1Schema(db);
+      const token = readCookie(request, USER_COOKIE);
+      const key = await getUserSigningKey(env);
+      const payload = await verifyTokenWithKey(token, key);
+      if (!payload || !payload.email) {
+        return jsonResponse({ dbConnected: true, authenticated: false });
+      }
+      const user = await db
+        .prepare('SELECT id, name, email, domain, plan, provider, status, created_at FROM auth_users WHERE email = ?')
+        .bind(String(payload.email).toLowerCase())
+        .first();
+      if (!user || user.status === 'suspended') {
+        return jsonResponse({ dbConnected: true, authenticated: false });
+      }
+      return jsonResponse({
+        dbConnected: true,
+        authenticated: true,
+        user: {
+          name: user.name,
+          email: user.email,
+          domain: user.domain,
+          plan: user.plan,
+          provider: user.provider,
+          signedInAt: payload.iat || user.created_at,
+        },
+      });
+    } catch {
+      return jsonResponse({ dbConnected: false, authenticated: false });
+    }
+  }
+
+  if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
+    const expired = `${USER_COOKIE}=; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+    return jsonResponse({ ok: true }, 200, { 'set-cookie': expired });
+  }
+
+  if (!db) {
+    return jsonResponse({ ok: false, dbConnected: false, error: 'D1 database binding is not attached.' }, 503);
+  }
+
+  await ensureD1Schema(db);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
+  }
+
+  const email = String(body.email || '').trim().toLowerCase();
+  const remember = body.remember !== false;
+
+  if (url.pathname === '/api/auth/register' && request.method === 'POST') {
+    const name = String(body.name || '').trim();
+    const password = String(body.password || '');
+    const settings = (await getKvJson(db, 'site_settings')) || {};
+
+    if (settings.allowRegistrations === false) {
+      return jsonResponse({ ok: false, error: 'New user registrations are temporarily paused.' }, 403);
+    }
+    if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6) {
+      return jsonResponse({ ok: false, error: 'Valid name, email, and 6+ char password are required.' }, 400);
+    }
+    const emailDomain = email.split('@')[1] || '';
+    if (settings.blockDisposableEmails !== false && DISPOSABLE_DOMAINS.has(emailDomain)) {
+      return jsonResponse({ ok: false, error: 'Disposable email addresses are blocked.' }, 400);
+    }
+
+    const existing = await db.prepare('SELECT id FROM auth_users WHERE email = ?').bind(email).first();
+    if (existing) {
+      return jsonResponse({ ok: false, error: 'An account with this email already exists. Please sign in.' }, 409);
+    }
+
+    const id = `usr-${Date.now().toString().slice(-6)}`;
+    const domain = buildUserSubdomain(email, settings.freeSubdomainList);
+    const passwordHash = await hashPasswordPBKDF2(password);
+    const createdAt = new Date().toISOString();
+
+    await db
+      .prepare(
+        'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(id, name, email, passwordHash, domain, 'Free Forever', 'email', 'active', createdAt)
+      .run();
+
+    const userSession = { name, email, domain, plan: 'Free Forever', provider: 'email', signedInAt: createdAt };
+    const key = await getUserSigningKey(env);
+    const ttlMs = remember ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+    const token = await signTokenWithKey({ email, iat: createdAt, exp: Date.now() + ttlMs }, key);
+    const maxAgeAttr = remember ? ` Max-Age=${7 * 24 * 60 * 60};` : '';
+    const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax;${maxAgeAttr}`;
+
+    return jsonResponse({ ok: true, dbConnected: true, user: userSession }, 200, { 'set-cookie': cookie });
+  }
+
+  if (url.pathname === '/api/auth/login' && request.method === 'POST') {
+    const password = String(body.password || '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6) {
+      return jsonResponse({ ok: false, error: 'Please enter a valid email and password.' }, 400);
+    }
+
+    let user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
+    if (!user && email === 'demo@freehostinghub.com' && password === 'Demo@1234') {
+      const demoHash = await hashPasswordPBKDF2('Demo@1234');
+      const now = new Date().toISOString();
+      await db
+        .prepare(
+          'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind('usr-demo', 'Demo Creator', email, demoHash, 'myproject.freehostinghub.org', 'Free Forever', 'email', 'active', now)
+        .run();
+      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
+    }
+
+    if (!user) {
+      return jsonResponse({ ok: false, error: 'No account found with this email. Create an account or try Demo User.' }, 401);
+    }
+    if (user.status === 'suspended') {
+      return jsonResponse({ ok: false, error: 'This account has been suspended. Contact support.' }, 403);
+    }
+
+    const valid = await verifyPasswordPBKDF2(password, user.password_hash);
+    if (!valid) {
+      return jsonResponse({ ok: false, error: 'Incorrect password. Please try again or reset it.' }, 401);
+    }
+
+    const signedInAt = new Date().toISOString();
+    const userSession = {
+      name: user.name,
+      email: user.email,
+      domain: user.domain,
+      plan: user.plan,
+      provider: user.provider,
+      signedInAt,
+    };
+    const key = await getUserSigningKey(env);
+    const ttlMs = remember ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+    const token = await signTokenWithKey({ email: user.email, iat: signedInAt, exp: Date.now() + ttlMs }, key);
+    const maxAgeAttr = remember ? ` Max-Age=${7 * 24 * 60 * 60};` : '';
+    const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax;${maxAgeAttr}`;
+
+    return jsonResponse({ ok: true, dbConnected: true, user: userSession }, 200, { 'set-cookie': cookie });
+  }
+
+  if (url.pathname === '/api/auth/google' && request.method === 'POST') {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return jsonResponse({ ok: false, error: 'Valid Google email is required.' }, 400);
+    }
+    const settings = (await getKvJson(db, 'site_settings')) || {};
+    let user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
+    if (!user) {
+      const rawName = email.split('@')[0].replace(/[._-]/g, ' ');
+      const displayName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
+      const domain = buildUserSubdomain(email, settings.freeSubdomainList);
+      const oauthHash = await hashPasswordPBKDF2(`oauth-${crypto.randomUUID()}`);
+      const now = new Date().toISOString();
+      await db
+        .prepare(
+          'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(`usr-${Date.now().toString().slice(-6)}`, displayName, email, oauthHash, domain, 'Free Forever', 'google', 'active', now)
+        .run();
+      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(email).first();
+    }
+    const signedInAt = new Date().toISOString();
+    const userSession = {
+      name: user.name,
+      email: user.email,
+      domain: user.domain,
+      plan: user.plan,
+      provider: 'google',
+      signedInAt,
+    };
+    const key = await getUserSigningKey(env);
+    const token = await signTokenWithKey({ email: user.email, iat: signedInAt, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 }, key);
+    const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=${7 * 24 * 60 * 60};`;
+    return jsonResponse({ ok: true, dbConnected: true, user: userSession }, 200, { 'set-cookie': cookie });
+  }
+
+  if (url.pathname === '/api/auth/reset' && request.method === 'POST') {
+    const newPassword = String(body.newPassword || '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || newPassword.length < 6) {
+      return jsonResponse({ ok: false, error: 'Valid email and 6+ char password are required.' }, 400);
+    }
+    const existing = await db.prepare('SELECT id FROM auth_users WHERE email = ?').bind(email).first();
+    if (!existing) {
+      return jsonResponse({ ok: false, error: 'No account found for that email address.' }, 404);
+    }
+    const newHash = await hashPasswordPBKDF2(newPassword);
+    await db.prepare('UPDATE auth_users SET password_hash = ? WHERE email = ?').bind(newHash, email).run();
+    return jsonResponse({ ok: true, dbConnected: true });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
 async function handleAdminApi(request, env, url) {
   const configuredEmail = String(env.ADMIN_EMAIL || '').trim().toLowerCase();
   const configuredPassword = String(env.ADMIN_PASSWORD || '');
@@ -104,16 +510,16 @@ async function handleAdminApi(request, env, url) {
 
   if (url.pathname === '/api/admin/session' && request.method === 'GET') {
     if (!isConfigured) {
-      return jsonResponse({ authenticated: false, configured: false });
+      return jsonResponse({ authenticated: false, configured: false, dbConnected: Boolean(env.DB) });
     }
-    const token = readCookie(request, COOKIE_NAME);
-    const payload = await verifySessionToken(token, env);
+    const payload = await verifyAdminCookie(request, env);
     if (!payload) {
-      return jsonResponse({ authenticated: false, configured: true });
+      return jsonResponse({ authenticated: false, configured: true, dbConnected: Boolean(env.DB) });
     }
     return jsonResponse({
       authenticated: true,
       configured: true,
+      dbConnected: Boolean(env.DB),
       admin: { email: payload.email, name: payload.name || 'Super Admin' },
     });
   }
@@ -129,14 +535,12 @@ async function handleAdminApi(request, env, url) {
         503,
       );
     }
-
     let body = {};
     try {
       body = await request.json();
     } catch {
       return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
     }
-
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
     const remember = Boolean(body.remember);
@@ -145,30 +549,133 @@ async function handleAdminApi(request, env, url) {
       safeEqual(email, configuredEmail),
       safeEqual(password, configuredPassword),
     ]);
-
     if (!emailOk || !passOk) {
       return jsonResponse({ ok: false, error: 'Invalid administrator email or password.' }, 401);
     }
 
     const adminName = configuredEmail.split('@')[0] === 'admin' ? 'Super Admin' : configuredEmail.split('@')[0];
     const ttlMs = remember ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
-    const token = await signSessionToken(
+    const key = await getAdminSigningKey(env);
+    const token = await signTokenWithKey(
       { email: configuredEmail, name: adminName, exp: Date.now() + ttlMs },
-      env,
+      key,
     );
     const maxAgeAttr = remember ? ` Max-Age=${7 * 24 * 60 * 60};` : '';
-    const cookieValue = `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax;${maxAgeAttr}`;
+    const cookieValue = `${ADMIN_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax;${maxAgeAttr}`;
 
     return jsonResponse(
-      { ok: true, admin: { email: configuredEmail, name: adminName } },
+      { ok: true, dbConnected: Boolean(env.DB), admin: { email: configuredEmail, name: adminName } },
       200,
       { 'set-cookie': cookieValue },
     );
   }
 
   if (url.pathname === '/api/admin/logout' && request.method === 'POST') {
-    const expiredCookie = `${COOKIE_NAME}=; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+    const expiredCookie = `${ADMIN_COOKIE}=; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
     return jsonResponse({ ok: true }, 200, { 'set-cookie': expiredCookie });
+  }
+
+  const adminPayload = await verifyAdminCookie(request, env);
+  if (!adminPayload) {
+    return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  }
+  if (!env.DB) {
+    return jsonResponse({ ok: false, dbConnected: false, error: 'D1 database binding (DB) not attached yet.' }, 503);
+  }
+
+  await ensureD1Schema(env.DB);
+
+  if (url.pathname === '/api/admin/ops' && request.method === 'GET') {
+    const [kvUsers, domains, clusters, tickets, auditLogs, authUsersResult] = await Promise.all([
+      getKvJson(env.DB, 'admin_users'),
+      getKvJson(env.DB, 'admin_domains'),
+      getKvJson(env.DB, 'admin_clusters'),
+      getKvJson(env.DB, 'admin_tickets'),
+      getKvJson(env.DB, 'admin_audit_logs'),
+      env.DB.prepare('SELECT id, name, email, domain, plan, status, created_at FROM auth_users ORDER BY created_at DESC').all(),
+    ]);
+
+    const registeredSignups = (authUsersResult.results || []).map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      domain: u.domain,
+      plan: u.plan || 'Free Forever',
+      status: u.status || 'active',
+      diskUsedMb: 12,
+      diskQuotaMb: 5120,
+      bandwidthGb: 0.1,
+      country: 'Global',
+      joinedAt: String(u.created_at || '').slice(0, 10),
+    }));
+
+    return jsonResponse({ dbConnected: true, users: kvUsers, registeredSignups, domains, clusters, tickets, auditLogs });
+  }
+
+  if (url.pathname === '/api/admin/store' && request.method === 'PUT') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const kind = String(body.kind || '');
+    const payload = body.payload;
+
+    if (kind === 'reset') {
+      await env.DB.batch([env.DB.prepare('DELETE FROM site_kv'), env.DB.prepare('DELETE FROM blog_posts')]);
+      return jsonResponse({ ok: true, dbConnected: true });
+    }
+
+    const kvKeyMap = {
+      settings: 'site_settings',
+      plans: 'site_plans',
+      users: 'admin_users',
+      domains: 'admin_domains',
+      clusters: 'admin_clusters',
+      tickets: 'admin_tickets',
+      auditLogs: 'admin_audit_logs',
+    };
+
+    if (kvKeyMap[kind]) {
+      await setKvJson(env.DB, kvKeyMap[kind], payload);
+      return jsonResponse({ ok: true, dbConnected: true });
+    }
+
+    if (kind === 'blogs' && Array.isArray(payload)) {
+      const now = new Date().toISOString();
+      const statements = [env.DB.prepare('DELETE FROM blog_posts')];
+      payload.forEach((post, idx) => {
+        statements.push(
+          env.DB
+            .prepare(
+              'INSERT INTO blog_posts (id, slug, title, category, read_time, author, published_at, status, views, gradient, summary, content_html, steps_json, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            )
+            .bind(
+              String(post.id || `post-${idx + 1}`),
+              String(post.slug || `post-${idx + 1}`),
+              String(post.title || 'Untitled'),
+              String(post.category || 'Guides'),
+              String(post.readTime || '4 min read'),
+              String(post.author || 'Free Hosting Hub'),
+              String(post.publishedAt || 'Dec 2026'),
+              String(post.status || 'published'),
+              Number(post.views || 0),
+              String(post.gradient || 'from-indigo-600 via-blue-600 to-cyan-500'),
+              String(post.summary || ''),
+              String(post.contentHtml || ''),
+              post.steps ? JSON.stringify(post.steps) : null,
+              idx,
+              now,
+            ),
+        );
+      });
+      await env.DB.batch(statements);
+      return jsonResponse({ ok: true, dbConnected: true });
+    }
+
+    return jsonResponse({ ok: false, error: 'Unknown store kind' }, 400);
   }
 
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
@@ -193,6 +700,18 @@ export async function onRequest(context) {
         'x-robots-tag': 'noindex, nofollow',
       },
     });
+  }
+
+  if (url.pathname === '/api/site/store') {
+    return handlePublicStoreApi(request, env);
+  }
+
+  if (url.pathname === '/api/contact') {
+    return handleContactApi(request, env);
+  }
+
+  if (url.pathname.startsWith('/api/auth/')) {
+    return handleUserAuthApi(request, env, url);
   }
 
   if (url.pathname.startsWith('/api/admin/')) {
