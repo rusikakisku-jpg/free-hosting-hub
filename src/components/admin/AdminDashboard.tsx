@@ -4,7 +4,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
-  AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
   Bell,
@@ -25,13 +24,11 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  RefreshCw,
   Save,
   Search,
   Server,
   Settings,
   Shield,
-  ShieldCheck,
   Sun,
   Trash2,
   Users,
@@ -43,6 +40,7 @@ import { AdminCharts, AdminDonutBreakdown } from './AdminCharts';
 import { TinyMceEditor } from './TinyMceEditor';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
+import { AdminSettingsPanel } from './AdminSettingsPanel';
 import {
   AccountStatus,
   AdminDomain,
@@ -1654,121 +1652,13 @@ export function AdminDashboard() {
 
           {/* TAB 7: PROFESSIONAL PLATFORM SETTINGS (SYNCED TO MAIN SITE) */}
           {tab === 'settings' && (
-            <form
-              onSubmit={handleSaveSettings}
-              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-7 space-y-6 shadow-sm"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-                <div>
-                  <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                    <ShieldCheck className="w-5 h-5 text-emerald-500" />
-                    Global Platform &amp; Site Sync Settings
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Any updates saved here automatically apply across the main website, contact page, and Google Login.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleResetDemo}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Reset All Defaults
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Brand Name</label>
-                  <input
-                    type="text"
-                    value={draftSettings.brandName}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, brandName: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Support Email</label>
-                  <input
-                    type="email"
-                    value={draftSettings.supportEmail}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, supportEmail: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Site Tagline</label>
-                  <input
-                    type="text"
-                    value={draftSettings.tagline}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, tagline: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Google OAuth Client ID (Sign in with Google)
-                  </label>
-                  <input
-                    type="text"
-                    value={draftSettings.googleClientId}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, googleClientId: e.target.value })}
-                    placeholder="1234567890-abcdefg.apps.googleusercontent.com"
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3 pt-2">
-                <label className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 cursor-pointer">
-                  <div>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white">Allow New Account Sign-Ups</p>
-                    <p className="text-xs text-slate-500">Enable or pause public account creation on /login/.</p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={draftSettings.allowRegistrations}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, allowRegistrations: e.target.checked })}
-                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 shrink-0"
-                  />
-                </label>
-
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
-                  <label className="flex items-center justify-between gap-4 cursor-pointer">
-                    <div>
-                      <p className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                        <AlertTriangle className="w-4 h-4 text-amber-500" />
-                        Live Maintenance Mode Banner
-                      </p>
-                      <p className="text-xs text-slate-500">Shows an alert banner on the main public website.</p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={draftSettings.maintenanceMode}
-                      onChange={(e) => setDraftSettings({ ...draftSettings, maintenanceMode: e.target.checked })}
-                      className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 shrink-0"
-                    />
-                  </label>
-                  {draftSettings.maintenanceMode && (
-                    <input
-                      type="text"
-                      value={draftSettings.maintenanceMessage}
-                      onChange={(e) => setDraftSettings({ ...draftSettings, maintenanceMessage: e.target.value })}
-                      className="w-full rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/30 px-3 py-2 text-xs"
-                    />
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold shadow-lg shadow-indigo-600/25 transition"
-              >
-                <Activity className="w-4 h-4" />
-                Save &amp; Sync Settings
-              </button>
-            </form>
+            <AdminSettingsPanel
+              draftSettings={draftSettings}
+              setDraftSettings={setDraftSettings}
+              onSave={handleSaveSettings}
+              onResetDefaults={handleResetDemo}
+              onNotify={notify}
+            />
           )}
         </main>
       </div>

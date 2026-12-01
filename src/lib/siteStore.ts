@@ -9,6 +9,7 @@ export interface SiteSettingsState {
   tagline: string;
   supportEmail: string;
   abuseEmail: string;
+  billingEmail: string;
   googleClientId: string;
   maintenanceMode: boolean;
   maintenanceMessage: string;
@@ -16,6 +17,40 @@ export interface SiteSettingsState {
   requireEmailVerification: boolean;
   showAnnouncement: boolean;
   announcementText: string;
+  // Hosting service infrastructure & MOFH/cPanel integration
+  hostingBackend: 'MyOwnFreeHost (MOFH)' | 'cPanel / WHM' | 'DirectAdmin' | 'Custom API';
+  mofhApiUsername: string;
+  controlPanelHost: string;
+  ftpHost: string;
+  sharedServerIp: string;
+  mysqlHostPrefix: string;
+  nameserver1: string;
+  nameserver2: string;
+  defaultPhpVersion: '8.3' | '8.2' | '8.1' | '7.4';
+  maxFreeAccountsPerUser: number;
+  freeSubdomainList: string;
+  // Free Tier fair-use quotas
+  freeDiskQuota: string;
+  freeBandwidthQuota: string;
+  freeDailyHitsLimit: string;
+  freeInodesLimit: string;
+  freeMysqlDatabases: string;
+  freeMaxFileSizeMb: number;
+  // SSL, Cloudflare & Security
+  autoSslProvider: "Let's Encrypt" | 'ZeroSSL' | 'Cloudflare Origin';
+  cloudflareSslMode: 'Full (Strict)' | 'Full' | 'Flexible';
+  forceHttpsDefault: boolean;
+  cageFsIsolation: boolean;
+  blockDisposableEmails: boolean;
+  autoSuspendAbuse: boolean;
+  enableTurnstileCaptcha: boolean;
+  // Billing & SMTP
+  billingCurrency: 'USD' | 'INR' | 'EUR';
+  paymentGatewayMode: 'Stripe + Razorpay' | 'PayPal + Stripe' | 'WHMCS Checkout';
+  smtpHost: string;
+  smtpPort: number;
+  smtpFromEmail: string;
+  enableTransactionalEmails: boolean;
 }
 
 export interface ManagedPlan extends HostingPlan {
@@ -92,6 +127,7 @@ export const defaultSiteStore: LiveSiteStore = {
     tagline: siteConfig.tagline,
     supportEmail: siteConfig.email.support,
     abuseEmail: siteConfig.email.abuse,
+    billingEmail: siteConfig.email.billing,
     googleClientId: siteConfig.integrations.googleClientId || '',
     maintenanceMode: false,
     maintenanceMessage: 'Scheduled server optimization is in progress. All hosted websites remain online.',
@@ -99,6 +135,36 @@ export const defaultSiteStore: LiveSiteStore = {
     requireEmailVerification: true,
     showAnnouncement: false,
     announcementText: 'PHP 8.3 and LiteSpeed edge caching are now active across all cloud nodes.',
+    hostingBackend: 'MyOwnFreeHost (MOFH)',
+    mofhApiUsername: 'fhh_reseller_api',
+    controlPanelHost: 'cpanel.freehostinghub.com',
+    ftpHost: 'ftpupload.freehostinghub.com',
+    sharedServerIp: '185.27.134.92',
+    mysqlHostPrefix: 'sql108.freehostinghub.com',
+    nameserver1: siteConfig.nameservers[0],
+    nameserver2: siteConfig.nameservers[1],
+    defaultPhpVersion: '8.3',
+    maxFreeAccountsPerUser: 3,
+    freeSubdomainList: siteConfig.freeSubdomains.join(', '),
+    freeDiskQuota: '5 GB SSD',
+    freeBandwidthQuota: 'Unlimited',
+    freeDailyHitsLimit: '50,000 / day',
+    freeInodesLimit: '30,019',
+    freeMysqlDatabases: '400',
+    freeMaxFileSizeMb: 10,
+    autoSslProvider: "Let's Encrypt",
+    cloudflareSslMode: 'Full (Strict)',
+    forceHttpsDefault: true,
+    cageFsIsolation: true,
+    blockDisposableEmails: true,
+    autoSuspendAbuse: true,
+    enableTurnstileCaptcha: true,
+    billingCurrency: 'USD',
+    paymentGatewayMode: 'Stripe + Razorpay',
+    smtpHost: 'smtp.resend.com',
+    smtpPort: 587,
+    smtpFromEmail: 'noreply@freehostinghub.com',
+    enableTransactionalEmails: true,
   },
   plans: hostingPlans.map((plan) => ({
     ...plan,
