@@ -1,14 +1,17 @@
 /**
  * Cloudflare Workers Assets Edge Router
- * Serves the Admin Console (/admin/) directly at https://setup.freehostinghub.com/
- * while routing all other hosts (freehostinghub.com, www, preview URLs) normally.
+ * Strictly restricts the Admin Console (/admin/) to https://setup.freehostinghub.com/
+ * and returns 404 for /admin paths on all other domains.
  */
+const ADMIN_HOST = 'setup.freehostinghub.com';
+
 const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
     const host = url.hostname.toLowerCase();
+    const isAdminPath = url.pathname === '/admin' || url.pathname.startsWith('/admin/');
 
-    if (host === 'setup.freehostinghub.com' || host.startsWith('setup.')) {
+    if (host === ADMIN_HOST) {
       const isStaticAsset =
         url.pathname.startsWith('/_next/') ||
         url.pathname.startsWith('/tinymce/') ||
@@ -18,7 +21,7 @@ const worker = {
         return env.ASSETS.fetch(request);
       }
 
-      if (url.pathname === '/' || url.pathname === '') {
+      if (url.pathname === '/' || url.pathname === '' || isAdminPath) {
         const adminUrl = new URL('/admin/', url.origin);
         const adminResponse = await env.ASSETS.fetch(new Request(adminUrl.toString(), request));
         const res = new Response(adminResponse.body, adminResponse);
@@ -30,6 +33,19 @@ const worker = {
       const res = new Response(assetResponse.body, assetResponse);
       res.headers.set('X-Robots-Tag', 'noindex, nofollow');
       return res;
+    }
+
+    // Block /admin on all non-setup domains (freehostinghub.com, previews, etc.)
+    if (isAdminPath) {
+      const notFoundUrl = new URL('/404.html', url.origin);
+      const notFoundRes = await env.ASSETS.fetch(new Request(notFoundUrl.toString(), request));
+      return new Response(notFoundRes.body, {
+        status: 404,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'x-robots-tag': 'noindex, nofollow',
+        },
+      });
     }
 
     return env.ASSETS.fetch(request);

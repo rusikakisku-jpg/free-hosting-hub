@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { AdminDashboard } from '@/components/admin/AdminDashboard';
+import { AdminHostGuard } from '@/components/admin/AdminHostGuard';
 
 export const metadata: Metadata = {
   title: 'Admin Console',
@@ -11,5 +11,5 @@ export const metadata: Metadata = {
 };
 
 export default function AdminPage() {
-  return <AdminDashboard />;
+  return <AdminHostGuard />;
 }
