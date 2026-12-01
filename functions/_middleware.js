@@ -150,6 +150,9 @@ async function ensureD1Schema(db) {
       'CREATE TABLE IF NOT EXISTS email_tokens (id TEXT PRIMARY KEY, email TEXT NOT NULL, purpose TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)',
     ),
     db.prepare(
+      'CREATE TABLE IF NOT EXISTS client_workspaces (email TEXT PRIMARY KEY, data_json TEXT NOT NULL, updated_at TEXT NOT NULL)',
+    ),
+    db.prepare(
       "CREATE TABLE IF NOT EXISTS blog_posts (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, category TEXT NOT NULL, read_time TEXT NOT NULL, author TEXT NOT NULL, published_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'published', views INTEGER NOT NULL DEFAULT 0, gradient TEXT NOT NULL, summary TEXT NOT NULL, content_html TEXT NOT NULL, steps_json TEXT, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
     ),
   ]);
@@ -1154,6 +1157,180 @@ async function handleUserAuthApi(request, env, url) {
     return jsonResponse({ ok: true, dbConnected: true });
   }
 
+  if (url.pathname === '/api/auth/change-password' && request.method === 'POST') {
+    const token = readCookie(request, USER_COOKIE);
+    const key = await getUserSigningKey(env);
+    const payload = await verifyTokenWithKey(token, key);
+    if (!payload || !payload.email) {
+      return jsonResponse({ ok: false, error: 'Unauthorized. Please sign in first.' }, 401);
+    }
+    const authEmail = String(payload.email).trim().toLowerCase();
+    const currentPassword = String(body.currentPassword || '');
+    const newPassword = String(body.newPassword || '');
+    if (newPassword.length < 6) {
+      return jsonResponse({ ok: false, error: 'New password must be at least 6 characters.' }, 400);
+    }
+    const user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(authEmail).first();
+    if (!user) {
+      return jsonResponse({ ok: false, error: 'Account not found.' }, 404);
+    }
+    if (user.provider === 'email') {
+      const match = await verifyPasswordPBKDF2(currentPassword, user.password_hash);
+      if (!match) {
+        return jsonResponse({ ok: false, error: 'Current password is incorrect.' }, 401);
+      }
+    }
+    const newHash = await hashPasswordPBKDF2(newPassword);
+    await db.prepare('UPDATE auth_users SET password_hash = ? WHERE email = ?').bind(newHash, authEmail).run();
+    return jsonResponse({ ok: true, dbConnected: true, message: 'Password updated successfully.' });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+async function handleClientWorkspaceApi(request, env, url) {
+  const db = env.DB;
+  if (!db) {
+    return jsonResponse({ ok: false, dbConnected: false, error: 'Database unavailable.' }, 503);
+  }
+  await ensureD1Schema(db);
+
+  const token = readCookie(request, USER_COOKIE);
+  const key = await getUserSigningKey(env);
+  const payload = await verifyTokenWithKey(token, key);
+  if (!payload || !payload.email) {
+    return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  }
+
+  const userEmail = String(payload.email).trim().toLowerCase();
+  const authUser = await db
+    .prepare('SELECT id, name, email, domain, plan, status FROM auth_users WHERE email = ?')
+    .bind(userEmail)
+    .first();
+  if (!authUser || authUser.status === 'suspended') {
+    return jsonResponse({ ok: false, error: 'Unauthorized or account suspended.' }, 401);
+  }
+
+  if (url.pathname === '/api/client/workspace' && request.method === 'GET') {
+    const row = await db.prepare('SELECT data_json FROM client_workspaces WHERE email = ?').bind(userEmail).first();
+    let workspace = null;
+    if (row && row.data_json) {
+      try {
+        workspace = JSON.parse(row.data_json);
+      } catch {
+        workspace = null;
+      }
+    }
+    const allTickets = (await getKvJson(db, 'admin_tickets')) || [];
+    const userTickets = Array.isArray(allTickets)
+      ? allTickets.filter((t) => String(t.userEmail || '').toLowerCase() === userEmail)
+      : [];
+    return jsonResponse({ ok: true, dbConnected: true, workspace, tickets: userTickets });
+  }
+
+  if (url.pathname === '/api/client/workspace' && request.method === 'PUT') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    const workspace = body.workspace;
+    if (!workspace || typeof workspace !== 'object') {
+      return jsonResponse({ ok: false, error: 'Workspace object required' }, 400);
+    }
+    await db
+      .prepare(
+        'INSERT INTO client_workspaces (email, data_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at',
+      )
+      .bind(userEmail, JSON.stringify(workspace), new Date().toISOString())
+      .run();
+    return jsonResponse({ ok: true, dbConnected: true });
+  }
+
+  if (url.pathname === '/api/client/tickets' && request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    const subject = String(body.subject || '').trim();
+    const category = String(body.category || 'WordPress & PHP').trim();
+    const priority = ['high', 'medium', 'low'].includes(String(body.priority)) ? String(body.priority) : 'medium';
+    const message = String(body.message || '').trim();
+    if (subject.length < 3 || message.length < 5) {
+      return jsonResponse({ ok: false, error: 'Subject and message are required.' }, 400);
+    }
+
+    const existing = (await getKvJson(db, 'admin_tickets')) || [];
+    const allowedCats = ['DNS & Domains', 'Billing & Upgrade', 'WordPress & PHP', 'Abuse Report'];
+    const safeCategory = allowedCats.includes(category) ? category : 'WordPress & PHP';
+    const newTicket = {
+      id: `tkt-${Date.now().toString().slice(-5)}`,
+      subject,
+      userEmail,
+      category: safeCategory,
+      priority,
+      status: 'open',
+      updatedAt: 'Just now',
+      messages: [
+        {
+          sender: 'user',
+          text: message,
+          time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ],
+    };
+    const nextList = [newTicket, ...(Array.isArray(existing) ? existing : [])];
+    await setKvJson(db, 'admin_tickets', nextList);
+    return jsonResponse({ ok: true, dbConnected: true, ticket: newTicket });
+  }
+
+  if (url.pathname === '/api/client/tickets/reply' && request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    const ticketId = String(body.ticketId || '').trim();
+    const text = String(body.text || '').trim();
+    if (!ticketId || text.length < 2) {
+      return jsonResponse({ ok: false, error: 'Ticket ID and reply message are required.' }, 400);
+    }
+
+    const existing = (await getKvJson(db, 'admin_tickets')) || [];
+    let updatedTicket = null;
+    const nextList = Array.isArray(existing)
+      ? existing.map((t) => {
+          if (t.id === ticketId && String(t.userEmail || '').toLowerCase() === userEmail) {
+            updatedTicket = {
+              ...t,
+              status: t.status === 'resolved' ? 'open' : t.status,
+              updatedAt: 'Just now',
+              messages: [
+                ...(Array.isArray(t.messages) ? t.messages : []),
+                {
+                  sender: 'user',
+                  text,
+                  time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+                },
+              ],
+            };
+            return updatedTicket;
+          }
+          return t;
+        })
+      : [];
+
+    if (!updatedTicket) {
+      return jsonResponse({ ok: false, error: 'Ticket not found.' }, 404);
+    }
+    await setKvJson(db, 'admin_tickets', nextList);
+    return jsonResponse({ ok: true, dbConnected: true, ticket: updatedTicket });
+  }
+
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
@@ -1334,6 +1511,180 @@ async function handleAdminApi(request, env, url) {
     return jsonResponse({ ok: false, error: 'Unknown store kind' }, 400);
   }
 
+  if (url.pathname === '/api/auth/change-password' && request.method === 'POST') {
+    const token = readCookie(request, USER_COOKIE);
+    const key = await getUserSigningKey(env);
+    const payload = await verifyTokenWithKey(token, key);
+    if (!payload || !payload.email) {
+      return jsonResponse({ ok: false, error: 'Unauthorized. Please sign in first.' }, 401);
+    }
+    const authEmail = String(payload.email).trim().toLowerCase();
+    const currentPassword = String(body.currentPassword || '');
+    const newPassword = String(body.newPassword || '');
+    if (newPassword.length < 6) {
+      return jsonResponse({ ok: false, error: 'New password must be at least 6 characters.' }, 400);
+    }
+    const user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(authEmail).first();
+    if (!user) {
+      return jsonResponse({ ok: false, error: 'Account not found.' }, 404);
+    }
+    if (user.provider === 'email') {
+      const match = await verifyPasswordPBKDF2(currentPassword, user.password_hash);
+      if (!match) {
+        return jsonResponse({ ok: false, error: 'Current password is incorrect.' }, 401);
+      }
+    }
+    const newHash = await hashPasswordPBKDF2(newPassword);
+    await db.prepare('UPDATE auth_users SET password_hash = ? WHERE email = ?').bind(newHash, authEmail).run();
+    return jsonResponse({ ok: true, dbConnected: true, message: 'Password updated successfully.' });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+async function handleClientWorkspaceApi(request, env, url) {
+  const db = env.DB;
+  if (!db) {
+    return jsonResponse({ ok: false, dbConnected: false, error: 'Database unavailable.' }, 503);
+  }
+  await ensureD1Schema(db);
+
+  const token = readCookie(request, USER_COOKIE);
+  const key = await getUserSigningKey(env);
+  const payload = await verifyTokenWithKey(token, key);
+  if (!payload || !payload.email) {
+    return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  }
+
+  const userEmail = String(payload.email).trim().toLowerCase();
+  const authUser = await db
+    .prepare('SELECT id, name, email, domain, plan, status FROM auth_users WHERE email = ?')
+    .bind(userEmail)
+    .first();
+  if (!authUser || authUser.status === 'suspended') {
+    return jsonResponse({ ok: false, error: 'Unauthorized or account suspended.' }, 401);
+  }
+
+  if (url.pathname === '/api/client/workspace' && request.method === 'GET') {
+    const row = await db.prepare('SELECT data_json FROM client_workspaces WHERE email = ?').bind(userEmail).first();
+    let workspace = null;
+    if (row && row.data_json) {
+      try {
+        workspace = JSON.parse(row.data_json);
+      } catch {
+        workspace = null;
+      }
+    }
+    const allTickets = (await getKvJson(db, 'admin_tickets')) || [];
+    const userTickets = Array.isArray(allTickets)
+      ? allTickets.filter((t) => String(t.userEmail || '').toLowerCase() === userEmail)
+      : [];
+    return jsonResponse({ ok: true, dbConnected: true, workspace, tickets: userTickets });
+  }
+
+  if (url.pathname === '/api/client/workspace' && request.method === 'PUT') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    const workspace = body.workspace;
+    if (!workspace || typeof workspace !== 'object') {
+      return jsonResponse({ ok: false, error: 'Workspace object required' }, 400);
+    }
+    await db
+      .prepare(
+        'INSERT INTO client_workspaces (email, data_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at',
+      )
+      .bind(userEmail, JSON.stringify(workspace), new Date().toISOString())
+      .run();
+    return jsonResponse({ ok: true, dbConnected: true });
+  }
+
+  if (url.pathname === '/api/client/tickets' && request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    const subject = String(body.subject || '').trim();
+    const category = String(body.category || 'WordPress & PHP').trim();
+    const priority = ['high', 'medium', 'low'].includes(String(body.priority)) ? String(body.priority) : 'medium';
+    const message = String(body.message || '').trim();
+    if (subject.length < 3 || message.length < 5) {
+      return jsonResponse({ ok: false, error: 'Subject and message are required.' }, 400);
+    }
+
+    const existing = (await getKvJson(db, 'admin_tickets')) || [];
+    const allowedCats = ['DNS & Domains', 'Billing & Upgrade', 'WordPress & PHP', 'Abuse Report'];
+    const safeCategory = allowedCats.includes(category) ? category : 'WordPress & PHP';
+    const newTicket = {
+      id: `tkt-${Date.now().toString().slice(-5)}`,
+      subject,
+      userEmail,
+      category: safeCategory,
+      priority,
+      status: 'open',
+      updatedAt: 'Just now',
+      messages: [
+        {
+          sender: 'user',
+          text: message,
+          time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ],
+    };
+    const nextList = [newTicket, ...(Array.isArray(existing) ? existing : [])];
+    await setKvJson(db, 'admin_tickets', nextList);
+    return jsonResponse({ ok: true, dbConnected: true, ticket: newTicket });
+  }
+
+  if (url.pathname === '/api/client/tickets/reply' && request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    const ticketId = String(body.ticketId || '').trim();
+    const text = String(body.text || '').trim();
+    if (!ticketId || text.length < 2) {
+      return jsonResponse({ ok: false, error: 'Ticket ID and reply message are required.' }, 400);
+    }
+
+    const existing = (await getKvJson(db, 'admin_tickets')) || [];
+    let updatedTicket = null;
+    const nextList = Array.isArray(existing)
+      ? existing.map((t) => {
+          if (t.id === ticketId && String(t.userEmail || '').toLowerCase() === userEmail) {
+            updatedTicket = {
+              ...t,
+              status: t.status === 'resolved' ? 'open' : t.status,
+              updatedAt: 'Just now',
+              messages: [
+                ...(Array.isArray(t.messages) ? t.messages : []),
+                {
+                  sender: 'user',
+                  text,
+                  time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+                },
+              ],
+            };
+            return updatedTicket;
+          }
+          return t;
+        })
+      : [];
+
+    if (!updatedTicket) {
+      return jsonResponse({ ok: false, error: 'Ticket not found.' }, 404);
+    }
+    await setKvJson(db, 'admin_tickets', nextList);
+    return jsonResponse({ ok: true, dbConnected: true, ticket: updatedTicket });
+  }
+
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
@@ -1368,6 +1719,10 @@ export async function onRequest(context) {
 
   if (url.pathname.startsWith('/api/auth/')) {
     return handleUserAuthApi(request, env, url);
+  }
+
+  if (url.pathname.startsWith('/api/client/')) {
+    return handleClientWorkspaceApi(request, env, url);
   }
 
   if (url.pathname.startsWith('/api/admin/')) {

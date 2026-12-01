@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS email_tokens (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS client_workspaces (
+  email TEXT PRIMARY KEY,
+  data_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS blog_posts (
   id TEXT PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,

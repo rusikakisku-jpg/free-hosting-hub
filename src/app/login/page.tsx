@@ -6,25 +6,21 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  CheckCircle2,
   Database,
   Eye,
   EyeOff,
-  Globe,
-  HardDrive,
   KeyRound,
   Lock,
-  LogOut,
   Mail,
   MailCheck,
   RefreshCw,
-  Server,
   ShieldCheck,
   Sparkles,
   User,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { useSiteStore } from '@/lib/siteStore';
+import ClientDashboard from '@/components/client/ClientDashboard';
 
 interface AuthSession {
   name: string;
@@ -571,6 +567,10 @@ export default function LoginPage() {
     }
   };
 
+  if (session) {
+    return <ClientDashboard session={session} onSignOut={handleSignOut} />;
+  }
+
   return (
     <section className="min-h-[calc(100vh-68px)] bg-grid-pattern flex items-center justify-center py-4 sm:py-5 px-4">
       <div className="max-w-[440px] w-full rounded-2xl sm:rounded-3xl glass-card p-5 sm:p-6 shadow-2xl space-y-3">
@@ -579,9 +579,7 @@ export default function LoginPage() {
             <Logo />
           </div>
           <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white pt-0.5">
-            {session
-              ? 'Client Hosting Portal'
-              : mode === 'login'
+            {mode === 'login'
               ? 'Welcome Back'
               : mode === 'signup'
               ? 'Create Your Free Account'
@@ -590,9 +588,7 @@ export default function LoginPage() {
               : 'Reset Account Password'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {session
-              ? 'Your Free Hosting Hub account & hosting node are active.'
-              : mode === 'verify'
+            {mode === 'verify'
               ? 'Enter the 6-digit verification code sent to your inbox.'
               : mode === 'reset'
               ? resetStep === 'request'
@@ -602,87 +598,14 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {store.settings.maintenanceMode && !session && (
+        {store.settings.maintenanceMode && (
           <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span className="truncate">{store.settings.maintenanceMessage}</span>
           </div>
         )}
 
-        {session ? (
-          <div className="space-y-3.5">
-            <div className="rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 p-3.5 flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{session.name}</p>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">
-                    {session.plan}
-                  </span>
-                </div>
-                <p className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">{session.email}</p>
-                <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-900 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
-                  {session.provider === 'google' ? 'Signed in with Google' : 'Authenticated Session'}
-                </span>
-              </div>
-            </div>
-
-            {/* Client Hosting Info Summary */}
-            <div className="rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500 flex items-center gap-1.5">
-                  <Globe className="w-3.5 h-3.5 text-indigo-500" />
-                  Primary Site
-                </span>
-                <span className="font-mono font-semibold text-slate-900 dark:text-white truncate max-w-[210px]">
-                  {session.domain}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500 flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5 text-cyan-500" />
-                  Control Panel
-                </span>
-                <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 truncate max-w-[210px]">
-                  {store.settings.controlPanelHost}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500 flex items-center gap-1.5">
-                  <HardDrive className="w-3.5 h-3.5 text-emerald-500" />
-                  SSD / PHP
-                </span>
-                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
-                  {store.settings.freeDiskQuota} &bull; PHP {store.settings.defaultPhpVersion}
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <Link
-                href="/domain-checker/"
-                className="flex items-center justify-center py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
-              >
-                Check Domains
-              </Link>
-              <Link
-                href="/free-hosting/"
-                className="flex items-center justify-center py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition"
-              >
-                Hosting Specs
-              </Link>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-xs font-semibold transition"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
-          </div>
-        ) : mode === 'verify' ? (
+        {mode === 'verify' ? (
           <form onSubmit={handleSubmit} className="space-y-3">
             {notice && (
               <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
