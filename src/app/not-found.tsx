@@ -24,11 +24,11 @@ export default function NotFound() {
             Back to Home
           </Link>
           <Link
-            href="/knowledge-base/"
+            href="/blogs/"
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-semibold transition"
           >
             <HelpCircle className="w-4 h-4" />
-            Knowledge Base
+            Blogs &amp; Guides
           </Link>
         </div>
       </div>

@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import { Globe, HeartHandshake, Server, ShieldCheck } from 'lucide-react';
 import { PageHeader } from '@/components/PageHeader';
-import { CtaBanner } from '@/components/CtaBanner';
 
 export const metadata: Metadata = {
   title: 'About Us',
@@ -57,8 +56,6 @@ export default function AboutPage() {
           ))}
         </div>
       </section>
-
-      <CtaBanner />
     </>
   );
 }

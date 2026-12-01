@@ -2,11 +2,10 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { BookOpen, ChevronRight, Clock, Search, ArrowRight } from 'lucide-react';
+import { BookOpen, ChevronRight, Clock, Search, ArrowRight, User } from 'lucide-react';
 import { kbArticles, KbArticle } from '@/data/hosting';
-import { CtaBanner } from '@/components/CtaBanner';
 
-export default function KnowledgeBasePage() {
+export default function BlogsPage() {
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [selectedArticle, setSelectedArticle] = useState<KbArticle>(kbArticles[0]);
@@ -31,17 +30,18 @@ export default function KnowledgeBasePage() {
 
   return (
     <>
-      <section className="bg-grid-pattern pt-14 pb-16 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-5">
+      <section className="relative overflow-hidden bg-grid-pattern pt-14 pb-16 border-b border-slate-200 dark:border-slate-800">
+        <div className="absolute inset-0 bg-hero-glow pointer-events-none" />
+        <div className="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-5">
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-400 text-xs font-bold">
             <BookOpen className="w-3.5 h-3.5" />
-            Documentation &amp; Guides
+            Editorial &amp; Tutorials
           </span>
           <h1 className="text-4xl sm:text-5xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Knowledge Base
+            Free Hosting Hub <span className="text-gradient">Blogs</span>
           </h1>
           <p className="text-base text-slate-600 dark:text-slate-300">
-            Step-by-step tutorials for DNS, Cloudflare setup, WordPress, SSL certificates, MySQL, and FTP.
+            Practical guides, tutorials, and engineering notes on WordPress, DNS, Cloudflare setup, PHP, MySQL, and FTP.
           </p>
 
           <div className="max-w-xl mx-auto relative">
@@ -50,7 +50,7 @@ export default function KnowledgeBasePage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search tutorials (e.g. WordPress, SSL, Cloudflare, MySQL)..."
+              placeholder="Search blog posts (e.g. WordPress, Cloudflare, MySQL, FTP)..."
               className="w-full rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-11 pr-4 py-3.5 text-sm text-slate-900 dark:text-white shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -78,11 +78,11 @@ export default function KnowledgeBasePage() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Article List */}
+            {/* Blog Posts List */}
             <div className="lg:col-span-5 space-y-3">
               {filtered.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-sm text-slate-500">
-                  No matching guides found. Try clearing your search filter.
+                  No matching blog posts found. Try clearing your search filter.
                 </div>
               ) : (
                 filtered.map((article) => {
@@ -94,14 +94,17 @@ export default function KnowledgeBasePage() {
                       onClick={() => setSelectedArticle(article)}
                       className={`w-full text-left rounded-2xl border p-4 transition flex items-start justify-between gap-3 ${
                         isActive
-                          ? 'bg-indigo-50/90 dark:bg-indigo-950/50 border-indigo-500'
+                          ? 'bg-indigo-50/90 dark:bg-indigo-950/50 border-indigo-500 shadow-sm'
                           : 'bg-white dark:bg-slate-900/70 border-slate-200 dark:border-slate-800 hover:border-indigo-400'
                       }`}
                     >
                       <div className="space-y-1">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                          {article.category}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                            {article.category}
+                          </span>
+                          <span className="text-[11px] text-slate-400">&bull; {article.readTime}</span>
+                        </div>
                         <h2 className="text-sm font-bold text-slate-900 dark:text-white">{article.title}</h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">{article.summary}</p>
                       </div>
@@ -116,12 +119,18 @@ export default function KnowledgeBasePage() {
               )}
             </div>
 
-            {/* Selected Article Reader */}
-            <div className="lg:col-span-7 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-6">
+            {/* Selected Blog Reader */}
+            <article className="lg:col-span-7 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
-                <span className="px-3 py-1 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-bold">
-                  {selectedArticle.category}
-                </span>
+                <div className="flex items-center gap-3">
+                  <span className="px-3 py-1 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-bold">
+                    {selectedArticle.category}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                    <User className="w-3.5 h-3.5" />
+                    Free Hosting Hub Editorial
+                  </span>
+                </div>
                 <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
                   <Clock className="w-3.5 h-3.5" />
                   {selectedArticle.readTime}
@@ -135,7 +144,7 @@ export default function KnowledgeBasePage() {
 
               <div className="space-y-4 pt-2">
                 <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Step-by-Step Instructions
+                  Step-by-Step Guide
                 </h3>
                 <ol className="space-y-3">
                   {selectedArticle.steps.map((step, i) => (
@@ -153,7 +162,7 @@ export default function KnowledgeBasePage() {
               </div>
 
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-slate-500 dark:text-slate-400">Still need help with your website?</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Have a topic request or need support?</p>
                 <Link
                   href="/contact/"
                   className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
@@ -162,12 +171,10 @@ export default function KnowledgeBasePage() {
                   <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
-            </div>
+            </article>
           </div>
         </div>
       </section>
-
-      <CtaBanner />
     </>
   );
 }

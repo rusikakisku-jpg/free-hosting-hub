@@ -1,70 +1,16 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import Link from 'next/link';
-import { ArrowRight, Check, Mail } from 'lucide-react';
 import { Logo } from './Logo';
 import { siteConfig } from '@/config/site';
 
 export function Footer() {
-  const [newsletterEmail, setNewsletterEmail] = useState('');
-  const [subscribed, setSubscribed] = useState(false);
-
-  const handleSubscribe = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newsletterEmail.includes('@')) return;
-    setSubscribed(true);
-    setNewsletterEmail('');
-  };
-
   return (
     <footer className="bg-slate-950 text-slate-300 border-t border-slate-800/90">
-      {/* Top Trust & Newsletter Bar */}
-      <div className="border-b border-slate-800/80 bg-slate-900/40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-1.5">
-            <h2 className="text-base sm:text-lg font-extrabold text-white">
-              Stay Updated on Platform Upgrades &amp; Hosting Guides
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-400">
-              Receive occasional announcements on new PHP releases, SSL tools, and WordPress performance tips. No spam ever.
-            </p>
-          </div>
-
-          {subscribed ? (
-            <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs sm:text-sm font-semibold">
-              <Check className="w-4 h-4" />
-              Subscribed! Welcome to Free Hosting Hub updates.
-            </div>
-          ) : (
-            <form onSubmit={handleSubscribe} className="flex flex-col sm:flex-row gap-2.5 w-full lg:w-auto">
-              <div className="relative flex-1 sm:w-72">
-                <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="email"
-                  required
-                  value={newsletterEmail}
-                  onChange={(e) => setNewsletterEmail(e.target.value)}
-                  placeholder="Enter your email address"
-                  aria-label="Email address for updates"
-                  className="w-full rounded-xl bg-slate-950 border border-slate-800 pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-              <button
-                type="submit"
-                className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition shrink-0"
-              >
-                Subscribe
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
-          )}
-        </div>
-      </div>
-
       {/* Main Footer Grid */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-10">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-10">
           {/* Brand Column */}
           <div className="sm:col-span-2 space-y-5">
             <Link href="/" className="inline-block">
@@ -81,25 +27,15 @@ export function Footer() {
             <ul className="space-y-2.5 text-sm text-slate-400">
               <li><Link href="/free-hosting/" className="hover:text-white transition">Free Web Hosting</Link></li>
               <li><Link href="/premium-hosting/" className="hover:text-white transition">Premium Cloud</Link></li>
-              <li><Link href="/ssl-certificates/" className="hover:text-white transition">Free SSL Certificates</Link></li>
               <li><Link href="/domain-checker/" className="hover:text-white transition">Domain Checker</Link></li>
             </ul>
           </div>
 
-          {/* Platform */}
+          {/* Resources & Company */}
           <div>
-            <h3 className="text-xs font-bold uppercase tracking-widest text-white mb-4">Platform</h3>
+            <h3 className="text-xs font-bold uppercase tracking-widest text-white mb-4">Resources</h3>
             <ul className="space-y-2.5 text-sm text-slate-400">
-              <li><Link href="/features/" className="hover:text-white transition">Features &amp; Stack</Link></li>
-              <li><Link href="/knowledge-base/" className="hover:text-white transition">Knowledge Base</Link></li>
-              <li><Link href="/status/" className="hover:text-white transition">Server Status</Link></li>
-            </ul>
-          </div>
-
-          {/* Account & Support */}
-          <div>
-            <h3 className="text-xs font-bold uppercase tracking-widest text-white mb-4">Company</h3>
-            <ul className="space-y-2.5 text-sm text-slate-400">
+              <li><Link href="/blogs/" className="hover:text-white transition">Blogs</Link></li>
               <li><Link href="/about/" className="hover:text-white transition">About Us</Link></li>
               <li><Link href="/contact/" className="hover:text-white transition">Contact Support</Link></li>
               <li><Link href="/login/" className="hover:text-white transition">Member Login</Link></li>
@@ -119,15 +55,9 @@ export function Footer() {
         </div>
 
         {/* Bottom Legal Line */}
-        <div className="mt-8 pt-6 border-t border-slate-900 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+        <div className="mt-10 pt-6 border-t border-slate-900 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <p>&copy; {new Date().getFullYear()} {siteConfig.name}. All rights reserved.</p>
-          <Link
-            href="/status/"
-            className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-emerald-400 font-semibold hover:border-emerald-500/40 transition"
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            All Nodes Operational &bull; 99.96%
-          </Link>
+          <p className="text-slate-400">Fast, Ad-Free Web Hosting</p>
         </div>
       </div>
     </footer>

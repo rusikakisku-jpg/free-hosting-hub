@@ -19,10 +19,11 @@ export const siteConfig = {
   ],
   customTlds: ['.com', '.net', '.org', '.in', '.io', '.dev', '.xyz'],
   integrations: {
-    // Replace these with your live VistaPanel / MyOwnFreeHost / WHMCS endpoints when ready
+    // Replace with your live Google OAuth Client ID or external control panel URL when ready
+    googleClientId: '',
     cpanelDemoMode: true,
-    controlPanelUrl: '/features/',
-    communityForumUrl: '/knowledge-base/',
+    controlPanelUrl: '/free-hosting/',
+    communityForumUrl: '/blogs/',
   },
   social: {
     github: 'https://github.com/freehostinghub',
@@ -34,9 +35,8 @@ export const siteConfig = {
 export const navLinks = [
   { label: 'Free Hosting', href: '/free-hosting/' },
   { label: 'Premium', href: '/premium-hosting/' },
-  { label: 'Features', href: '/features/' },
   { label: 'Domain Checker', href: '/domain-checker/' },
-  { label: 'Free SSL', href: '/ssl-certificates/' },
-  { label: 'Knowledge Base', href: '/knowledge-base/' },
-  { label: 'Status', href: '/status/' },
+  { label: 'Blogs', href: '/blogs/' },
+  { label: 'About', href: '/about/' },
+  { label: 'Contact', href: '/contact/' },
 ];

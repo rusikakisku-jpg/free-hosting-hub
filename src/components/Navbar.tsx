@@ -4,15 +4,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  Activity,
-  Blocks,
   BookOpen,
   ChevronDown,
-  Cpu,
   Crown,
   Globe,
   HelpCircle,
-  Lock,
   Menu,
   Moon,
   Server,
@@ -45,27 +41,9 @@ const hostingItems: DropdownItem[] = [
     icon: Crown,
     badge: 'Pro',
   },
-  {
-    label: 'Free SSL Certificates',
-    desc: 'Let’s Encrypt & ZeroSSL HTTPS in one click',
-    href: '/ssl-certificates/',
-    icon: Lock,
-  },
-  {
-    label: 'One-Click App Installer',
-    desc: 'WordPress, WooCommerce, Laravel & 400+ scripts',
-    href: '/features/#apps',
-    icon: Blocks,
-  },
 ];
 
 const platformItems: DropdownItem[] = [
-  {
-    label: 'Platform Features',
-    desc: 'Full PHP, MySQL 8, phpMyAdmin & Cloudflare stack',
-    href: '/features/',
-    icon: Cpu,
-  },
   {
     label: 'Subdomain & Domain Checker',
     desc: 'Claim a free subdomain or connect custom domains',
@@ -73,10 +51,10 @@ const platformItems: DropdownItem[] = [
     icon: Globe,
   },
   {
-    label: 'System & Server Status',
-    desc: 'Live node uptime across US, EU & Asia clusters',
-    href: '/status/',
-    icon: Activity,
+    label: 'Blogs & Hosting Guides',
+    desc: 'Tutorials on WordPress, DNS, Cloudflare & PHP',
+    href: '/blogs/',
+    icon: BookOpen,
   },
 ];
 
@@ -190,12 +168,12 @@ export function Navbar() {
                 onClick={() => setOpenMenu((m) => (m === 'platform' ? null : 'platform'))}
                 aria-expanded={openMenu === 'platform'}
                 className={`inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-sm font-semibold transition-colors ${
-                  openMenu === 'platform' || isActive('/features/') || isActive('/domain-checker/')
+                  openMenu === 'platform' || isActive('/domain-checker/')
                     ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/60'
                     : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
                 }`}
               >
-                Platform &amp; Tools
+                Tools &amp; Guides
                 <ChevronDown className={`w-4 h-4 transition-transform ${openMenu === 'platform' ? 'rotate-180' : ''}`} />
               </button>
 
@@ -234,14 +212,14 @@ export function Navbar() {
             </Link>
 
             <Link
-              href="/knowledge-base/"
+              href="/blogs/"
               className={`px-3.5 py-2 rounded-xl text-sm font-semibold transition-colors ${
-                isActive('/knowledge-base/')
+                isActive('/blogs/')
                   ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/60'
                   : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
               }`}
             >
-              Knowledge Base
+              Blogs
             </Link>
 
             <Link
@@ -323,9 +301,9 @@ export function Navbar() {
           </div>
 
           <div>
-            <p className="px-2 text-[11px] font-bold uppercase tracking-widest text-slate-400 mb-2">Platform &amp; Support</p>
+            <p className="px-2 text-[11px] font-bold uppercase tracking-widest text-slate-400 mb-2">Tools &amp; Support</p>
             <div className="grid grid-cols-2 gap-1.5">
-              {[...platformItems, { label: 'Knowledge Base', href: '/knowledge-base/', icon: BookOpen, desc: '' }, { label: 'Contact Us', href: '/contact/', icon: HelpCircle, desc: '' }].map((item) => (
+              {[...platformItems, { label: 'About Us', href: '/about/', icon: Server, desc: '' }, { label: 'Contact Us', href: '/contact/', icon: HelpCircle, desc: '' }].map((item) => (
                 <Link
                   key={item.href}
                   href={item.href}

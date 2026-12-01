@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import { Globe } from 'lucide-react';
 import { DomainCheckerWidget } from '@/components/DomainCheckerWidget';
-import { CtaBanner } from '@/components/CtaBanner';
 
 export const metadata: Metadata = {
   title: 'Free Subdomain & Custom Domain Checker',
@@ -30,8 +29,6 @@ export default function DomainCheckerPage() {
           <DomainCheckerWidget />
         </div>
       </section>
-
-      <CtaBanner />
     </>
   );
 }

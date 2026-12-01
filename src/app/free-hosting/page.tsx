@@ -1,8 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ArrowRight, CheckCircle2, Cpu, Database, Globe, HardDrive, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Database, Globe, HardDrive, Lock, ShieldCheck } from 'lucide-react';
 import { freePlanSpecs } from '@/data/hosting';
-import { CtaBanner } from '@/components/CtaBanner';
 import { DomainCheckerWidget } from '@/components/DomainCheckerWidget';
 
 export const metadata: Metadata = {
@@ -37,10 +36,10 @@ export default function FreeHostingPage() {
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
-                href="/features/"
+                href="/premium-hosting/"
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition"
               >
-                Explore Features
+                Compare Plans
               </Link>
             </div>
           </div>
@@ -100,8 +99,6 @@ export default function FreeHostingPage() {
           </div>
         </div>
       </section>
-
-      <CtaBanner />
     </>
   );
 }

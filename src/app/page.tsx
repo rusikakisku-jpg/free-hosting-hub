@@ -19,7 +19,6 @@ import {
 } from 'lucide-react';
 import { DomainCheckerWidget } from '@/components/DomainCheckerWidget';
 import { FaqAccordion } from '@/components/FaqAccordion';
-import { CtaBanner } from '@/components/CtaBanner';
 import { HeroPanelPreview } from '@/components/HeroPanelPreview';
 import { GlobalEdgeSection } from '@/components/GlobalEdgeSection';
 import { faqs, hostingPlans, oneClickApps } from '@/data/hosting';
@@ -136,10 +135,10 @@ export default function HomePage() {
                   <ArrowRight className="w-4 h-4" />
                 </Link>
                 <Link
-                  href="/features/"
+                  href="/premium-hosting/"
                   className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-sm transition"
                 >
-                  View Features
+                  Compare Plans
                 </Link>
               </div>
             </div>
@@ -375,10 +374,10 @@ export default function HomePage() {
               </h2>
             </div>
             <Link
-              href="/features/"
+              href="/blogs/"
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
             >
-              View full tech stack
+              Read hosting guides
               <ArrowRight className="w-4 h-4" />
             </Link>
           </div>
@@ -512,8 +511,6 @@ export default function HomePage() {
           <FaqAccordion items={faqs} />
         </div>
       </section>
-
-      <CtaBanner />
     </>
   );
 }

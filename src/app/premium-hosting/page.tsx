@@ -4,7 +4,6 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, Check, Crown, ShieldCheck, Sparkles } from 'lucide-react';
 import { comparisonRows, hostingPlans } from '@/data/hosting';
-import { CtaBanner } from '@/components/CtaBanner';
 
 export default function PremiumHostingPage() {
   const [billing, setBilling] = useState<'yearly' | 'monthly'>('yearly');
@@ -178,8 +177,6 @@ export default function PremiumHostingPage() {
           </div>
         </div>
       </section>
-
-      <CtaBanner />
     </>
   );
 }

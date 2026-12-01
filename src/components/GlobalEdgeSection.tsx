@@ -1,8 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import Link from 'next/link';
-import { ArrowRight, Cloud, Globe, Lock, Server, ShieldCheck, Zap } from 'lucide-react';
+import { Cloud, Globe, Lock, Server, ShieldCheck, Zap } from 'lucide-react';
 
 const edgeNodes = [
   {
@@ -159,13 +158,9 @@ export function GlobalEdgeSection() {
                   </span>
                 </div>
 
-                <Link
-                  href="/status/"
-                  className="inline-flex items-center gap-1 font-semibold text-cyan-400 hover:underline"
-                >
-                  Live Status
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
+                <span className="text-xs font-semibold text-cyan-400">
+                  99.96% Edge Uptime
+                </span>
               </div>
             </div>
           </div>
