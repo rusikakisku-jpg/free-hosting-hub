@@ -1258,6 +1258,22 @@ async function handleUserAuthApi(request, env, url) {
     return jsonResponse({ ok: true, dbConnected: true, message: 'Password updated successfully.' });
   }
 
+  if (url.pathname === '/api/auth/update-profile' && request.method === 'POST') {
+    const token = readCookie(request, USER_COOKIE);
+    const key = await getUserSigningKey(env);
+    const payload = await verifyTokenWithKey(token, key);
+    if (!payload || !payload.email) {
+      return jsonResponse({ ok: false, error: 'Unauthorized. Please sign in first.' }, 401);
+    }
+    const authEmail = String(payload.email).trim().toLowerCase();
+    const nextName = String(body.name || '').trim();
+    if (nextName.length < 2 || nextName.length > 60) {
+      return jsonResponse({ ok: false, error: 'Display name must be between 2 and 60 characters.' }, 400);
+    }
+    await db.prepare('UPDATE auth_users SET name = ? WHERE email = ?').bind(nextName, authEmail).run();
+    return jsonResponse({ ok: true, dbConnected: true, name: nextName, message: 'Profile name updated successfully.' });
+  }
+
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 

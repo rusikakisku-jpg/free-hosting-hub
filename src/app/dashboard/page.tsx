@@ -98,6 +98,25 @@ export default function DashboardPage() {
     });
   };
 
+  const handleNameSync = (nextName: string) => {
+    setSession((prev) => {
+      if (!prev || prev.name === nextName) return prev;
+      const updated = { ...prev, name: nextName };
+      try {
+        if (localStorage.getItem(SESSION_KEY)) {
+          localStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+        }
+        if (sessionStorage.getItem(SESSION_KEY)) {
+          sessionStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return updated;
+    });
+    window.dispatchEvent(new Event('fhh-auth-changed'));
+  };
+
   if (checking || !session) {
     return (
       <div className="min-h-[calc(100vh-68px)] bg-grid-pattern flex items-center justify-center px-4">
@@ -114,6 +133,7 @@ export default function DashboardPage() {
       session={session}
       onSignOut={handleSignOut}
       onPrimaryDomainChange={handleDomainSync}
+      onProfileNameChange={handleNameSync}
     />
   );
 }

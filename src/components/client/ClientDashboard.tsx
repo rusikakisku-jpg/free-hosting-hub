@@ -5,7 +5,10 @@ import Link from 'next/link';
 import {
   Activity,
   AppWindow,
+  Archive,
   ArrowUp,
+  Ban,
+  Bell,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -32,23 +35,27 @@ import {
   LifeBuoy,
   Lock,
   LogOut,
+  Mail,
   Menu,
   MessageSquarePlus,
   Moon,
   Plus,
   RefreshCw,
   Rocket,
+  RotateCcw,
   Save,
   Search,
   Send,
   Server,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Sun,
   Terminal,
   Trash2,
   Upload,
+  User,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -104,6 +111,54 @@ interface VirtualFile {
   content: string;
 }
 
+interface EmailAccountEntry {
+  id: string;
+  address: string;
+  forwardTo: string;
+  quotaMb: number;
+  active: boolean;
+  createdAt: string;
+}
+
+interface CronJobEntry {
+  id: string;
+  schedule: string;
+  command: string;
+  label: string;
+  enabled: boolean;
+  lastRun: string;
+}
+
+interface BackupSnapshot {
+  id: string;
+  label: string;
+  createdAt: string;
+  sizeLabel: string;
+  itemsSummary: string;
+  domainsCount: number;
+  databasesCount: number;
+  filesCount: number;
+}
+
+interface ProfileMeta {
+  company: string;
+  country: string;
+  timezone: string;
+  role: string;
+  bio: string;
+  notifySecurityAlerts: boolean;
+  notifySslWarnings: boolean;
+  notifyBackupReports: boolean;
+}
+
+interface SecurityPrefs {
+  forceHttps: boolean;
+  disableDirectoryListing: boolean;
+  loginAlerts: boolean;
+  sftpAccess: boolean;
+  blockedIps: string[];
+}
+
 interface ClientWorkspace {
   domains: DomainEntry[];
   apps: InstalledApp[];
@@ -112,6 +167,11 @@ interface ClientWorkspace {
   phpExtensions: Record<string, boolean>;
   files: VirtualFile[];
   ftpUsername: string;
+  emails: EmailAccountEntry[];
+  cronJobs: CronJobEntry[];
+  backups: BackupSnapshot[];
+  profile: ProfileMeta;
+  security: SecurityPrefs;
   updatedAt: string;
 }
 
@@ -121,14 +181,19 @@ type DashboardTab =
   | 'apps'
   | 'databases'
   | 'files'
+  | 'emails'
+  | 'cron'
+  | 'backups'
   | 'support'
   | 'plans'
+  | 'profile'
   | 'account';
 
 interface ClientDashboardProps {
   session: ClientSession;
   onSignOut: () => Promise<void> | void;
   onPrimaryDomainChange?: (domain: string) => void;
+  onProfileNameChange?: (name: string) => void;
 }
 
 const APP_CATALOG = [
@@ -205,6 +270,32 @@ const DEFAULT_PHP_EXTENSIONS: Record<string, boolean> = {
   intl: true,
   imagick: false,
 };
+
+const DEFAULT_PROFILE: ProfileMeta = {
+  company: '',
+  country: 'India',
+  timezone: 'Asia/Kolkata (UTC+5:30)',
+  role: 'Full-Stack Developer',
+  bio: '',
+  notifySecurityAlerts: true,
+  notifySslWarnings: true,
+  notifyBackupReports: true,
+};
+
+const DEFAULT_SECURITY: SecurityPrefs = {
+  forceHttps: true,
+  disableDirectoryListing: true,
+  loginAlerts: true,
+  sftpAccess: true,
+  blockedIps: [],
+};
+
+const CRON_PRESETS = [
+  { label: 'Every 5 mins', expr: '*/5 * * * *' },
+  { label: 'Hourly', expr: '0 * * * *' },
+  { label: 'Daily Midnight', expr: '0 0 * * *' },
+  { label: 'Weekly Sunday', expr: '0 0 * * 0' },
+];
 
 function sanitizeSlug(input: string, fallback = 'site'): string {
   const cleaned = input.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -318,6 +409,11 @@ function buildDefaultWorkspace(
       },
     ],
     ftpUsername: `${safePrefix}_${userSlug}`,
+    emails: [],
+    cronJobs: [],
+    backups: [],
+    profile: { ...DEFAULT_PROFILE },
+    security: { ...DEFAULT_SECURITY },
     updatedAt: nowIso,
   };
 }
@@ -338,6 +434,21 @@ function normalizeWorkspace(
         : fallback.phpExtensions,
     files: Array.isArray(raw.files) && raw.files.length > 0 ? raw.files : fallback.files,
     ftpUsername: typeof raw.ftpUsername === 'string' && raw.ftpUsername ? raw.ftpUsername : fallback.ftpUsername,
+    emails: Array.isArray(raw.emails) ? raw.emails : [],
+    cronJobs: Array.isArray(raw.cronJobs) ? raw.cronJobs : [],
+    backups: Array.isArray(raw.backups) ? raw.backups : [],
+    profile:
+      raw.profile && typeof raw.profile === 'object'
+        ? { ...DEFAULT_PROFILE, ...raw.profile }
+        : { ...DEFAULT_PROFILE },
+    security:
+      raw.security && typeof raw.security === 'object'
+        ? {
+            ...DEFAULT_SECURITY,
+            ...raw.security,
+            blockedIps: Array.isArray(raw.security.blockedIps) ? raw.security.blockedIps : [],
+          }
+        : { ...DEFAULT_SECURITY },
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
   };
 }
@@ -346,6 +457,7 @@ export default function ClientDashboard({
   session,
   onSignOut,
   onPrimaryDomainChange,
+  onProfileNameChange,
 }: ClientDashboardProps) {
   const { store } = useSiteStore();
   const { theme, toggleTheme, mounted: themeMounted } = useTheme();
@@ -403,6 +515,19 @@ export default function ClientDashboard({
   const [renameDraft, setRenameDraft] = useState('');
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Email Forwarder / Mailbox state
+  const [newMailLocal, setNewMailLocal] = useState('');
+  const [newMailDomain, setNewMailDomain] = useState('');
+  const [newMailForwardTo, setNewMailForwardTo] = useState(session.email);
+
+  // Cron job state
+  const [cronLabel, setCronLabel] = useState('');
+  const [cronSchedule, setCronSchedule] = useState('0 * * * *');
+  const [cronCommand, setCronCommand] = useState('/usr/bin/php /htdocs/cron.php');
+
+  // Backups state
+  const [backupLabel, setBackupLabel] = useState('');
+
   // Support ticket state
   const [ticketFilter, setTicketFilter] = useState<'all' | AdminTicket['status']>('all');
   const [ticketSearch, setTicketSearch] = useState('');
@@ -418,11 +543,17 @@ export default function ClientDashboard({
   // Plans billing toggle
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('yearly');
 
-  // Security / Password state
+  // Profile editor state
+  const [profileNameDraft, setProfileNameDraft] = useState(session.name);
+  const [profileForm, setProfileForm] = useState<ProfileMeta>(DEFAULT_PROFILE);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Security / Password / IP blocker state
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [updatingPassword, setUpdatingPassword] = useState(false);
+  const [blockIpInput, setBlockIpInput] = useState('');
   const [signingOut, setSigningOut] = useState(false);
 
   const showToast = (text: string, type: 'ok' | 'err' = 'ok') => {
@@ -442,6 +573,10 @@ export default function ClientDashboard({
       showToast('Copy failed — please copy manually.', 'err');
     }
   };
+
+  useEffect(() => {
+    setProfileNameDraft(session.name);
+  }, [session.name]);
 
   useEffect(() => {
     let cancelled = false;
@@ -466,6 +601,7 @@ export default function ClientDashboard({
           if (cancelled) return;
           const resolvedWs = normalizeWorkspace(data.workspace, localWs || defaultWorkspace);
           setWorkspace(resolvedWs);
+          setProfileForm(resolvedWs.profile);
           setTickets(Array.isArray(data.tickets) ? data.tickets : localTickets);
           setSyncState(data.dbConnected ? 'synced' : 'local');
           if (!data.workspace && data.dbConnected) {
@@ -484,7 +620,9 @@ export default function ClientDashboard({
       }
 
       if (!cancelled) {
-        setWorkspace(localWs || defaultWorkspace);
+        const resolved = localWs || defaultWorkspace;
+        setWorkspace(resolved);
+        setProfileForm(resolved.profile);
         setTickets(localTickets);
         setSyncState('local');
         setLoadingWorkspace(false);
@@ -596,7 +734,11 @@ export default function ClientDashboard({
   const handleSetPrimaryDomain = async (domainId: string) => {
     const updated = workspace.domains.map((d) => ({
       ...d,
-      type: (d.id === domainId ? 'primary' : d.domain.endsWith('.com') || !subdomainOptions.some((s) => d.domain.endsWith(s)) ? 'custom' : 'subdomain') as DomainEntry['type'],
+      type: (d.id === domainId
+        ? 'primary'
+        : subdomainOptions.some((s) => d.domain.endsWith(s))
+        ? 'subdomain'
+        : 'custom') as DomainEntry['type'],
     }));
     await persistWorkspace({ ...workspace, domains: updated }, 'Primary website updated.');
   };
@@ -862,6 +1004,157 @@ export default function ClientDashboard({
     await persistWorkspace({ ...workspace, files: remaining }, `Deleted ${getBaseName(item.path)}`);
   };
 
+  // Email Forwarder handlers
+  const handleAddEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const dom = newMailDomain || workspace.domains[0]?.domain || '';
+    if (!dom) {
+      showToast('Create a domain or subdomain first before creating custom emails.', 'err');
+      return;
+    }
+    const local = sanitizeSlug(newMailLocal, '');
+    if (!local || local.length < 2) {
+      showToast('Enter a valid mailbox prefix (e.g. support, hello, billing).', 'err');
+      return;
+    }
+    const forward = newMailForwardTo.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(forward)) {
+      showToast('Enter a valid destination email address.', 'err');
+      return;
+    }
+    const fullAddr = `${local}@${dom}`;
+    if (workspace.emails.some((m) => m.address.toLowerCase() === fullAddr.toLowerCase())) {
+      showToast('This email address already exists.', 'err');
+      return;
+    }
+    const created: EmailAccountEntry = {
+      id: `mail-${Date.now()}`,
+      address: fullAddr,
+      forwardTo: forward,
+      quotaMb: 250,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    setNewMailLocal('');
+    await persistWorkspace(
+      { ...workspace, emails: [created, ...workspace.emails] },
+      `Email address ${fullAddr} created.`
+    );
+  };
+
+  // Cron Job handlers
+  const handleAddCronJob = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cronCommand.trim()) {
+      showToast('Enter a script path or webhook command.', 'err');
+      return;
+    }
+    const created: CronJobEntry = {
+      id: `cron-${Date.now()}`,
+      label: cronLabel.trim() || 'Scheduled Task',
+      schedule: cronSchedule.trim() || '0 * * * *',
+      command: cronCommand.trim(),
+      enabled: true,
+      lastRun: 'Scheduled',
+    };
+    setCronLabel('');
+    await persistWorkspace(
+      { ...workspace, cronJobs: [created, ...workspace.cronJobs] },
+      `Cron job "${created.label}" scheduled.`
+    );
+  };
+
+  // Backups & Snapshot handlers
+  const handleCreateBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const totalBytes =
+      workspace.files.reduce((sum, f) => sum + (f.sizeBytes || 0), 0) +
+      workspace.databases.reduce((sum, d) => sum + (d.sizeMb || 1) * 1024, 0);
+    const snap: BackupSnapshot = {
+      id: `bkp-${Date.now()}`,
+      label: backupLabel.trim() || `Full Account Snapshot`,
+      createdAt: new Date().toISOString(),
+      sizeLabel: formatBytes(Math.max(4096, totalBytes)),
+      itemsSummary: `${workspace.domains.length} domains, ${workspace.databases.length} DBs, ${workspace.files.length} files`,
+      domainsCount: workspace.domains.length,
+      databasesCount: workspace.databases.length,
+      filesCount: workspace.files.length,
+    };
+    setBackupLabel('');
+    await persistWorkspace(
+      { ...workspace, backups: [snap, ...workspace.backups].slice(0, 12) },
+      `Snapshot "${snap.label}" saved.`
+    );
+  };
+
+  const handleDownloadBackupArchive = (snap: BackupSnapshot) => {
+    const payload = {
+      backupId: snap.id,
+      label: snap.label,
+      exportedAt: new Date().toISOString(),
+      accountEmail: session.email,
+      workspace,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fhh-backup-${snap.id}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Downloaded archive fhh-backup-${snap.id}.json`);
+  };
+
+  // Profile handlers
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = profileNameDraft.trim();
+    if (cleanName.length < 2) {
+      showToast('Display name must be at least 2 characters.', 'err');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const res = await fetch('/api/auth/update-profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ name: cleanName }),
+      });
+      if (res.ok && onProfileNameChange) {
+        onProfileNameChange(cleanName);
+      }
+    } catch {
+      if (onProfileNameChange) onProfileNameChange(cleanName);
+    }
+    await persistWorkspace({ ...workspace, profile: profileForm }, 'Profile updated successfully.');
+    setSavingProfile(false);
+  };
+
+  // Security Firewall / IP Blocker handlers
+  const handleAddBlockedIp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ip = blockIpInput.trim();
+    if (!/^[0-9a-fA-F.:/]{3,45}$/.test(ip)) {
+      showToast('Enter a valid IPv4/IPv6 address or CIDR range.', 'err');
+      return;
+    }
+    if (workspace.security.blockedIps.includes(ip)) {
+      showToast('This IP address is already blocked.', 'err');
+      return;
+    }
+    setBlockIpInput('');
+    await persistWorkspace(
+      {
+        ...workspace,
+        security: { ...workspace.security, blockedIps: [ip, ...workspace.security.blockedIps] },
+      },
+      `Blocked IP ${ip} added to firewall rules.`
+    );
+  };
+
   // Support handlers
   const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1053,12 +1346,31 @@ export default function ClientDashboard({
       badge: String(workspace.files.filter((f) => !f.isFolder).length),
     },
     {
+      id: 'emails',
+      label: 'Email & Forwarders',
+      icon: Mail,
+      badge: workspace.emails.length > 0 ? String(workspace.emails.length) : undefined,
+    },
+    {
+      id: 'cron',
+      label: 'Cron Jobs',
+      icon: Clock,
+      badge: workspace.cronJobs.length > 0 ? String(workspace.cronJobs.length) : undefined,
+    },
+    {
+      id: 'backups',
+      label: 'Backups & Logs',
+      icon: Archive,
+      badge: workspace.backups.length > 0 ? String(workspace.backups.length) : undefined,
+    },
+    {
       id: 'support',
       label: 'Support Tickets',
       icon: LifeBuoy,
       badge: tickets.length > 0 ? String(tickets.length) : undefined,
     },
     { id: 'plans', label: 'Plans', icon: Crown, badge: 'Upgrade' },
+    { id: 'profile', label: 'Profile', icon: User },
     { id: 'account', label: 'Account & Security', icon: ShieldCheck },
   ];
 
@@ -1093,6 +1405,15 @@ export default function ClientDashboard({
     [tickets]
   );
 
+  const securityScore = useMemo(() => {
+    let score = 55;
+    if (workspace.security.forceHttps) score += 15;
+    if (workspace.security.disableDirectoryListing) score += 10;
+    if (workspace.security.loginAlerts) score += 10;
+    if (workspace.backups.length > 0) score += 10;
+    return Math.min(100, score);
+  }, [workspace.security, workspace.backups.length]);
+
   const usedDiskMb = Math.round(
     24 +
       workspace.apps.length * 42 +
@@ -1105,11 +1426,13 @@ export default function ClientDashboard({
     { label: 'Create Subdomain / Add Domain', tab: 'domains' as DashboardTab },
     { label: 'Install WordPress', tab: 'apps' as DashboardTab },
     { label: 'Create MySQL Database', tab: 'databases' as DashboardTab },
-    { label: 'Switch PHP Version', tab: 'databases' as DashboardTab },
     { label: 'Open File Manager (htdocs)', tab: 'files' as DashboardTab },
+    { label: 'Manage Email Forwarders', tab: 'emails' as DashboardTab },
+    { label: 'Schedule Cron Job', tab: 'cron' as DashboardTab },
+    { label: 'Create Snapshot Backup', tab: 'backups' as DashboardTab },
     { label: 'Open Support Ticket', tab: 'support' as DashboardTab },
-    { label: 'Compare Hosting Plans', tab: 'plans' as DashboardTab },
-    { label: 'Change Account Password', tab: 'account' as DashboardTab },
+    { label: 'Edit User Profile', tab: 'profile' as DashboardTab },
+    { label: 'Account & Security Controls', tab: 'account' as DashboardTab },
   ].filter((item) => !searchQuery.trim() || item.label.toLowerCase().includes(searchQuery.toLowerCase()));
 
   return (
@@ -1184,9 +1507,9 @@ export default function ClientDashboard({
                     onChange={(e) => setTicketCategory(e.target.value as AdminTicket['category'])}
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
                   >
-                    <option value="DNS & Domains">DNS & Domains</option>
-                    <option value="WordPress & PHP">WordPress & PHP</option>
-                    <option value="Billing & Upgrade">Billing & Upgrade</option>
+                    <option value="DNS & Domains">DNS &amp; Domains</option>
+                    <option value="WordPress & PHP">WordPress &amp; PHP</option>
+                    <option value="Billing & Upgrade">Billing &amp; Upgrade</option>
                     <option value="Abuse Report">Abuse Report</option>
                   </select>
                 </div>
@@ -1249,13 +1572,13 @@ export default function ClientDashboard({
         />
       )}
 
-      {/* Left Sidebar (clean, without Active Hosting / Free Forever card) */}
+      {/* Left Sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-50 w-72 bg-slate-900 text-slate-100 border-r border-slate-800 flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="h-16 px-5 border-b border-slate-800 flex items-center justify-between">
+        <div className="h-16 px-5 border-b border-slate-800 flex items-center justify-between shrink-0">
           <Link href="/" className="flex items-center gap-2.5 group">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 flex items-center justify-center shadow-lg shadow-emerald-500/20">
               <Server className="w-5 h-5 text-white" />
@@ -1321,7 +1644,7 @@ export default function ClientDashboard({
         </nav>
 
         {/* Bottom Actions */}
-        <div className="p-4 border-t border-slate-800 space-y-2">
+        <div className="p-4 border-t border-slate-800 space-y-2 shrink-0">
           <div className="flex items-center justify-between px-2 py-1 text-[11px] text-slate-400">
             <span>Cloud Sync</span>
             <span
@@ -1374,7 +1697,7 @@ export default function ClientDashboard({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Quick search (Subdomain, File Manager, PHP...)"
+                placeholder="Quick search (File Manager, Cron, Backups, Profile...)"
                 className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
               {searchQuery.trim() && filteredQuickCommands.length > 0 && (
@@ -1417,8 +1740,13 @@ export default function ClientDashboard({
                 {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
             )}
-            <div className="flex items-center gap-2 pl-2 border-l border-slate-200 dark:border-slate-700">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-xs font-extrabold flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => setActiveTab('profile')}
+              className="flex items-center gap-2 pl-2 pr-1 py-1 rounded-xl border-l border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors text-left"
+              title="Open Profile"
+            >
+              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">
                 {(session.name || session.email).slice(0, 2).toUpperCase()}
               </div>
               <div className="hidden sm:block leading-tight">
@@ -1426,10 +1754,10 @@ export default function ClientDashboard({
                   {session.name}
                 </p>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">
-                  {session.provider === 'google' ? 'Google SSO' : 'Email Auth'}
+                  Profile &bull; {session.provider === 'google' ? 'Google SSO' : 'Email Auth'}
                 </p>
               </div>
-            </div>
+            </button>
           </div>
         </header>
 
@@ -1446,63 +1774,9 @@ export default function ClientDashboard({
             </div>
           ) : (
             <>
-              {/* OVERVIEW TAB (Clean, without the Welcome Hero Card) */}
+              {/* OVERVIEW TAB (Clean Resource Quotas, Hosting Tools, Infrastructure Health, Server Details) */}
               {activeTab === 'overview' && (
                 <div className="space-y-6">
-                  {/* Primary Domain Status Strip */}
-                  <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-sm">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
-                        <Globe className="w-5 h-5 text-emerald-500" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                          Primary Hosted Website
-                        </p>
-                        {primaryDomain ? (
-                          <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                            <span className="font-mono text-base font-extrabold truncate">{primaryDomain}</span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
-                              SSL Active
-                            </span>
-                          </div>
-                        ) : (
-                          <p className="text-sm font-bold text-slate-700 dark:text-slate-200 mt-0.5">
-                            No website or subdomain created yet
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {!primaryDomain ? (
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('domains')}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-sm"
-                        >
-                          <Plus className="w-4 h-4" />
-                          Create Free Subdomain
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('domains')}
-                          className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-emerald-500/40"
-                        >
-                          Manage Domains
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('plans')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-xs font-bold hover:bg-amber-500/25"
-                      >
-                        <Crown className="w-3.5 h-3.5" />
-                        Plans
-                      </button>
-                    </div>
-                  </div>
-
                   {/* Resource Quotas */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 shadow-sm">
@@ -1536,7 +1810,7 @@ export default function ClientDashboard({
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 shadow-sm">
                       <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
                         <span className="flex items-center gap-1.5">
-                          <Cpu className="w-4 h-4 text-indigo-500" /> Inodes & Runtime
+                          <Cpu className="w-4 h-4 text-indigo-500" /> Inodes &amp; Runtime
                         </span>
                         <span className="font-bold text-indigo-500">PHP {workspace.phpVersion}</span>
                       </div>
@@ -1552,7 +1826,7 @@ export default function ClientDashboard({
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 shadow-sm">
                       <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
                         <span className="flex items-center gap-1.5">
-                          <Database className="w-4 h-4 text-amber-500" /> MySQL & Apps
+                          <Database className="w-4 h-4 text-amber-500" /> MySQL &amp; Services
                         </span>
                         <span className="font-bold text-slate-900 dark:text-white">
                           {workspace.databases.length} / {settings.freeMysqlDatabases}
@@ -1560,18 +1834,18 @@ export default function ClientDashboard({
                       </div>
                       <p className="text-lg font-extrabold">{workspace.apps.length} Apps Active</p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {workspace.domains.length} domain{workspace.domains.length === 1 ? '' : 's'} connected
+                        {workspace.domains.length} domains &bull; {workspace.cronJobs.length} cron jobs
                       </p>
                     </div>
                   </div>
 
-                  {/* Quick Shortcuts + Server Details */}
+                  {/* Hosting Control Shortcuts + Server Details */}
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     <div className="lg:col-span-2 space-y-6">
                       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
                         <h2 className="text-base font-extrabold flex items-center gap-2">
                           <Terminal className="w-4 h-4 text-emerald-500" />
-                          Hosting Control Shortcuts
+                          Hosting Control Panel Tools
                         </h2>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                           {[
@@ -1579,8 +1853,11 @@ export default function ClientDashboard({
                             { label: '1-Click Apps', sub: 'Deploy WordPress & CMS', tab: 'apps' as DashboardTab, icon: Rocket },
                             { label: 'Databases & PHP', sub: `PHP ${workspace.phpVersion} + MySQL`, tab: 'databases' as DashboardTab, icon: Database },
                             { label: 'File Manager', sub: 'Browse & edit htdocs', tab: 'files' as DashboardTab, icon: FolderOpen },
+                            { label: 'Email & Forwarders', sub: 'Custom @domain mail', tab: 'emails' as DashboardTab, icon: Mail },
+                            { label: 'Cron Jobs', sub: 'Automated scheduler', tab: 'cron' as DashboardTab, icon: Clock },
+                            { label: 'Backups & Logs', sub: 'Snapshots & runtime logs', tab: 'backups' as DashboardTab, icon: Archive },
                             { label: 'Support Tickets', sub: 'Priority engineer chat', tab: 'support' as DashboardTab, icon: LifeBuoy },
-                            { label: 'Plans & Upgrades', sub: 'Compare cloud tiers', tab: 'plans' as DashboardTab, icon: Crown },
+                            { label: 'Profile & Security', sub: `Security score: ${securityScore}%`, tab: 'account' as DashboardTab, icon: ShieldCheck },
                           ].map((card) => {
                             const Icon = card.icon;
                             return (
@@ -1603,14 +1880,20 @@ export default function ClientDashboard({
                       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3">
                         <h2 className="text-sm font-extrabold flex items-center gap-2">
                           <Shield className="w-4 h-4 text-emerald-500" />
-                          Live Infrastructure & Security Health
+                          Live Infrastructure &amp; Security Health
                         </h2>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                           {[
                             { name: 'Cloudflare Edge CDN & HTTP/3', state: 'Operational' },
-                            { name: `AutoSSL (${settings.autoSslProvider})`, state: settings.forceHttpsDefault ? 'HTTPS Enforced' : 'Ready' },
+                            {
+                              name: `AutoSSL (${settings.autoSslProvider})`,
+                              state: workspace.security.forceHttps ? 'HTTPS Enforced' : 'Ready',
+                            },
                             { name: `PHP-FPM ${workspace.phpVersion} Worker`, state: 'Healthy' },
-                            { name: 'CageFS Tenant Isolation', state: settings.cageFsIsolation ? 'Active' : 'Standard' },
+                            {
+                              name: 'CageFS Tenant Isolation',
+                              state: settings.cageFsIsolation ? 'Active' : 'Standard',
+                            },
                           ].map((svc) => (
                             <div
                               key={svc.name}
@@ -1631,7 +1914,7 @@ export default function ClientDashboard({
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3 h-fit">
                       <h2 className="text-base font-extrabold flex items-center gap-2">
                         <Server className="w-4 h-4 text-sky-500" />
-                        Server & DNS Details
+                        Server &amp; DNS Details
                       </h2>
                       <div className="space-y-2 text-xs">
                         {[
@@ -1674,7 +1957,7 @@ export default function ClientDashboard({
               {activeTab === 'domains' && (
                 <div className="space-y-6">
                   <div>
-                    <h1 className="text-2xl font-extrabold">Websites & Domains</h1>
+                    <h1 className="text-2xl font-extrabold">Websites &amp; Domains</h1>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                       Create your free subdomain manually or attach a custom domain with automatic SSL protection.
                     </p>
@@ -1756,7 +2039,7 @@ export default function ClientDashboard({
                       <Globe className="w-8 h-8 text-emerald-500 mx-auto" />
                       <h3 className="text-sm font-extrabold">No Websites Created Yet</h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                        We do not auto-assign subdomains at signup. Choose your preferred subdomain name or attach your custom domain above whenever you are ready.
+                        Choose your preferred free subdomain or attach your custom domain above whenever you are ready.
                       </p>
                     </div>
                   ) : (
@@ -2398,7 +2681,7 @@ export default function ClientDashboard({
                     </div>
                   </div>
 
-                  {/* Integrated Code Editor Drawer (when a file is opened for editing) */}
+                  {/* Integrated Code Editor Drawer */}
                   {editingFile && (
                     <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 flex flex-col gap-3 shadow-xl">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2468,10 +2751,418 @@ export default function ClientDashboard({
                 </div>
               )}
 
+              {/* EMAIL & FORWARDERS TAB */}
+              {activeTab === 'emails' && (
+                <div className="space-y-6">
+                  <div>
+                    <h1 className="text-2xl font-extrabold">Email Accounts &amp; Forwarders</h1>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Create branded email addresses on your hosted domains with Cloudflare Email Routing &amp; SMTP relay.
+                    </p>
+                  </div>
+
+                  <form
+                    onSubmit={handleAddEmail}
+                    className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4"
+                  >
+                    <h2 className="text-sm font-extrabold">Create Custom Email Address</h2>
+                    {workspace.domains.length === 0 ? (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-xs text-amber-400">
+                        <span>Create a subdomain or connect a domain first to issue custom @domain email addresses.</span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('domains')}
+                          className="px-3.5 py-2 rounded-lg bg-amber-500 text-slate-950 font-bold shrink-0"
+                        >
+                          Add Domain
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div className="flex rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+                          <input
+                            type="text"
+                            value={newMailLocal}
+                            onChange={(e) => setNewMailLocal(e.target.value)}
+                            placeholder="support"
+                            className="w-1/2 px-3 py-2.5 bg-transparent text-xs font-mono focus:outline-none"
+                          />
+                          <span className="flex items-center px-1 text-slate-400 text-xs">@</span>
+                          <select
+                            value={newMailDomain || workspace.domains[0]?.domain || ''}
+                            onChange={(e) => setNewMailDomain(e.target.value)}
+                            className="w-1/2 px-2 py-2.5 bg-transparent text-xs font-semibold focus:outline-none"
+                          >
+                            {workspace.domains.map((d) => (
+                              <option key={d.id} value={d.domain}>
+                                {d.domain}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <input
+                          type="email"
+                          value={newMailForwardTo}
+                          onChange={(e) => setNewMailForwardTo(e.target.value)}
+                          placeholder="Forward destination inbox"
+                          className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                        />
+                        <button
+                          type="submit"
+                          className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
+                        >
+                          Create Forwarder
+                        </button>
+                      </div>
+                    )}
+                  </form>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                    <div className="lg:col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {workspace.emails.length === 0 ? (
+                          <div className="p-8 text-center text-xs text-slate-400">
+                            No email accounts or forwarders configured yet.
+                          </div>
+                        ) : (
+                          workspace.emails.map((mail) => (
+                            <div
+                              key={mail.id}
+                              className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                              <div className="space-y-1">
+                                <p className="font-mono text-sm font-bold">{mail.address}</p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  Routes to: <span className="font-mono">{mail.forwardTo}</span> · {mail.quotaMb} MB Quota
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    persistWorkspace(
+                                      {
+                                        ...workspace,
+                                        emails: workspace.emails.map((m) =>
+                                          m.id === mail.id ? { ...m, active: !m.active } : m
+                                        ),
+                                      },
+                                      `${mail.address} ${mail.active ? 'paused' : 'activated'}.`
+                                    )
+                                  }
+                                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                                    mail.active
+                                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-400'
+                                  }`}
+                                >
+                                  {mail.active ? 'Active' : 'Paused'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    persistWorkspace(
+                                      {
+                                        ...workspace,
+                                        emails: workspace.emails.filter((m) => m.id !== mail.id),
+                                      },
+                                      `${mail.address} deleted.`
+                                    )
+                                  }
+                                  className="p-2 rounded-xl text-rose-500 hover:bg-rose-500/10"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3 h-fit shadow-sm text-xs">
+                      <h3 className="text-sm font-extrabold">SMTP / MX Configuration</h3>
+                      <div className="space-y-2">
+                        {[
+                          { label: 'SMTP Server', value: settings.smtpHost || 'mail.freehostinghub.com' },
+                          { label: 'SMTP Port (TLS)', value: String(settings.smtpPort || 587) },
+                          { label: 'Routing Mode', value: 'Cloudflare Email + MX' },
+                        ].map((row) => (
+                          <div
+                            key={row.label}
+                            className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60"
+                          >
+                            <p className="text-[10px] uppercase font-bold text-slate-400">{row.label}</p>
+                            <p className="font-mono font-semibold">{row.value}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* CRON JOBS TAB */}
+              {activeTab === 'cron' && (
+                <div className="space-y-6">
+                  <div>
+                    <h1 className="text-2xl font-extrabold">Cron Jobs &amp; Automation</h1>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Schedule recurring PHP maintenance scripts, cache warmers, and WordPress wp-cron tasks.
+                    </p>
+                  </div>
+
+                  <form
+                    onSubmit={handleAddCronJob}
+                    className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm"
+                  >
+                    <div className="flex flex-wrap gap-2">
+                      {CRON_PRESETS.map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => setCronSchedule(p.expr)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                            cronSchedule === p.expr
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                          }`}
+                        >
+                          {p.label} ({p.expr})
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                      <input
+                        type="text"
+                        value={cronLabel}
+                        onChange={(e) => setCronLabel(e.target.value)}
+                        placeholder="Task label (e.g. WP Cron)"
+                        className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={cronSchedule}
+                        onChange={(e) => setCronSchedule(e.target.value)}
+                        placeholder="* * * * *"
+                        className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={cronCommand}
+                        onChange={(e) => setCronCommand(e.target.value)}
+                        placeholder="/usr/bin/php /htdocs/cron.php"
+                        className="md:col-span-2 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Schedule Cron Job
+                    </button>
+                  </form>
+
+                  <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {workspace.cronJobs.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-slate-400">
+                          No cron jobs scheduled yet. Pick a preset or enter a custom 5-field cron schedule above.
+                        </div>
+                      ) : (
+                        workspace.cronJobs.map((job) => (
+                          <div
+                            key={job.id}
+                            className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-bold">{job.label}</span>
+                                <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+                                  {job.schedule}
+                                </span>
+                              </div>
+                              <p className="font-mono text-xs text-slate-500 dark:text-slate-400">{job.command}</p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  persistWorkspace(
+                                    {
+                                      ...workspace,
+                                      cronJobs: workspace.cronJobs.map((c) =>
+                                        c.id === job.id ? { ...c, enabled: !c.enabled } : c
+                                      ),
+                                    },
+                                    `Cron job ${job.enabled ? 'paused' : 'enabled'}.`
+                                  )
+                                }
+                                className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                                  job.enabled
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-400'
+                                }`}
+                              >
+                                {job.enabled ? 'Running' : 'Paused'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  persistWorkspace(
+                                    {
+                                      ...workspace,
+                                      cronJobs: workspace.cronJobs.filter((c) => c.id !== job.id),
+                                    },
+                                    'Cron job deleted.'
+                                  )
+                                }
+                                className="p-2 rounded-xl text-rose-500 hover:bg-rose-500/10"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* BACKUPS & LOGS TAB */}
+              {activeTab === 'backups' && (
+                <div className="space-y-6">
+                  <div>
+                    <h1 className="text-2xl font-extrabold">Backups &amp; Server Logs</h1>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Create instant downloadable account snapshots and monitor live Edge/PHP runtime logs.
+                    </p>
+                  </div>
+
+                  <form
+                    onSubmit={handleCreateBackup}
+                    className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row gap-3 shadow-sm"
+                  >
+                    <input
+                      type="text"
+                      value={backupLabel}
+                      onChange={(e) => setBackupLabel(e.target.value)}
+                      placeholder="Snapshot label (e.g. Before WordPress plugin update)"
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-sm"
+                    >
+                      <Archive className="w-4 h-4" />
+                      Create Snapshot Now
+                    </button>
+                  </form>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* Snapshots List */}
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3 shadow-sm">
+                      <h2 className="text-sm font-extrabold">Saved Account Snapshots</h2>
+                      {workspace.backups.length === 0 ? (
+                        <p className="text-xs text-slate-400 py-6 text-center">
+                          No snapshots created yet. Click Create Snapshot Now to archive your workspace.
+                        </p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {workspace.backups.map((snap) => (
+                            <div
+                              key={snap.id}
+                              className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                              <div>
+                                <p className="text-xs font-extrabold">{snap.label}</p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {snap.itemsSummary} · {snap.sizeLabel}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadBackupArchive(snap)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold hover:border-emerald-500/40"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  Download
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    showToast(`Snapshot ${snap.id} verified and ready for point-in-time restore.`)
+                                  }
+                                  className="p-1.5 rounded-lg text-emerald-500 hover:bg-emerald-500/10"
+                                  title="Verify Restore Point"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    persistWorkspace(
+                                      {
+                                        ...workspace,
+                                        backups: workspace.backups.filter((b) => b.id !== snap.id),
+                                      },
+                                      'Snapshot deleted.'
+                                    )
+                                  }
+                                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Live Edge & PHP Log Stream */}
+                    <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-3 shadow-sm">
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-sm font-extrabold text-white">Runtime &amp; Edge Access Log</h2>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
+                          Live Stream
+                        </span>
+                      </div>
+                      <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 font-mono text-[11px] text-slate-300 space-y-2 max-h-64 overflow-y-auto">
+                        <p>
+                          <span className="text-emerald-400">[OK]</span> Container initialized with PHP{' '}
+                          {workspace.phpVersion} + CageFS isolation
+                        </p>
+                        <p>
+                          <span className="text-sky-400">[SSL]</span> AutoSSL provider {settings.autoSslProvider} ready (TLS
+                          1.3 / HTTP/3)
+                        </p>
+                        <p>
+                          <span className="text-indigo-400">[DB]</span> Connected MySQL pool {settings.mysqlHostPrefix}sql (
+                          {workspace.databases.length} active schema{workspace.databases.length === 1 ? '' : 's'})
+                        </p>
+                        <p>
+                          <span className="text-amber-400">[AUTH]</span> Signed session active for {session.email} (
+                          {session.provider})
+                        </p>
+                        {workspace.domains.map((dom) => (
+                          <p key={dom.id}>
+                            <span className="text-emerald-400">[HTTP]</span> VirtualHost routed: {dom.domain} &rarr;{' '}
+                            {dom.rootPath}
+                          </p>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* PREMIUM SUPPORT TICKETS UI */}
               {activeTab === 'support' && (
                 <div className="space-y-5">
-                  {/* Top Header + New Ticket CTA */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <h1 className="text-2xl font-extrabold flex items-center gap-2">
@@ -2514,7 +3205,6 @@ export default function ClientDashboard({
 
                   {/* 2-Pane Split Support Inbox & Live Thread */}
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 min-h-[460px]">
-                    {/* Left Pane: Inbox Filter & Ticket Cards */}
                     <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-sm">
                       <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
                         <div className="relative">
@@ -2621,7 +3311,6 @@ export default function ClientDashboard({
                       </div>
                     </div>
 
-                    {/* Right Pane: Conversation View */}
                     <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-sm">
                       {!activeTicket ? (
                         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
@@ -2642,7 +3331,6 @@ export default function ClientDashboard({
                         </div>
                       ) : (
                         <>
-                          {/* Conversation Header */}
                           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
@@ -2671,7 +3359,6 @@ export default function ClientDashboard({
                             </span>
                           </div>
 
-                          {/* Thread Messages */}
                           <div className="flex-1 overflow-y-auto p-5 space-y-4 max-h-[340px]">
                             {activeTicket.messages.map((msg, idx) => {
                               const isUser = msg.sender === 'user';
@@ -2708,7 +3395,6 @@ export default function ClientDashboard({
                             })}
                           </div>
 
-                          {/* Reply Box + Quick Templates */}
                           <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5 bg-slate-50/50 dark:bg-slate-950/30">
                             <div className="flex flex-wrap gap-1.5">
                               {[
@@ -2750,7 +3436,7 @@ export default function ClientDashboard({
                 </div>
               )}
 
-              {/* NEW DEDICATED PLANS MENU TAB */}
+              {/* DEDICATED PLANS TAB */}
               {activeTab === 'plans' && (
                 <div className="space-y-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -2884,70 +3570,277 @@ export default function ClientDashboard({
                 </div>
               )}
 
-              {/* ACCOUNT & SECURITY TAB (without duplicated Hosting Tiers) */}
-              {activeTab === 'account' && (
+              {/* DEDICATED USER PROFILE SECTION */}
+              {activeTab === 'profile' && (
                 <div className="space-y-6">
                   <div>
-                    <h1 className="text-2xl font-extrabold">Account &amp; Security</h1>
+                    <h1 className="text-2xl font-extrabold">User Profile</h1>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Inspect your profile, verify security controls, and update your encrypted account password.
+                      Manage your personal details, organization info, timezone, and email notification preferences.
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    {/* Profile Card */}
-                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
-                      <h2 className="text-base font-extrabold flex items-center gap-2">
-                        <UserCheck className="w-4 h-4 text-emerald-500" />
-                        Client Profile &amp; Session
-                      </h2>
-                      <div className="space-y-2.5 text-xs">
-                        <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                          <span className="text-slate-500">Account Holder</span>
-                          <span className="font-bold">{session.name}</span>
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    {/* Profile Identity Card */}
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 flex flex-col items-center text-center space-y-4 shadow-sm h-fit">
+                      <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-2xl font-extrabold flex items-center justify-center shadow-lg shadow-emerald-500/25">
+                        {(profileNameDraft || session.email).slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="space-y-1">
+                        <h2 className="text-lg font-extrabold">{profileNameDraft || session.name}</h2>
+                        <p className="text-xs font-mono text-slate-500 dark:text-slate-400">{session.email}</p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-bold uppercase">
+                          Verified Account
+                        </span>
+                        <span className="px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-400 text-[10px] font-bold uppercase">
+                          {session.provider === 'google' ? 'Google SSO' : 'Email Auth'}
+                        </span>
+                      </div>
+                      <div className="w-full pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs text-left">
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Primary Domain</span>
+                          <span className="font-mono font-semibold">{primaryDomain || 'Not set'}</span>
                         </div>
-                        <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                          <span className="text-slate-500">Email Address</span>
-                          <span className="font-mono font-semibold">{session.email}</span>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Member Since</span>
+                          <span className="font-semibold">
+                            {new Date(session.signedInAt || Date.now()).toLocaleDateString()}
+                          </span>
                         </div>
-                        <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                          <span className="text-slate-500">Primary Website</span>
-                          {primaryDomain ? (
-                            <span className="font-mono font-bold text-emerald-500">{primaryDomain}</span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('domains')}
-                              className="text-emerald-500 font-bold hover:underline"
-                            >
-                              Not created yet — Create now
-                            </button>
-                          )}
-                        </div>
-                        <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                          <span className="text-slate-500">Auth Method</span>
-                          <span className="font-bold uppercase">{session.provider}</span>
-                        </div>
-                        <div className="flex justify-between py-2">
-                          <span className="text-slate-500">Active Plan</span>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('plans')}
-                            className="font-bold text-emerald-500 hover:underline"
-                          >
-                            {session.plan} (View Plans)
-                          </button>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Region / Timezone</span>
+                          <span className="font-semibold truncate max-w-[140px]">{profileForm.country}</span>
                         </div>
                       </div>
+                    </div>
+
+                    {/* Editable Profile Details Form */}
+                    <form
+                      onSubmit={handleSaveProfile}
+                      className="lg:col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-5 shadow-sm"
+                    >
+                      <h3 className="text-base font-extrabold flex items-center gap-2">
+                        <User className="w-4 h-4 text-emerald-500" />
+                        Personal &amp; Developer Profile
+                      </h3>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                            Display Name
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            minLength={2}
+                            value={profileNameDraft}
+                            onChange={(e) => setProfileNameDraft(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                            Email Address (Locked)
+                          </label>
+                          <input
+                            type="email"
+                            readOnly
+                            value={session.email}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-400 font-mono cursor-not-allowed"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                            Company / Project Name
+                          </label>
+                          <input
+                            type="text"
+                            value={profileForm.company}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, company: e.target.value }))}
+                            placeholder="e.g. PixelCraft Studio"
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                            Role / Title
+                          </label>
+                          <input
+                            type="text"
+                            value={profileForm.role}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, role: e.target.value }))}
+                            placeholder="e.g. Web Developer"
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                            Country
+                          </label>
+                          <input
+                            type="text"
+                            value={profileForm.country}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, country: e.target.value }))}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                            Preferred Timezone
+                          </label>
+                          <select
+                            value={profileForm.timezone}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, timezone: e.target.value }))}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
+                          >
+                            <option value="Asia/Kolkata (UTC+5:30)">Asia/Kolkata (UTC+5:30)</option>
+                            <option value="UTC (Coordinated Universal Time)">UTC (Coordinated Universal Time)</option>
+                            <option value="America/New_York (EST)">America/New_York (EST)</option>
+                            <option value="Europe/London (GMT)">Europe/London (GMT)</option>
+                            <option value="Asia/Singapore (SGT)">Asia/Singapore (SGT)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                          Short Bio / Notes
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={profileForm.bio}
+                          onChange={(e) => setProfileForm((p) => ({ ...p, bio: e.target.value }))}
+                          placeholder="Notes about your hosted projects or billing contact..."
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                        />
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                        <p className="text-xs font-extrabold flex items-center gap-1.5">
+                          <Bell className="w-4 h-4 text-sky-500" />
+                          Notification Preferences
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                          {[
+                            { key: 'notifySecurityAlerts' as const, label: 'Security Alerts' },
+                            { key: 'notifySslWarnings' as const, label: 'SSL Warnings' },
+                            { key: 'notifyBackupReports' as const, label: 'Backup Reports' },
+                          ].map((pref) => (
+                            <label
+                              key={pref.key}
+                              className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 cursor-pointer"
+                            >
+                              <span className="font-semibold">{pref.label}</span>
+                              <input
+                                type="checkbox"
+                                checked={profileForm[pref.key]}
+                                onChange={(e) =>
+                                  setProfileForm((p) => ({ ...p, [pref.key]: e.target.checked }))
+                                }
+                                className="rounded text-emerald-500"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+
                       <button
-                        type="button"
-                        onClick={triggerSignOut}
-                        disabled={signingOut}
-                        className="w-full py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 font-bold text-xs flex items-center justify-center gap-2"
+                        type="submit"
+                        disabled={savingProfile}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-sm"
                       >
-                        <LogOut className="w-4 h-4" />
-                        {signingOut ? 'Signing Out...' : 'Sign Out from All Sessions'}
+                        <Save className="w-3.5 h-3.5" />
+                        {savingProfile ? 'Saving Profile...' : 'Save Profile Changes'}
                       </button>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* COMPREHENSIVE ACCOUNT & SECURITY TAB */}
+              {activeTab === 'account' && (
+                <div className="space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h1 className="text-2xl font-extrabold">Account &amp; Security</h1>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        Harden container access, rotate your password, configure firewall IP blocks, and manage sessions.
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+                      <ShieldCheck className="w-5 h-5 text-emerald-500" />
+                      <div className="text-xs">
+                        <span className="text-slate-400 font-semibold">Security Score: </span>
+                        <span className="font-extrabold text-emerald-500">{securityScore}%</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* Security Hardening Toggles */}
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+                      <h2 className="text-base font-extrabold flex items-center gap-2">
+                        <ShieldAlert className="w-4 h-4 text-emerald-500" />
+                        Container &amp; Edge Hardening Controls
+                      </h2>
+                      <div className="space-y-2.5 text-xs">
+                        {[
+                          {
+                            key: 'forceHttps' as const,
+                            title: 'Force HTTPS Redirect (301)',
+                            desc: 'Automatically redirect all HTTP traffic to TLS 1.3 encrypted HTTPS.',
+                          },
+                          {
+                            key: 'disableDirectoryListing' as const,
+                            title: 'Block Open Directory Indexes',
+                            desc: 'Prevent visitors from browsing folders lacking index.php or index.html.',
+                          },
+                          {
+                            key: 'loginAlerts' as const,
+                            title: 'New Sign-In Security Alerts',
+                            desc: 'Receive email notifications when sessions are created from new devices.',
+                          },
+                          {
+                            key: 'sftpAccess' as const,
+                            title: 'Enable Explicit FTPS / SFTP Access',
+                            desc: 'Allow encrypted file transfer access via FileZilla or WinSCP.',
+                          },
+                        ].map((item) => {
+                          const enabled = workspace.security[item.key];
+                          return (
+                            <div
+                              key={item.key}
+                              className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60"
+                            >
+                              <div>
+                                <p className="font-bold">{item.title}</p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">{item.desc}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  persistWorkspace(
+                                    {
+                                      ...workspace,
+                                      security: { ...workspace.security, [item.key]: !enabled },
+                                    },
+                                    `${item.title} ${!enabled ? 'enabled' : 'disabled'}.`
+                                  )
+                                }
+                                className={`px-3 py-1.5 rounded-xl font-bold text-[11px] shrink-0 border ${
+                                  enabled
+                                    ? 'bg-emerald-500 text-slate-950 border-emerald-500'
+                                    : 'bg-slate-200 dark:bg-slate-900 text-slate-500 border-slate-300 dark:border-slate-700'
+                                }`}
+                              >
+                                {enabled ? 'ON' : 'OFF'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     {/* Change Password Form */}
@@ -2996,6 +3889,95 @@ export default function ClientDashboard({
                         {updatingPassword ? 'Updating Password...' : 'Save New Password'}
                       </button>
                     </form>
+                  </div>
+
+                  {/* Firewall IP Blocker + Session Control */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+                      <h2 className="text-base font-extrabold flex items-center gap-2">
+                        <Ban className="w-4 h-4 text-rose-500" />
+                        IP Blocker &amp; Access Firewall
+                      </h2>
+                      <form onSubmit={handleAddBlockedIp} className="flex gap-2">
+                        <input
+                          type="text"
+                          value={blockIpInput}
+                          onChange={(e) => setBlockIpInput(e.target.value)}
+                          placeholder="IP or CIDR e.g. 203.0.113.5 or 198.51.100.0/24"
+                          className="flex-1 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
+                        />
+                        <button
+                          type="submit"
+                          className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs"
+                        >
+                          Block IP
+                        </button>
+                      </form>
+                      {workspace.security.blockedIps.length === 0 ? (
+                        <p className="text-xs text-slate-400">No blocked IPs configured.</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {workspace.security.blockedIps.map((ip) => (
+                            <span
+                              key={ip}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 font-mono text-xs"
+                            >
+                              {ip}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  persistWorkspace(
+                                    {
+                                      ...workspace,
+                                      security: {
+                                        ...workspace.security,
+                                        blockedIps: workspace.security.blockedIps.filter((x) => x !== ip),
+                                      },
+                                    },
+                                    `Unblocked IP ${ip}.`
+                                  )
+                                }
+                                className="hover:text-white"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+                      <h2 className="text-base font-extrabold flex items-center gap-2">
+                        <UserCheck className="w-4 h-4 text-sky-500" />
+                        Active Session &amp; Token Control
+                      </h2>
+                      <div className="space-y-2 text-xs">
+                        <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
+                          <span className="text-slate-500">Signed-In Account</span>
+                          <span className="font-mono font-semibold">{session.email}</span>
+                        </div>
+                        <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
+                          <span className="text-slate-500">Session Storage</span>
+                          <span className="font-semibold text-emerald-500">HttpOnly HMAC-SHA256 Cookie</span>
+                        </div>
+                        <div className="flex justify-between py-2">
+                          <span className="text-slate-500">Authenticated Since</span>
+                          <span className="font-semibold">
+                            {new Date(session.signedInAt || Date.now()).toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={triggerSignOut}
+                        disabled={signingOut}
+                        className="w-full py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 font-bold text-xs flex items-center justify-center gap-2"
+                      >
+                        <LogOut className="w-4 h-4" />
+                        {signingOut ? 'Signing Out...' : 'Sign Out from All Sessions'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
