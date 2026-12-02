@@ -64,6 +64,18 @@ import {
   useSiteStore,
 } from '@/lib/siteStore';
 
+// Demo records shipped in adminData.ts are never shown or saved: the console uses real D1 data only.
+const DEMO_USER_KEYS = new Set(initialUsers.map((u) => `${u.id}|${u.email.toLowerCase()}`));
+const withoutDemoUsers = (list: AdminUser[]) =>
+  list.filter((u) => !DEMO_USER_KEYS.has(`${u.id}|${String(u.email || '').toLowerCase()}`));
+const DEMO_DOMAIN_KEYS = new Set(initialDomains.map((d) => `${d.id}|${d.domain}`));
+const withoutDemoDomains = (list: AdminDomain[]) => list.filter((d) => !DEMO_DOMAIN_KEYS.has(`${d.id}|${d.domain}`));
+const DEMO_TICKET_KEYS = new Set(initialTickets.map((t) => `${t.id}|${t.subject}`));
+const withoutDemoTickets = (list: AdminTicket[]) => list.filter((t) => !DEMO_TICKET_KEYS.has(`${t.id}|${t.subject}`));
+const DEMO_CLUSTER_KEYS = new Set(initialClusters.map((c) => `${c.id}|${c.name}`));
+const withoutDemoClusters = (list: ServerCluster[]) => list.filter((c) => !DEMO_CLUSTER_KEYS.has(`${c.id}|${c.name}`));
+const DEMO_AUDIT_IDS = new Set(['log-1', 'log-2', 'log-3']);
+
 type AdminTab = 'overview' | 'users' | 'hosting' | 'domains' | 'plans' | 'tickets' | 'blogs' | 'settings';
 
 const GRADIENT_OPTIONS = [
@@ -94,7 +106,7 @@ export function AdminDashboard() {
   const [showNotifs, setShowNotifs] = useState(false);
 
   // Users & Accounts state
-  const [users, setUsers] = useState<AdminUser[]>(initialUsers);
+  const [users, setUsers] = useState<AdminUser[]>([]);
   const [userFilter, setUserFilter] = useState<'all' | AccountStatus>('all');
   const [planFilter, setPlanFilter] = useState<'all' | PlanTier>('all');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
@@ -109,14 +121,10 @@ export function AdminDashboard() {
   });
 
   // Domains & Clusters & Tickets
-  const [domains, setDomains] = useState<AdminDomain[]>(initialDomains);
-  const [clusters, setClusters] = useState<ServerCluster[]>(initialClusters);
-  const [tickets, setTickets] = useState<AdminTicket[]>(initialTickets);
-  const [auditLogs, setAuditLogs] = useState<{ id: string; action: string; time: string }[]>([
-    { id: 'log-1', action: 'AutoSSL engine synced across 4 clusters', time: '2 mins ago' },
-    { id: 'log-2', action: 'Verified Cloudflare Full Strict TLS profile', time: '18 mins ago' },
-    { id: 'log-3', action: 'Published "How to launch your first free website"', time: '1 hr ago' },
-  ]);
+  const [domains, setDomains] = useState<AdminDomain[]>([]);
+  const [clusters, setClusters] = useState<ServerCluster[]>([]);
+  const [tickets, setTickets] = useState<AdminTicket[]>([]);
+  const [auditLogs, setAuditLogs] = useState<{ id: string; action: string; time: string }[]>([]);
 
   // Blog TinyMCE Editor state
   const [editingBlog, setEditingBlog] = useState<ManagedBlogPost | null>(null);
@@ -165,7 +173,10 @@ export function AdminDashboard() {
 
     try {
       const savedUsers = localStorage.getItem('fhh_admin_users');
-      if (savedUsers) setUsers(JSON.parse(savedUsers));
+      if (savedUsers) {
+        const parsedUsers = JSON.parse(savedUsers);
+        if (Array.isArray(parsedUsers)) setUsers(withoutDemoUsers(parsedUsers));
+      }
     } catch {
       // Ignore storage errors
     }
@@ -193,15 +204,15 @@ export function AdminDashboard() {
         };
         if (data.dbConnected) setD1Ready(true);
         if (Array.isArray(data.users) || (Array.isArray(data.registeredSignups) && data.registeredSignups.length > 0)) {
-          const base = Array.isArray(data.users) && data.users.length > 0 ? data.users : initialUsers;
+          const base = withoutDemoUsers(Array.isArray(data.users) ? data.users : []);
           const seen = new Set(base.map((u) => u.email.toLowerCase()));
           const extra = (data.registeredSignups || []).filter((u) => !seen.has(u.email.toLowerCase()));
           setUsers([...extra, ...base]);
         }
-        if (Array.isArray(data.domains) && data.domains.length > 0) setDomains(data.domains);
-        if (Array.isArray(data.clusters) && data.clusters.length > 0) setClusters(data.clusters);
-        if (Array.isArray(data.tickets) && data.tickets.length > 0) setTickets(data.tickets);
-        if (Array.isArray(data.auditLogs) && data.auditLogs.length > 0) setAuditLogs(data.auditLogs);
+        if (Array.isArray(data.domains)) setDomains(withoutDemoDomains(data.domains));
+        if (Array.isArray(data.clusters)) setClusters(withoutDemoClusters(data.clusters));
+        if (Array.isArray(data.tickets)) setTickets(withoutDemoTickets(data.tickets));
+        if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs.filter((l) => !DEMO_AUDIT_IDS.has(l.id)));
       } catch {
         // Keep local defaults cleanly
       }
@@ -429,10 +440,10 @@ export function AdminDashboard() {
     const fresh = resetSiteStore();
     setDraftPlans(fresh.plans);
     setDraftSettings(fresh.settings);
-    setUsers(initialUsers);
-    setDomains(initialDomains);
-    setClusters(initialClusters);
-    setTickets(initialTickets);
+    setUsers([]);
+    setDomains([]);
+    setClusters([]);
+    setTickets([]);
     void syncAdminStoreToD1('reset');
     try {
       localStorage.removeItem('fhh_admin_users');
@@ -829,22 +840,22 @@ export function AdminDashboard() {
                 {[
                   {
                     label: 'Total Accounts',
-                    value: '451,950',
+                    value: users.length.toLocaleString(),
                     delta: `${activeUsersCount} active in console`,
                     icon: Users,
                     grad: 'from-indigo-600 to-blue-600',
                   },
                   {
                     label: 'Hosted Domains',
-                    value: '518,420',
+                    value: domains.length.toLocaleString(),
                     delta: `${domains.length} tracked live`,
                     icon: Globe,
                     grad: 'from-cyan-500 to-sky-600',
                   },
                   {
                     label: 'Monthly Revenue',
-                    value: '$36,950',
-                    delta: '+18.4% MoM growth',
+                    value: '$0',
+                    delta: 'Payments not connected yet',
                     icon: Crown,
                     grad: 'from-emerald-500 to-teal-600',
                   },
@@ -875,7 +886,7 @@ export function AdminDashboard() {
               {/* Graphic Area Chart + Donut Breakdown */}
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
                 <div className="xl:col-span-7">
-                  <AdminCharts />
+                  <AdminCharts joinDates={users.map((u) => u.joinedAt)} />
                 </div>
                 <div className="xl:col-span-5">
                   <AdminDonutBreakdown

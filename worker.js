@@ -2415,6 +2415,79 @@ async function handleClientWorkspaceApi(request, env, url) {
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
+// ---------------------------------------------------------------------------
+// Demo admin data cleanup. The admin console used to fall back to hard-coded demo
+// records (src/components/admin/adminData.ts) and could save them into D1.
+// Only records matching BOTH the demo id and the demo email/name are removed.
+// ---------------------------------------------------------------------------
+
+const DEMO_USER_EMAILS = new Set([
+  'aarav.dev@gmail.com',
+  'elena@nordicstudio.io',
+  'marcus@vancecommerce.com',
+  'priya.nair@outlook.com',
+  'lucas@meyerlabs.de',
+  'sophia@pixelcraft.sg',
+]);
+const DEMO_USER_IDS = new Set(['usr-101', 'usr-102', 'usr-103', 'usr-104', 'usr-105', 'usr-106']);
+const DEMO_DOMAIN_IDS = new Set(['dom-1', 'dom-2', 'dom-3', 'dom-4', 'dom-5']);
+const DEMO_TICKET_IDS = new Set(['TKT-4821', 'TKT-4819', 'TKT-4812', 'TKT-4798']);
+const DEMO_CLUSTERS = new Map([
+  ['cl-us', 'US-East Web Cluster'],
+  ['cl-eu', 'EU-West Web Cluster'],
+  ['cl-sg', 'Asia Pacific Cluster'],
+  ['cl-db', 'MariaDB / MySQL Core'],
+]);
+const DEMO_AUDIT_LOGS = new Map([
+  ['log-1', 'AutoSSL engine synced across 4 clusters'],
+  ['log-2', 'Verified Cloudflare Full Strict TLS profile'],
+  ['log-3', 'Published "How to launch your first free website"'],
+]);
+
+function isDemoAdminRecord(kind, item) {
+  if (!item || typeof item !== 'object') return false;
+  const id = String(item.id || '');
+  const lower = (v) => String(v || '').trim().toLowerCase();
+  if (kind === 'users') return DEMO_USER_IDS.has(id) && DEMO_USER_EMAILS.has(lower(item.email));
+  if (kind === 'domains') return DEMO_DOMAIN_IDS.has(id) && DEMO_USER_EMAILS.has(lower(item.ownerEmail));
+  if (kind === 'tickets') return DEMO_TICKET_IDS.has(id) && DEMO_USER_EMAILS.has(lower(item.userEmail));
+  if (kind === 'clusters') return DEMO_CLUSTERS.get(id) === String(item.name || '');
+  if (kind === 'auditLogs') return DEMO_AUDIT_LOGS.get(id) === String(item.action || '');
+  return false;
+}
+
+function stripDemoAdminRecords(kind, list) {
+  return Array.isArray(list) ? list.filter((item) => !isDemoAdminRecord(kind, item)) : list;
+}
+
+const DEMO_KV_KEYS = {
+  users: 'admin_users',
+  domains: 'admin_domains',
+  tickets: 'admin_tickets',
+  clusters: 'admin_clusters',
+  auditLogs: 'admin_audit_logs',
+};
+
+/** One-time removal of demo records that were saved into D1 earlier. Real data is never touched. */
+async function cleanupAdminDemoData(db) {
+  try {
+    if (await getKvJson(db, 'migration_admin_demo_cleanup_v1')) return;
+    const removed = {};
+    for (const [kind, kvKey] of Object.entries(DEMO_KV_KEYS)) {
+      const list = await getKvJson(db, kvKey);
+      if (!Array.isArray(list)) continue;
+      const cleaned = stripDemoAdminRecords(kind, list);
+      if (cleaned.length !== list.length) {
+        await setKvJson(db, kvKey, cleaned);
+        removed[kind] = list.length - cleaned.length;
+      }
+    }
+    await setKvJson(db, 'migration_admin_demo_cleanup_v1', { doneAt: new Date().toISOString(), removed });
+  } catch {
+    // Never block the admin console because of cleanup
+  }
+}
+
 async function handleAdminApi(request, env, url) {
   const configuredEmail = String(env.ADMIN_EMAIL || '').trim().toLowerCase();
   const configuredPassword = String(env.ADMIN_PASSWORD || '');
@@ -2509,6 +2582,7 @@ async function handleAdminApi(request, env, url) {
   }
 
   await ensureD1Schema(env.DB);
+  await cleanupAdminDemoData(env.DB);
 
   if (url.pathname === '/api/admin/hosting' || url.pathname.startsWith('/api/admin/hosting/')) {
     return handleAdminHostingApi(request, env, url);
@@ -2531,9 +2605,9 @@ async function handleAdminApi(request, env, url) {
       domain: u.domain,
       plan: u.plan || 'Free Forever',
       status: u.status || 'active',
-      diskUsedMb: 12,
+      diskUsedMb: 0,
       diskQuotaMb: 5120,
-      bandwidthGb: 0.1,
+      bandwidthGb: 0,
       country: 'Global',
       joinedAt: String(u.created_at || '').slice(0, 10),
     }));
@@ -2541,7 +2615,7 @@ async function handleAdminApi(request, env, url) {
     // Real login status/plan (auth_users) always wins over the cached admin list.
     const authByEmail = new Map(registeredSignups.map((u) => [String(u.email || '').toLowerCase(), u]));
     const syncedKvUsers = Array.isArray(kvUsers)
-      ? kvUsers.map((u) => {
+      ? stripDemoAdminRecords('users', kvUsers).map((u) => {
           const auth = authByEmail.get(String(u?.email || '').toLowerCase());
           if (!auth) return u;
           const status = u?.status === 'pending' && auth.status === 'active' ? u.status : auth.status;
@@ -2553,10 +2627,10 @@ async function handleAdminApi(request, env, url) {
       dbConnected: true,
       users: syncedKvUsers,
       registeredSignups,
-      domains,
-      clusters,
-      tickets,
-      auditLogs,
+      domains: stripDemoAdminRecords('domains', domains),
+      clusters: stripDemoAdminRecords('clusters', clusters),
+      tickets: stripDemoAdminRecords('tickets', tickets),
+      auditLogs: stripDemoAdminRecords('auditLogs', auditLogs),
     });
   }
 
@@ -2569,7 +2643,7 @@ async function handleAdminApi(request, env, url) {
     }
 
     const kind = String(body.kind || '');
-    const payload = body.payload;
+    let payload = body.payload;
 
     if (kind === 'reset') {
       await env.DB.batch([
@@ -2594,6 +2668,10 @@ async function handleAdminApi(request, env, url) {
     }
     if (['settings', 'plans'].includes(kind) && (!payload || typeof payload !== 'object')) {
       return jsonResponse({ ok: false, error: 'Invalid payload.' }, 400);
+    }
+    // Old browser tabs may still hold demo records; never write them back into the database.
+    if (DEMO_KV_KEYS[kind]) {
+      payload = stripDemoAdminRecords(kind, payload);
     }
 
     if (kind === 'tickets') {

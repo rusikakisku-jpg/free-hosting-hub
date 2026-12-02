@@ -1,14 +1,57 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Globe, TrendingUp } from 'lucide-react';
 import { analyticsSeries } from './adminData';
 
-export function AdminCharts() {
+type SeriesPoint = { label: string; signups: number; revenue: number };
+
+/** Builds the chart from real signup dates. Revenue stays 0 until payments are connected. */
+function buildRealSeries(joinDates: string[]): Record<'7d' | '30d' | '90d', SeriesPoint[]> {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const times = joinDates
+    .map((d) => (d ? new Date(d).getTime() : NaN))
+    .filter((t) => Number.isFinite(t));
+  const countBetween = (from: number, to: number) => times.filter((t) => t >= from && t < to).length;
+
+  const days: SeriesPoint[] = [];
+  for (let i = 6; i >= 0; i -= 1) {
+    const start = today.getTime() - i * dayMs;
+    days.push({
+      label: new Date(start).toLocaleDateString('en-US', { weekday: 'short' }),
+      signups: countBetween(start, start + dayMs),
+      revenue: 0,
+    });
+  }
+
+  const weeks: SeriesPoint[] = [];
+  for (let i = 3; i >= 0; i -= 1) {
+    const end = today.getTime() + dayMs - i * 7 * dayMs;
+    weeks.push({ label: `Wk ${4 - i}`, signups: countBetween(end - 7 * dayMs, end), revenue: 0 });
+  }
+
+  const months: SeriesPoint[] = [];
+  for (let i = 2; i >= 0; i -= 1) {
+    const start = new Date(today.getFullYear(), today.getMonth() - i, 1);
+    const end = new Date(today.getFullYear(), today.getMonth() - i + 1, 1);
+    months.push({
+      label: start.toLocaleDateString('en-US', { month: 'short' }),
+      signups: countBetween(start.getTime(), end.getTime()),
+      revenue: 0,
+    });
+  }
+
+  return { '7d': days, '30d': weeks, '90d': months };
+}
+
+export function AdminCharts({ joinDates }: { joinDates?: string[] } = {}) {
   const [range, setRange] = useState<'7d' | '30d' | '90d'>('7d');
   const [metric, setMetric] = useState<'signups' | 'revenue'>('signups');
+  const realSeries = useMemo(() => (joinDates ? buildRealSeries(joinDates) : null), [joinDates]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const data = analyticsSeries[range];
+  const data = realSeries ? realSeries[range] : analyticsSeries[range];
 
   const maxVal = Math.max(...data.map((d) => d[metric]), 1);
   const totalVal = data.reduce((acc, d) => acc + d[metric], 0);
