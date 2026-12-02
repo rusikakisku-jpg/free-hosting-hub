@@ -808,7 +808,7 @@ async function handleUserAuthApi(request, env, url) {
       }
 
       const headers = new Headers();
-      headers.set('location', `${url.origin}/login/`);
+      headers.set('location', `${url.origin}/dashboard/`);
       headers.append('set-cookie', clearStateCookie);
       headers.append('set-cookie', result.cookie);
       headers.set('cache-control', 'no-store');
@@ -1149,6 +1149,39 @@ async function handleUserAuthApi(request, env, url) {
     });
   }
 
+  if (url.pathname === '/api/auth/verify-reset-otp' && request.method === 'POST') {
+    if (!hasEmailProvider(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          emailConfigured: false,
+          error: 'Password reset requires Cloudflare Email Service (EMAIL binding) for OTP verification.',
+        },
+        503,
+      );
+    }
+    const code = String(body.code || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || code.length < 4) {
+      return jsonResponse({ ok: false, error: 'Please enter a valid email and 6-digit reset code.' }, 400);
+    }
+    const otpValid = await consumeEmailOtp(db, email, 'reset_password', code);
+    if (!otpValid) {
+      return jsonResponse({ ok: false, error: 'Invalid or expired 6-digit reset code.' }, 400);
+    }
+    const key = await getUserSigningKey(env);
+    const resetToken = await signTokenWithKey(
+      { purpose: 'reset_password', email, exp: Date.now() + 10 * 60 * 1000 },
+      key,
+    );
+    return jsonResponse({
+      ok: true,
+      dbConnected: true,
+      verified: true,
+      resetToken,
+      message: 'Security code verified! Enter and confirm your new password.',
+    });
+  }
+
   if (url.pathname === '/api/auth/reset' && request.method === 'POST') {
     if (!hasEmailProvider(env)) {
       return jsonResponse(
@@ -1161,14 +1194,34 @@ async function handleUserAuthApi(request, env, url) {
       );
     }
     const code = String(body.code || '').trim();
+    const resetToken = String(body.resetToken || '').trim();
     const newPassword = String(body.newPassword || '');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || code.length < 4 || newPassword.length < 6) {
-      return jsonResponse({ ok: false, error: 'Valid email, 6-digit OTP code, and 6+ char password are required.' }, 400);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || newPassword.length < 6) {
+      return jsonResponse({ ok: false, error: 'Valid email and 6+ character new password are required.' }, 400);
     }
-    const otpValid = await consumeEmailOtp(db, email, 'reset_password', code);
-    if (!otpValid) {
-      return jsonResponse({ ok: false, error: 'Invalid or expired 6-digit reset code.' }, 400);
+
+    let authorized = false;
+    if (resetToken) {
+      const key = await getUserSigningKey(env);
+      const tokenPayload = await verifyTokenWithKey(resetToken, key);
+      if (
+        tokenPayload &&
+        tokenPayload.purpose === 'reset_password' &&
+        String(tokenPayload.email || '').trim().toLowerCase() === email
+      ) {
+        authorized = true;
+      } else {
+        return jsonResponse({ ok: false, error: 'Reset session expired. Please request a new code.' }, 400);
+      }
+    } else if (code.length >= 4) {
+      authorized = await consumeEmailOtp(db, email, 'reset_password', code);
+      if (!authorized) {
+        return jsonResponse({ ok: false, error: 'Invalid or expired 6-digit reset code.' }, 400);
+      }
+    } else {
+      return jsonResponse({ ok: false, error: 'Verified OTP reset token is required.' }, 400);
     }
+
     const newHash = await hashPasswordPBKDF2(newPassword);
     await db
       .prepare('UPDATE auth_users SET password_hash = ?, email_verified = 1 WHERE email = ?')

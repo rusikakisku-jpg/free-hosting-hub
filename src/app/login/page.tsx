@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   ArrowLeft,
@@ -10,6 +11,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   Lock,
   Mail,
   MailCheck,
@@ -19,7 +21,6 @@ import {
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { useSiteStore } from '@/lib/siteStore';
-import ClientDashboard from '@/components/client/ClientDashboard';
 
 interface AuthSession {
   name: string;
@@ -106,14 +107,17 @@ function saveLocalAccounts(accounts: RegisteredAccount[]) {
 }
 
 export default function LoginPage() {
+  const router = useRouter();
   const { store } = useSiteStore();
   const [mode, setMode] = useState<'login' | 'signup' | 'verify' | 'reset'>('login');
-  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
+  const [resetStep, setResetStep] = useState<'request' | 'verify_otp' | 'set_password'>('request');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [resetToken, setResetToken] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -158,6 +162,8 @@ export default function LoginPage() {
                 setSubmitting(false);
                 if (vRes.ok && vData.ok && vData.user) {
                   setSession(vData.user);
+                  window.dispatchEvent(new Event('fhh-auth-changed'));
+                  router.replace('/dashboard/');
                   return;
                 }
                 setMode('verify');
@@ -224,6 +230,8 @@ export default function LoginPage() {
               setSubmitting(false);
               if (gRes.ok && gData.ok && gData.user) {
                 setSession(gData.user);
+                window.dispatchEvent(new Event('fhh-auth-changed'));
+                router.replace('/dashboard/');
                 return;
               }
               setError(gData.error || 'Google authentication failed.');
@@ -246,6 +254,8 @@ export default function LoginPage() {
             setD1Active(true);
             if (data.authenticated && data.user) {
               setSession(data.user);
+              window.dispatchEvent(new Event('fhh-auth-changed'));
+              router.replace('/dashboard/');
             }
             return;
           }
@@ -266,6 +276,8 @@ export default function LoginPage() {
             sessionStorage.removeItem(SESSION_KEY);
           } else {
             setSession(parsedSession);
+            window.dispatchEvent(new Event('fhh-auth-changed'));
+            router.replace('/dashboard/');
           }
         }
       } catch {
@@ -275,7 +287,7 @@ export default function LoginPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [router]);
 
   const persistLocalSession = (next: AuthSession, persistLongTerm = rememberMe) => {
     setSession(next);
@@ -291,6 +303,8 @@ export default function LoginPage() {
     } catch {
       // Ignore storage errors
     }
+    window.dispatchEvent(new Event('fhh-auth-changed'));
+    router.replace('/dashboard/');
   };
 
   const isDisposable = (addr: string) => {
@@ -309,6 +323,22 @@ export default function LoginPage() {
       return;
     }
 
+    if (mode === 'reset' && resetStep === 'verify_otp' && otpCode.trim().length < 4) {
+      setError('Please enter the 6-digit reset code sent to your email.');
+      return;
+    }
+
+    if (mode === 'reset' && resetStep === 'set_password') {
+      if (newPassword.length < 6) {
+        setError('New password must be at least 6 characters.');
+        return;
+      }
+      if (newPassword !== confirmNewPassword) {
+        setError('New password and Confirm password do not match.');
+        return;
+      }
+    }
+
     setSubmitting(true);
 
     // Try Cloudflare D1 Edge API first
@@ -321,6 +351,8 @@ export default function LoginPage() {
           : mode === 'reset'
           ? resetStep === 'request'
             ? '/api/auth/forgot'
+            : resetStep === 'verify_otp'
+            ? '/api/auth/verify-reset-otp'
             : '/api/auth/reset'
           : '/api/auth/login';
 
@@ -332,7 +364,9 @@ export default function LoginPage() {
           : mode === 'reset'
           ? resetStep === 'request'
             ? { email: normalizedEmail }
-            : { email: normalizedEmail, code: otpCode.trim(), newPassword }
+            : resetStep === 'verify_otp'
+            ? { email: normalizedEmail, code: otpCode.trim() }
+            : { email: normalizedEmail, resetToken, newPassword }
           : { email: normalizedEmail, password, remember: rememberMe };
 
       const res = await fetch(endpoint, {
@@ -347,6 +381,8 @@ export default function LoginPage() {
         dbConnected?: boolean;
         emailConfigured?: boolean;
         requiresVerification?: boolean;
+        verified?: boolean;
+        resetToken?: string;
         message?: string;
         error?: string;
         user?: AuthSession;
@@ -379,12 +415,24 @@ export default function LoginPage() {
           if (resetStep === 'request') {
             setOtpCode('');
             setNewPassword('');
-            setResetStep('confirm');
+            setConfirmNewPassword('');
+            setResetToken('');
+            setResetStep('verify_otp');
             setNotice(data.message || '6-digit password reset code sent to your email.');
+            return;
+          }
+          if (resetStep === 'verify_otp') {
+            setResetToken(String(data.resetToken || ''));
+            setNewPassword('');
+            setConfirmNewPassword('');
+            setResetStep('set_password');
+            setNotice(data.message || 'Code verified! Enter and confirm your new password.');
             return;
           }
           setPassword(newPassword);
           setNewPassword('');
+          setConfirmNewPassword('');
+          setResetToken('');
           setOtpCode('');
           setResetStep('request');
           setMode('login');
@@ -395,6 +443,8 @@ export default function LoginPage() {
         if (data.user) {
           setOtpCode('');
           setSession(data.user);
+          window.dispatchEvent(new Event('fhh-auth-changed'));
+          router.replace('/dashboard/');
         }
         return;
       }
@@ -408,11 +458,27 @@ export default function LoginPage() {
     const accounts = loadLocalAccounts();
 
     if (mode === 'reset') {
-      if (newPassword.length < 6) {
-        setError('New password must be at least 6 characters.');
+      const existing = accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
+      if (resetStep === 'request') {
+        setOtpCode('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setResetStep('verify_otp');
+        setNotice('Enter the 6-digit security code to verify your identity.');
         return;
       }
-      const existing = accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
+      if (resetStep === 'verify_otp') {
+        if (!existing) {
+          setError('No account found for that email address.');
+          return;
+        }
+        setResetToken('local-verified');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setResetStep('set_password');
+        setNotice('Code verified! Enter and confirm your new password.');
+        return;
+      }
       if (!existing) {
         setError('No account found for that email address.');
         return;
@@ -423,6 +489,9 @@ export default function LoginPage() {
       saveLocalAccounts(updated);
       setPassword(newPassword);
       setNewPassword('');
+      setConfirmNewPassword('');
+      setResetToken('');
+      setResetStep('request');
       setMode('login');
       setNotice('Password updated successfully. You can now sign in.');
       return;
@@ -531,48 +600,14 @@ export default function LoginPage() {
     window.location.href = startUrl;
   };
 
-  const handleSignOut = async () => {
-    setSession(null);
-    setNotice('');
-    setError('');
-    try {
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-    } catch {
-      // Ignore
-    }
-    try {
-      localStorage.removeItem(SESSION_KEY);
-      sessionStorage.removeItem(SESSION_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
-  const handleDomainSync = (primaryDomain: string) => {
-    setSession((prev) => {
-      if (!prev || prev.domain === primaryDomain) return prev;
-      const updated = { ...prev, domain: primaryDomain };
-      try {
-        if (localStorage.getItem(SESSION_KEY)) {
-          localStorage.setItem(SESSION_KEY, JSON.stringify(updated));
-        }
-        if (sessionStorage.getItem(SESSION_KEY)) {
-          sessionStorage.setItem(SESSION_KEY, JSON.stringify(updated));
-        }
-      } catch {
-        // Ignore storage errors
-      }
-      return updated;
-    });
-  };
-
   if (session) {
     return (
-      <ClientDashboard
-        session={session}
-        onSignOut={handleSignOut}
-        onPrimaryDomainChange={handleDomainSync}
-      />
+      <section className="min-h-[calc(100vh-68px)] bg-grid-pattern flex items-center justify-center py-6 px-4">
+        <div className="flex flex-col items-center gap-3 text-slate-600 dark:text-slate-300">
+          <Loader2 className="w-7 h-7 animate-spin text-emerald-500" />
+          <p className="text-xs font-semibold">Redirecting to your Dashboard...</p>
+        </div>
+      </section>
     );
   }
 
@@ -590,6 +625,8 @@ export default function LoginPage() {
               ? 'Create Your Free Account'
               : mode === 'verify'
               ? 'Verify Your Email'
+              : resetStep === 'set_password'
+              ? 'Set New Password'
               : 'Reset Account Password'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -598,7 +635,9 @@ export default function LoginPage() {
               : mode === 'reset'
               ? resetStep === 'request'
                 ? 'We will email a 6-digit security code to verify your account.'
-                : 'Enter the 6-digit code from your email and set a new password.'
+                : resetStep === 'verify_otp'
+                ? 'Enter the 6-digit security code from your email to verify.'
+                : 'Enter and confirm your new account password below.'
               : `Access your ${store.settings.brandName} client dashboard securely.`}
           </p>
         </div>
@@ -705,43 +744,60 @@ export default function LoginPage() {
             )}
 
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Account Email
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  Account Email
+                </label>
+                {resetStep !== 'request' && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400">
+                    <Lock className="w-3 h-3" />
+                    Locked
+                  </span>
+                )}
+              </div>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="email"
                   required
+                  readOnly={resetStep !== 'request'}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    if (resetStep === 'request') setEmail(e.target.value);
+                  }}
                   placeholder="you@example.com"
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className={`w-full rounded-xl border border-slate-300 dark:border-slate-700 pl-9 pr-3.5 py-2 text-sm focus:outline-none ${
+                    resetStep !== 'request'
+                      ? 'bg-slate-100 dark:bg-slate-900 text-slate-500 dark:text-slate-400 cursor-not-allowed select-none'
+                      : 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500'
+                  }`}
                 />
               </div>
             </div>
 
-            {resetStep === 'confirm' && (
-              <>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    6-Digit Reset Code
-                  </label>
-                  <div className="relative">
-                    <MailCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      required
-                      maxLength={6}
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
-                      placeholder="123456"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm font-mono tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
+            {resetStep === 'verify_otp' && (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  6-Digit Reset Code
+                </label>
+                <div className="relative">
+                  <MailCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="123456"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3.5 py-2 text-sm font-mono tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
                 </div>
+              </div>
+            )}
 
+            {resetStep === 'set_password' && (
+              <>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     New Password
@@ -767,6 +823,24 @@ export default function LoginPage() {
                     </button>
                   </div>
                 </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Confirm New Password
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-10 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
               </>
             )}
 
@@ -778,20 +852,29 @@ export default function LoginPage() {
               {submitting
                 ? resetStep === 'request'
                   ? 'Sending Code...'
+                  : resetStep === 'verify_otp'
+                  ? 'Verifying Code...'
                   : 'Updating Password...'
                 : resetStep === 'request'
                 ? 'Send 6-Digit Reset Code'
-                : 'Verify & Update Password'}
+                : resetStep === 'verify_otp'
+                ? 'Verify Security Code'
+                : 'Update Password'}
               <ArrowRight className="w-4 h-4" />
             </button>
 
             <div className="flex items-center justify-between pt-1">
-              {resetStep === 'confirm' ? (
+              {resetStep !== 'request' ? (
                 <button
                   type="button"
                   onClick={() => {
                     setResetStep('request');
+                    setOtpCode('');
+                    setResetToken('');
+                    setNewPassword('');
+                    setConfirmNewPassword('');
                     setError('');
+                    setNotice('');
                   }}
                   className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
                 >
@@ -804,6 +887,8 @@ export default function LoginPage() {
                 type="button"
                 onClick={() => {
                   setResetStep('request');
+                  setResetToken('');
+                  setConfirmNewPassword('');
                   setMode('login');
                   setError('');
                   setNotice('');

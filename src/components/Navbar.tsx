@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  LayoutDashboard,
   Menu,
   Moon,
   Sun,
@@ -12,11 +13,61 @@ import {
 import { Logo } from './Logo';
 import { useTheme } from './ThemeProvider';
 
+const SESSION_KEY = 'fhh_auth_session';
+
 export function Navbar() {
   const pathname = usePathname();
   const { theme, toggleTheme, mounted } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [loggedInUser, setLoggedInUser] = useState<{ name: string; email: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const checkSession = async () => {
+      try {
+        const localSaved = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+        if (localSaved) {
+          const parsed = JSON.parse(localSaved) as { name?: string; email?: string };
+          if (parsed?.email && parsed.email.toLowerCase() !== 'demo@freehostinghub.com' && active) {
+            setLoggedInUser({ name: parsed.name || 'Client', email: parsed.email });
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      try {
+        const res = await fetch('/api/auth/session', { cache: 'no-store', credentials: 'same-origin' });
+        if (res.ok && active) {
+          const data = (await res.json()) as {
+            dbConnected?: boolean;
+            authenticated?: boolean;
+            user?: { name?: string; email?: string };
+          };
+          if (data.authenticated && data.user?.email) {
+            setLoggedInUser({ name: data.user.name || 'Client', email: data.user.email });
+          } else if (data.dbConnected && !data.authenticated) {
+            setLoggedInUser(null);
+          }
+        }
+      } catch {
+        // Keep local cache state if offline
+      }
+    };
+
+    checkSession();
+    const onAuthChanged = () => {
+      checkSession();
+    };
+    window.addEventListener('fhh-auth-changed', onAuthChanged);
+    window.addEventListener('storage', onAuthChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('fhh-auth-changed', onAuthChanged);
+      window.removeEventListener('storage', onAuthChanged);
+    };
+  }, [pathname]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 10);
@@ -92,12 +143,22 @@ export function Navbar() {
               {mounted && theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
 
-            <Link
-              href="/login/"
-              className="px-3.5 py-2 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-            >
-              Login
-            </Link>
+            {loggedInUser ? (
+              <Link
+                href="/dashboard/"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm transition"
+              >
+                <LayoutDashboard className="w-4 h-4" />
+                Dashboard
+              </Link>
+            ) : (
+              <Link
+                href="/login/"
+                className="px-3.5 py-2 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
+                Login
+              </Link>
+            )}
           </div>
 
           {/* Mobile Controls */}
@@ -147,12 +208,22 @@ export function Navbar() {
           </div>
 
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
-            <Link
-              href="/login/"
-              className="flex items-center justify-center w-full py-2.5 rounded-xl text-sm font-semibold border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200"
-            >
-              Client Login
-            </Link>
+            {loggedInUser ? (
+              <Link
+                href="/dashboard/"
+                className="flex items-center justify-center gap-2 w-full py-2.5 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition"
+              >
+                <LayoutDashboard className="w-4 h-4" />
+                Client Dashboard
+              </Link>
+            ) : (
+              <Link
+                href="/login/"
+                className="flex items-center justify-center w-full py-2.5 rounded-xl text-sm font-semibold border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200"
+              >
+                Client Login
+              </Link>
+            )}
           </div>
         </div>
       )}
