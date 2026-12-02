@@ -2519,6 +2519,87 @@ async function cleanupAdminDemoData(db) {
   }
 }
 
+/** Full read-only profile of one user for the admin console. Never returns passwords or file contents. */
+async function handleAdminUserDetail(env, url) {
+  const db = env.DB;
+  const email = String(url.searchParams.get('email') || '').trim().toLowerCase();
+  if (!EMAIL_REGEX.test(email)) return jsonResponse({ ok: false, error: 'Valid email is required.' }, 400);
+  await ensureHostingSchema(db);
+
+  const user = await db
+    .prepare('SELECT id, name, email, plan, provider, status, email_verified, avatar_url, created_at FROM auth_users WHERE email = ?')
+    .bind(email)
+    .first();
+
+  const hostingRows = await db
+    .prepare('SELECT * FROM hosting_accounts WHERE email = ? ORDER BY created_at ASC')
+    .bind(email)
+    .all();
+  const hostingAccounts = (hostingRows.results || []).map((r) =>
+    publicHostingAccount(r, { mofhUsername: r.mofh_username, sqlCluster: r.sql_cluster }),
+  );
+
+  const wsRow = await db.prepare('SELECT data_json, updated_at FROM client_workspaces WHERE email = ?').bind(email).first();
+  let ws = null;
+  try {
+    ws = wsRow && wsRow.data_json ? JSON.parse(wsRow.data_json) : null;
+  } catch {
+    ws = null;
+  }
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o?.[k] ?? null]));
+  const files = arr(ws?.files);
+  const workspace = ws
+    ? {
+        updatedAt: wsRow.updated_at,
+        domains: arr(ws.domains).map((d) => pick(d, ['id', 'domain', 'type', 'ssl', 'status', 'rootPath', 'createdAt'])),
+        apps: arr(ws.apps).map((a) => pick(a, ['id', 'name', 'version', 'domain', 'path', 'status', 'installedAt'])),
+        databases: arr(ws.databases).map((d) => pick(d, ['id', 'dbName', 'dbUser', 'host', 'sizeMb', 'createdAt'])),
+        emails: arr(ws.emails).map((e) => pick(e, ['id', 'address', 'forwardTo', 'quotaMb', 'active', 'createdAt'])),
+        cronJobs: arr(ws.cronJobs).map((c) => pick(c, ['id', 'label', 'schedule', 'command', 'enabled', 'lastRun'])),
+        backups: arr(ws.backups).map((b) => pick(b, ['id', 'label', 'createdAt', 'sizeLabel'])),
+        phpVersion: typeof ws.phpVersion === 'string' ? ws.phpVersion : '',
+        ftpUsername: typeof ws.ftpUsername === 'string' ? ws.ftpUsername : '',
+        filesCount: files.filter((f) => f && !f.isFolder).length,
+        foldersCount: files.filter((f) => f && f.isFolder).length,
+        filesBytes: files.reduce((sum, f) => sum + (Number(f?.sizeBytes) || 0), 0),
+      }
+    : null;
+
+  const allTickets = (await getKvJson(db, 'admin_tickets')) || [];
+  const tickets = (Array.isArray(allTickets) ? allTickets : [])
+    .filter((t) => String(t?.userEmail || '').toLowerCase() === email)
+    .map((t) => ({
+      id: t.id,
+      subject: t.subject,
+      category: t.category,
+      priority: t.priority,
+      status: t.status,
+      source: t.source || 'dashboard',
+      messagesCount: Array.isArray(t.messages) ? t.messages.length : 0,
+    }));
+
+  return jsonResponse({
+    ok: true,
+    user: user
+      ? {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          plan: user.plan,
+          provider: user.provider,
+          status: user.status,
+          emailVerified: Number(user.email_verified) === 1,
+          avatarUrl: String(user.provider || '') === 'google' ? safeGoogleAvatarUrl(user.avatar_url) : '',
+          registeredAt: user.created_at,
+        }
+      : null,
+    hostingAccounts,
+    workspace,
+    tickets,
+  });
+}
+
 async function handleAdminApi(request, env, url) {
   const configuredEmail = String(env.ADMIN_EMAIL || '').trim().toLowerCase();
   const configuredPassword = String(env.ADMIN_PASSWORD || '');
@@ -2617,6 +2698,10 @@ async function handleAdminApi(request, env, url) {
 
   if (url.pathname === '/api/admin/hosting' || url.pathname.startsWith('/api/admin/hosting/')) {
     return handleAdminHostingApi(request, env, url);
+  }
+
+  if (url.pathname === '/api/admin/user-detail' && request.method === 'GET') {
+    return handleAdminUserDetail(env, url);
   }
 
   if (url.pathname === '/api/admin/ops' && request.method === 'GET') {

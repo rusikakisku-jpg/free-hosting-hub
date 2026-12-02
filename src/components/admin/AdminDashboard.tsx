@@ -40,6 +40,7 @@ import { AdminCharts, AdminDonutBreakdown } from './AdminCharts';
 import { AdminLoginScreen } from './AdminLoginScreen';
 import { TinyMceEditor } from './TinyMceEditor';
 import AdminHostingPanel from './AdminHostingPanel';
+import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
 import { AdminSettingsPanel } from './AdminSettingsPanel';
@@ -161,6 +162,7 @@ export function AdminDashboard() {
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [showAddUserModal, setShowAddUserModal] = useState(false);
   const [editingUser, setEditingUser] = useState<AdminUser | null>(null);
+  const [viewingUser, setViewingUser] = useState<AdminUser | null>(null);
   const [newUserForm, setNewUserForm] = useState({
     name: '',
     email: '',
@@ -1145,10 +1147,10 @@ export function AdminDashboard() {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex items-center gap-2.5">
                           <UserAvatar user={u} />
-                          <div className="min-w-0">
-                            <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{u.name}</p>
+                          <button type="button" onClick={() => setViewingUser(u)} className="min-w-0 text-left" title="View full details">
+                            <p className="font-bold text-sm text-slate-900 dark:text-white truncate hover:text-indigo-600 hover:underline">{u.name}</p>
                             <p className="text-xs text-slate-500 truncate">{u.email}</p>
-                          </div>
+                          </button>
                         </div>
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize shrink-0 ${statusBadge(u.status)}`}>
                           {u.status}
@@ -1238,10 +1240,10 @@ export function AdminDashboard() {
                           <td className="py-3.5 px-3">
                             <div className="flex items-center gap-2.5">
                               <UserAvatar user={u} />
-                              <div className="min-w-0">
-                                <p className="font-bold text-slate-900 dark:text-white">{u.name}</p>
+                              <button type="button" onClick={() => setViewingUser(u)} className="min-w-0 text-left" title="View full details">
+                                <p className="font-bold text-slate-900 dark:text-white hover:text-indigo-600 hover:underline">{u.name}</p>
                                 <p className="text-xs text-slate-500">{u.email} &bull; {u.country}</p>
-                              </div>
+                              </button>
                             </div>
                           </td>
                           <td className="py-3.5 px-3 text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
@@ -1270,6 +1272,13 @@ export function AdminDashboard() {
                             </span>
                           </td>
                           <td className="py-3.5 pl-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setViewingUser(u)}
+                              className="px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950"
+                            >
+                              Details
+                            </button>
                             <button
                               type="button"
                               onClick={() => setEditingUser(u)}
@@ -1892,6 +1901,15 @@ export function AdminDashboard() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Full user details (hosting accounts, subdomains, domains, apps, databases...) */}
+      {viewingUser && (
+        <AdminUserDetailPanel
+          email={viewingUser.email}
+          fallbackName={viewingUser.name}
+          onClose={() => setViewingUser(null)}
+        />
       )}
 
       {/* Manage / Edit Existing User Modal */}
