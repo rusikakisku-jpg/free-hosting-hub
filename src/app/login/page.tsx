@@ -120,6 +120,7 @@ export default function LoginPage() {
   const [resetToken, setResetToken] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [agreeTerms, setAgreeTerms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
   const [d1Active, setD1Active] = useState(false);
@@ -325,6 +326,11 @@ export default function LoginPage() {
     const normalizedEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       setError('Please enter a valid email address.');
+      return;
+    }
+
+    if (mode === 'signup' && !agreeTerms) {
+      setError('Please agree to the Terms & Conditions and Privacy Policy to create your account.');
       return;
     }
 
@@ -1056,15 +1062,45 @@ export default function LoginPage() {
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <span>Keep me signed in</span>
-                </label>
+                {mode === 'signup' ? (
+                  <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      required
+                      checked={agreeTerms}
+                      onChange={(e) => setAgreeTerms(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>
+                      I agree to the{' '}
+                      <Link
+                        href="/terms/"
+                        target="_blank"
+                        className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                      >
+                        Terms &amp; Conditions
+                      </Link>{' '}
+                      and{' '}
+                      <Link
+                        href="/privacy/"
+                        target="_blank"
+                        className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                      >
+                        Privacy Policy
+                      </Link>
+                    </span>
+                  </label>
+                ) : (
+                  <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rememberMe}
+                      onChange={(e) => setRememberMe(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>Keep me signed in</span>
+                  </label>
+                )}
               </div>
 
               <button

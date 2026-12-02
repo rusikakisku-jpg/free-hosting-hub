@@ -6,6 +6,7 @@ import {
   Activity,
   AppWindow,
   Archive,
+  ArrowLeft,
   ArrowUp,
   Ban,
   Bell,
@@ -490,6 +491,7 @@ export default function ClientDashboard({
   }, [settings.freeSubdomainList]);
 
   // Domain form state
+  const [showDomainCreatePage, setShowDomainCreatePage] = useState(false);
   const [newDomainInput, setNewDomainInput] = useState('');
   const [newDomainMode, setNewDomainMode] = useState<'subdomain' | 'custom'>('subdomain');
   const [selectedSubdomainSuffix, setSelectedSubdomainSuffix] = useState(
@@ -725,6 +727,7 @@ export default function ClientDashboard({
     };
 
     setNewDomainInput('');
+    setShowDomainCreatePage(false);
     await persistWorkspace(
       { ...workspace, domains: [...workspace.domains, newEntry] },
       `${fullDomain} created and linked to your account.`
@@ -1613,6 +1616,7 @@ export default function ClientDashboard({
                 type="button"
                 onClick={() => {
                   setActiveTab(item.id);
+                  setShowDomainCreatePage(false);
                   setMobileMenuOpen(false);
                 }}
                 className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all ${
@@ -1956,162 +1960,204 @@ export default function ClientDashboard({
               {/* WEBSITES & DOMAINS TAB */}
               {activeTab === 'domains' && (
                 <div className="space-y-6">
-                  <div>
-                    <h1 className="text-2xl font-extrabold">Websites &amp; Domains</h1>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Create your free subdomain manually or attach a custom domain with automatic SSL protection.
-                    </p>
-                  </div>
-
-                  {/* Add Domain Form */}
-                  <form
-                    onSubmit={handleAddDomain}
-                    className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setNewDomainMode('subdomain')}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
-                          newDomainMode === 'subdomain'
-                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-500'
-                        }`}
-                      >
-                        Create Free Subdomain
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setNewDomainMode('custom')}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
-                          newDomainMode === 'custom'
-                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-500'
-                        }`}
-                      >
-                        Connect Custom Domain (.com, .in, etc.)
-                      </button>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row gap-3">
-                      <input
-                        type="text"
-                        value={newDomainInput}
-                        onChange={(e) => setNewDomainInput(e.target.value)}
-                        placeholder={newDomainMode === 'subdomain' ? 'Choose subdomain (e.g. mybrand)' : 'yourdomain.com'}
-                        className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                      />
-                      {newDomainMode === 'subdomain' && (
-                        <select
-                          value={selectedSubdomainSuffix}
-                          onChange={(e) => setSelectedSubdomainSuffix(e.target.value)}
-                          className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold"
-                        >
-                          {subdomainOptions.map((ext) => (
-                            <option key={ext} value={ext}>
-                              .{ext}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                      <button
-                        type="submit"
-                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-md"
-                      >
-                        <Plus className="w-4 h-4" />
-                        {newDomainMode === 'subdomain' ? 'Generate Subdomain' : 'Connect Domain'}
-                      </button>
-                    </div>
-
-                    {newDomainMode === 'custom' && (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Point your domain Nameservers to{' '}
-                        <span className="font-mono font-semibold">{settings.nameserver1}</span> &amp;{' '}
-                        <span className="font-mono font-semibold">{settings.nameserver2}</span> (or A record{' '}
-                        <span className="font-mono font-semibold">{settings.sharedServerIp}</span>).
-                      </p>
-                    )}
-                  </form>
-
-                  {/* Connected Domains List or Clean Empty State */}
-                  {workspace.domains.length === 0 ? (
-                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-2">
-                      <Globe className="w-8 h-8 text-emerald-500 mx-auto" />
-                      <h3 className="text-sm font-extrabold">No Websites Created Yet</h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                        Choose your preferred free subdomain or attach your custom domain above whenever you are ready.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-                      <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {workspace.domains.map((dom) => (
-                          <div
-                            key={dom.id}
-                            className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+                  {workspace.domains.length === 0 || showDomainCreatePage ? (
+                    <>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h1 className="text-2xl font-extrabold">
+                            {workspace.domains.length === 0
+                              ? 'Websites & Domains'
+                              : 'Add New Domain / Subdomain'}
+                          </h1>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Create your free subdomain manually or attach a custom domain with automatic SSL protection.
+                          </p>
+                        </div>
+                        {workspace.domains.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowDomainCreatePage(false)}
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold hover:border-emerald-500/40 shrink-0"
                           >
-                            <div className="space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-mono text-sm font-bold">{dom.domain}</span>
-                                <span
-                                  className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
-                                    dom.type === 'primary'
-                                      ? 'bg-indigo-500/15 text-indigo-400'
-                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                  }`}
-                                >
-                                  {dom.type}
-                                </span>
-                                <span
-                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                    dom.status === 'Active'
-                                      ? 'bg-emerald-500/15 text-emerald-500'
-                                      : 'bg-amber-500/15 text-amber-500'
-                                  }`}
-                                >
-                                  {dom.status}
-                                </span>
-                              </div>
-                              <p className="text-xs text-slate-500 dark:text-slate-400">
-                                Document Root: <span className="font-mono">{dom.rootPath}</span>
-                              </p>
-                            </div>
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                            Back to Websites &amp; Domains
+                          </button>
+                        )}
+                      </div>
 
-                            <div className="flex flex-wrap items-center gap-2">
-                              {dom.type !== 'primary' && (
+                      {/* Add Domain / Subdomain Creation Form */}
+                      <form
+                        onSubmit={handleAddDomain}
+                        className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setNewDomainMode('subdomain')}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                              newDomainMode === 'subdomain'
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                            }`}
+                          >
+                            Create Free Subdomain
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNewDomainMode('custom')}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                              newDomainMode === 'custom'
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                            }`}
+                          >
+                            Connect Custom Domain (.com, .in, etc.)
+                          </button>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-3">
+                          <input
+                            type="text"
+                            value={newDomainInput}
+                            onChange={(e) => setNewDomainInput(e.target.value)}
+                            placeholder={
+                              newDomainMode === 'subdomain'
+                                ? 'Choose subdomain (e.g. mybrand)'
+                                : 'yourdomain.com'
+                            }
+                            className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                          />
+                          {newDomainMode === 'subdomain' && (
+                            <select
+                              value={selectedSubdomainSuffix}
+                              onChange={(e) => setSelectedSubdomainSuffix(e.target.value)}
+                              className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold"
+                            >
+                              {subdomainOptions.map((ext) => (
+                                <option key={ext} value={ext}>
+                                  .{ext}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <button
+                            type="submit"
+                            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-md"
+                          >
+                            <Plus className="w-4 h-4" />
+                            {newDomainMode === 'subdomain' ? 'Generate Subdomain' : 'Connect Domain'}
+                          </button>
+                        </div>
+
+                        {newDomainMode === 'custom' && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Point your domain Nameservers to{' '}
+                            <span className="font-mono font-semibold">{settings.nameserver1}</span> &amp;{' '}
+                            <span className="font-mono font-semibold">{settings.nameserver2}</span> (or A record{' '}
+                            <span className="font-mono font-semibold">{settings.sharedServerIp}</span>).
+                          </p>
+                        )}
+                      </form>
+
+                      {workspace.domains.length === 0 && (
+                        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-2">
+                          <Globe className="w-8 h-8 text-emerald-500 mx-auto" />
+                          <h3 className="text-sm font-extrabold">No Websites Created Yet</h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                            Choose your preferred free subdomain or attach your custom domain above whenever you are ready.
+                          </p>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h1 className="text-2xl font-extrabold">Websites &amp; Domains</h1>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Manage your active websites, document roots, and Free AutoSSL certificates.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowDomainCreatePage(true)}
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-md shrink-0"
+                        >
+                          <Plus className="w-4 h-4" />
+                          Add New Domain / Subdomain
+                        </button>
+                      </div>
+
+                      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {workspace.domains.map((dom) => (
+                            <div
+                              key={dom.id}
+                              className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-sm font-bold">{dom.domain}</span>
+                                  <span
+                                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                      dom.type === 'primary'
+                                        ? 'bg-indigo-500/15 text-indigo-400'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {dom.type}
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                      dom.status === 'Active'
+                                        ? 'bg-emerald-500/15 text-emerald-500'
+                                        : 'bg-amber-500/15 text-amber-500'
+                                    }`}
+                                  >
+                                    {dom.status}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  Document Root: <span className="font-mono">{dom.rootPath}</span>
+                                </p>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                {dom.type !== 'primary' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetPrimaryDomain(dom.id)}
+                                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-indigo-500/40"
+                                  >
+                                    Set Primary
+                                  </button>
+                                )}
                                 <button
                                   type="button"
-                                  onClick={() => handleSetPrimaryDomain(dom.id)}
-                                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-indigo-500/40"
+                                  onClick={() => handleToggleSsl(dom.id)}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                                    dom.ssl
+                                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                                      : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
+                                  }`}
                                 >
-                                  Set Primary
+                                  <Lock className="w-3.5 h-3.5" />
+                                  {dom.ssl ? 'SSL Active' : 'Enable SSL'}
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleToggleSsl(dom.id)}
-                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-                                  dom.ssl
-                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                                    : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
-                                }`}
-                              >
-                                <Lock className="w-3.5 h-3.5" />
-                                {dom.ssl ? 'SSL Active' : 'Enable SSL'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveDomain(dom.id)}
-                                className="p-2 rounded-xl border border-rose-500/30 text-rose-500 hover:bg-rose-500/10"
-                                title="Remove domain"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveDomain(dom.id)}
+                                  className="p-2 rounded-xl border border-rose-500/30 text-rose-500 hover:bg-rose-500/10"
+                                  title="Remove domain"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    </>
                   )}
                 </div>
               )}
