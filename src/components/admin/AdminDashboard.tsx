@@ -416,6 +416,15 @@ export function AdminDashboard() {
   };
 
   const handleResetDemo = () => {
+    // This permanently deletes all saved settings, plans and blog posts from the database.
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        'Reset will permanently DELETE all saved settings, plans and blog posts from the database. This cannot be undone. Continue?'
+      )
+    ) {
+      return;
+    }
     const fresh = resetSiteStore();
     setDraftPlans(fresh.plans);
     setDraftSettings(fresh.settings);

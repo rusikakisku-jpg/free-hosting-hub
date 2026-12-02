@@ -4,6 +4,8 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { CheckCircle2, Mail, MessageSquare, Send, ShieldAlert } from 'lucide-react';
 import { siteConfig } from '@/config/site';
+import { useSiteStore } from '@/lib/siteStore';
+import TurnstileWidget from '@/components/TurnstileWidget';
 
 export default function ContactPage() {
   const [name, setName] = useState('');
@@ -11,12 +13,18 @@ export default function ContactPage() {
   const [topic, setTopic] = useState('General Hosting Question');
   const [message, setMessage] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const { store } = useSiteStore();
+  const captchaSiteKey = store.settings.enableTurnstileCaptcha ? String(store.settings.turnstileSiteKey || '').trim() : '';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !email.includes('@') || message.trim().length < 10) return;
+    setFormError('');
     try {
-      await fetch('/api/contact', {
+      const res = await fetch('/api/contact', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -24,8 +32,16 @@ export default function ContactPage() {
           email: email.trim(),
           topic,
           message: message.trim(),
+          turnstileToken,
         }),
       });
+      if (captchaSiteKey) setTurnstileResetSignal((n) => n + 1);
+      // Show real validation / captcha / rate-limit errors instead of a fake "sent" screen.
+      if (res.status === 400 || res.status === 429) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setFormError(data.error || 'Could not send your message. Please try again.');
+        return;
+      }
     } catch {
       // Non-blocking fallback
     }
@@ -155,6 +171,16 @@ export default function ContactPage() {
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
+
+              {captchaSiteKey && (
+                <TurnstileWidget siteKey={captchaSiteKey} onToken={setTurnstileToken} resetSignal={turnstileResetSignal} />
+              )}
+
+              {formError && (
+                <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">
+                  {formError}
+                </p>
+              )}
 
               <button
                 type="submit"

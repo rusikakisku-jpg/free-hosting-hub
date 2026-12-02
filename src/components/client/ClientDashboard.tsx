@@ -644,6 +644,7 @@ export default function ClientDashboard({
   }, [editingFile]);
 
   const persistWorkspace = async (next: ClientWorkspace, successMessage?: string) => {
+    const previousWorkspace = workspace;
     const stamped: ClientWorkspace = { ...next, updatedAt: new Date().toISOString() };
     setWorkspace(stamped);
     setSyncState('saving');
@@ -670,6 +671,22 @@ export default function ClientDashboard({
         const data = await res.json();
         setSyncState(data.dbConnected ? 'synced' : 'local');
         if (successMessage) showToast(successMessage);
+        return;
+      }
+      // Server rejected the change (e.g. domain already taken, too large, rate limited): roll back instead of faking success.
+      if ([400, 409, 413, 429].includes(res.status)) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        setWorkspace(previousWorkspace);
+        if (onPrimaryDomainChange) {
+          onPrimaryDomainChange(previousWorkspace.domains[0]?.domain || '');
+        }
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(previousWorkspace));
+        } catch {
+          // Ignore quota errors
+        }
+        setSyncState('synced');
+        showToast(errData.error || 'Could not save this change. Please try again.', 'err');
         return;
       }
     } catch {

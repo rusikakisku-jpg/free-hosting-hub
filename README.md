@@ -6,16 +6,37 @@ A modern, responsive, production-ready web hosting platform website (inspired by
 
 ## Included Pages & Features
 
-- **Home (`/`)**: Hero with interactive control panel preview, live Subdomain & Custom Domain Checker, trust stats, features bento grid, 3-step setup flow, plan cards, Softaculous 400+ apps showcase, testimonials, and FAQ accordion.
-- **Free Hosting (`/free-hosting/`)**: Full technical specifications (5 GB SSD, unlimited bandwidth, 400 MySQL databases, PHP 7.4–8.3, 50,000 daily hits, zero forced ads).
-- **Premium Hosting (`/premium-hosting/`)**: Monthly/Yearly billing toggle, Super Cloud & Business Turbo upgrade tiers, and detailed comparison matrix.
-- **Features (`/features/`)**: Deep-dive into PHP/Apache stack, MySQL/phpMyAdmin, File Manager/FTP, Cloudflare compatibility, and Softaculous apps.
-- **Domain Checker (`/domain-checker/`)**: Interactive free subdomain availability checker & custom domain nameserver guide.
-- **Free SSL Certificates (`/ssl-certificates/`)**: Interactive ACME `_acme-challenge` CNAME generator preview & Let's Encrypt / ZeroSSL instructions.
-- **Knowledge Base (`/knowledge-base/`)**: Searchable, category-filtered documentation hub with step-by-step tutorials.
-- **System Status (`/status/`)**: Live-style infrastructure health across global clusters, DNS, MySQL, and SSL engines.
-- **Auth & Interactive Client Area (`/register/`, `/login/`, `/client-area/`)**: Account registration with password strength meter, login flow, and interactive Client Area dashboard (create up to 3 accounts, copy FTP/MySQL credentials, manage Free SSL, view resource quotas).
-- **Company & Legal (`/about/`, `/contact/`, `/terms/`, `/privacy/`, `/abuse/`)**: Complete trust, support, and compliance pages.
+- **Home (`/`)**: Hero with interactive control panel preview, live Subdomain & Custom Domain Checker, trust stats, features grid, plan cards and FAQ accordion.
+- **Free Hosting (`/free-hosting/`)** and **Premium Hosting (`/premium-hosting/`)**: plan details, billing toggle and comparison matrix.
+- **Domain Checker (`/domain-checker/`)**: free subdomain availability checker & custom domain nameserver guide.
+- **Blog (`/blogs/`)**: articles managed from the Admin Console (TinyMCE editor, stored in Cloudflare D1).
+- **Auth (`/login/`)**: email + password sign up / sign in, email OTP verification, 3-step OTP password reset and Google sign-in.
+- **Client Dashboard (`/dashboard/`)**: domains, apps, databases, File Manager, emails, cron jobs, backups, support tickets, plans and profile.
+- **Admin Console (`https://setup.freehostinghub.com/`)**: users, domains, plans, support desk, blog CMS, settings and audit log.
+- **Company & Legal (`/about/`, `/contact/`, `/terms/`, `/privacy/`, `/abuse/`)**.
+
+> **Note:** the client dashboard currently stores hosting data (domains, databases, files, cron jobs…) in Cloudflare D1 only.
+> Real hosting accounts are **not** provisioned yet — a hosting backend (e.g. MyOwnFreeHost API or a VPS control panel API)
+> still has to be connected.
+
+### Cloudflare Variables & Secrets
+
+| Name | Required | Purpose |
+|---|---|---|
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Yes | Admin Console login |
+| `USER_SESSION_SECRET` (or `ADMIN_SESSION_SECRET`) | Recommended | Signs user sessions. If none is set, a random secret is generated once and stored in D1 (`app_secrets` table). |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional | Google sign-in |
+| `EMAIL` binding / `RESEND_API_KEY` / `BREVO_API_KEY`, `EMAIL_FROM` | Optional | Verification & password reset emails |
+| `TURNSTILE_SECRET_KEY` | Optional | Cloudflare Turnstile captcha. Also save the **site key** in Admin → Settings and enable the Turnstile toggle. |
+
+### Built-in protections
+
+- Rate limiting (stored in D1 `rate_limits`) on login, sign up, OTP, password reset, resend emails, contact form, tickets and admin login.
+- OTP codes are burned after 5 wrong attempts.
+- Changing or resetting a password signs out other sessions; password reset tokens are single-use.
+- Google access tokens are only accepted if they were issued to this site's Google client ID.
+- A domain/subdomain can be claimed by only one account (D1 `domain_claims`).
+- Contact-form messages with an unverified sender never appear inside that user's dashboard.
 
 ---
 

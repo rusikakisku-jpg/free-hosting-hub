@@ -44,6 +44,8 @@ export interface SiteSettingsState {
   blockDisposableEmails: boolean;
   autoSuspendAbuse: boolean;
   enableTurnstileCaptcha: boolean;
+  /** Public Cloudflare Turnstile site key. The secret key stays in Cloudflare as TURNSTILE_SECRET_KEY. */
+  turnstileSiteKey: string;
   // Billing & SMTP
   billingCurrency: 'USD' | 'INR' | 'EUR';
   paymentGatewayMode: 'Stripe + Razorpay' | 'PayPal + Stripe' | 'WHMCS Checkout';
@@ -159,6 +161,7 @@ export const defaultSiteStore: LiveSiteStore = {
     blockDisposableEmails: true,
     autoSuspendAbuse: true,
     enableTurnstileCaptcha: true,
+    turnstileSiteKey: '',
     billingCurrency: 'USD',
     paymentGatewayMode: 'Stripe + Razorpay',
     smtpHost: 'smtp.resend.com',

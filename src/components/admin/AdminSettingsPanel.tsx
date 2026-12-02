@@ -399,6 +399,23 @@ export function AdminSettingsPanel({
             </div>
           </div>
 
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Cloudflare Turnstile Site Key
+            </label>
+            <input
+              type="text"
+              value={draftSettings.turnstileSiteKey || ''}
+              onChange={(e) => setDraftSettings({ ...draftSettings, turnstileSiteKey: e.target.value.trim() })}
+              placeholder="0x4AAAAAAA..."
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Captcha turns on only when this site key is saved, the toggle below is enabled and the
+              TURNSTILE_SECRET_KEY secret is set in Cloudflare.
+            </p>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[
               { key: 'forceHttpsDefault', label: 'Force HTTPS Redirect', desc: 'Automatically redirect HTTP visitors to HTTPS.' },

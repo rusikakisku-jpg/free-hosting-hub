@@ -76,7 +76,13 @@ async function getAdminSigningKey(env) {
 }
 
 async function getUserSigningKey(env) {
-  const seed = `fhh-user:${env.ADMIN_SESSION_SECRET || env.USER_SESSION_SECRET || env.ADMIN_PASSWORD || 'freehostinghub-default-key'}`;
+  // Never fall back to a hard-coded key (it is public in the repository and would allow forged sessions).
+  let secret = String(env.ADMIN_SESSION_SECRET || env.USER_SESSION_SECRET || env.ADMIN_PASSWORD || '');
+  if (!secret) secret = await getOrCreateStoredUserSecret(env.DB);
+  if (!secret) {
+    throw new Error('Session secret is not configured. Set USER_SESSION_SECRET in Cloudflare Variables & Secrets.');
+  }
+  const seed = `fhh-user:${secret}`;
   const rawHash = await crypto.subtle.digest('SHA-256', encoder.encode(seed));
   return crypto.subtle.importKey('raw', rawHash, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
@@ -137,6 +143,159 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Security helpers (rate limiting, HTML escaping, session versioning, captcha)
+// ---------------------------------------------------------------------------
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_OTP_ATTEMPTS = 5;
+const MAX_WORKSPACE_BYTES = 1536 * 1024; // keep below the ~2 MB D1 row size limit
+const MAX_WORKSPACE_DOMAINS = 50;
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getClientIp(request) {
+  const direct = request.headers.get('cf-connecting-ip');
+  if (direct) return direct.trim();
+  const forwarded = request.headers.get('x-forwarded-for') || '';
+  return forwarded.split(',')[0].trim() || 'unknown';
+}
+
+function newId(prefix) {
+  return `${prefix}-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+}
+
+/**
+ * Fixed-window rate limiter stored in D1. Returns { ok, retryAfter }.
+ * Fails open (allows the request) if the database is unavailable so the site never breaks.
+ */
+async function checkRateLimit(db, bucket, limit, windowSeconds) {
+  if (!db) return { ok: true, retryAfter: 0 };
+  try {
+    await ensureD1Schema(db);
+    const now = Math.floor(Date.now() / 1000);
+    const windowStart = now - (now % windowSeconds);
+    const key = `${bucket}:${windowStart}`;
+    const row = await db
+      .prepare(
+        'INSERT INTO rate_limits (key, count, expires_at) VALUES (?, 1, ?) ON CONFLICT(key) DO UPDATE SET count = count + 1 RETURNING count',
+      )
+      .bind(key, windowStart + windowSeconds)
+      .first();
+    if (Math.random() < 0.02) {
+      await db.prepare('DELETE FROM rate_limits WHERE expires_at < ?').bind(now).run();
+    }
+    const count = Number(row?.count || 0);
+    return { ok: count <= limit, retryAfter: Math.max(1, windowStart + windowSeconds - now) };
+  } catch {
+    return { ok: true, retryAfter: 0 };
+  }
+}
+
+async function enforceRateLimits(db, rules) {
+  for (const rule of rules) {
+    const res = await checkRateLimit(db, rule.bucket, rule.limit, rule.windowSeconds);
+    if (!res.ok) {
+      return jsonResponse(
+        { ok: false, rateLimited: true, error: 'Too many attempts. Please wait a few minutes and try again.' },
+        429,
+        { 'retry-after': String(res.retryAfter || 60) },
+      );
+    }
+  }
+  return null;
+}
+
+/** Short fingerprint of the password hash: changing/resetting the password invalidates old sessions. */
+async function passwordVersion(passwordHash) {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(`pv:${String(passwordHash || '')}`));
+  return toHex(new Uint8Array(digest)).slice(0, 16);
+}
+
+/** Verifies the user session cookie. Rejects special-purpose tokens (password reset, OAuth state). */
+async function readUserSessionPayload(request, env) {
+  const token = readCookie(request, USER_COOKIE);
+  if (!token) return null;
+  const key = await getUserSigningKey(env);
+  const payload = await verifyTokenWithKey(token, key);
+  if (!payload || !payload.email || payload.purpose) return null;
+  return payload;
+}
+
+/** Sessions issued before a password change/reset carry an outdated pv and are rejected. */
+async function sessionMatchesUser(payload, user) {
+  if (!payload || !user) return false;
+  if (payload.pv && payload.pv !== (await passwordVersion(user.password_hash))) return false;
+  return true;
+}
+
+function turnstileRequired(env, settings) {
+  return Boolean(
+    String(env.TURNSTILE_SECRET_KEY || '').trim() &&
+      settings?.enableTurnstileCaptcha === true &&
+      String(settings?.turnstileSiteKey || '').trim(),
+  );
+}
+
+/** Cloudflare Turnstile check. Only enforced when the secret, site key and admin toggle are all set. */
+async function verifyTurnstile(env, settings, token, ip) {
+  if (!turnstileRequired(env, settings)) return true;
+  const responseToken = String(token || '').trim();
+  if (!responseToken) return false;
+  try {
+    const form = new URLSearchParams();
+    form.set('secret', String(env.TURNSTILE_SECRET_KEY).trim());
+    form.set('response', responseToken);
+    if (ip && ip !== 'unknown') form.set('remoteip', ip);
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      body: form,
+    });
+    const data = await res.json();
+    return Boolean(data && data.success);
+  } catch {
+    return false;
+  }
+}
+
+function captchaFailedResponse() {
+  return jsonResponse(
+    { ok: false, captchaRequired: true, error: 'Please complete the security check (captcha) and try again.' },
+    400,
+  );
+}
+
+let cachedStoredUserSecret = '';
+
+/** Random per-deployment secret kept in D1, used only when no session secret env variable is configured. */
+async function getOrCreateStoredUserSecret(db) {
+  if (cachedStoredUserSecret) return cachedStoredUserSecret;
+  if (!db) return '';
+  await ensureD1Schema(db);
+  const read = async () => {
+    const row = await db.prepare("SELECT value FROM app_secrets WHERE name = 'user_session_secret'").first();
+    return row && row.value ? String(row.value) : '';
+  };
+  let secret = await read();
+  if (!secret) {
+    const fresh = toHex(crypto.getRandomValues(new Uint8Array(32)));
+    await db
+      .prepare("INSERT OR IGNORE INTO app_secrets (name, value, created_at) VALUES ('user_session_secret', ?, ?)")
+      .bind(fresh, new Date().toISOString())
+      .run();
+    secret = await read();
+  }
+  cachedStoredUserSecret = secret;
+  return secret;
+}
+
 async function ensureD1Schema(db) {
   if (!db || schemaReady) return;
   await db.batch([
@@ -155,11 +314,38 @@ async function ensureD1Schema(db) {
     db.prepare(
       "CREATE TABLE IF NOT EXISTS blog_posts (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, category TEXT NOT NULL, read_time TEXT NOT NULL, author TEXT NOT NULL, published_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'published', views INTEGER NOT NULL DEFAULT 0, gradient TEXT NOT NULL, summary TEXT NOT NULL, content_html TEXT NOT NULL, steps_json TEXT, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
     ),
+    db.prepare(
+      'CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL)',
+    ),
+    db.prepare(
+      'CREATE TABLE IF NOT EXISTS app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TEXT NOT NULL)',
+    ),
+    db.prepare(
+      'CREATE TABLE IF NOT EXISTS domain_claims (domain TEXT PRIMARY KEY, email TEXT NOT NULL, created_at TEXT NOT NULL)',
+    ),
   ]);
+  // Safe idempotent migration for pre-existing auth_users tables
   try {
     await db.prepare('ALTER TABLE auth_users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1').run();
   } catch {
     // Column already exists
+  }
+  // Safe idempotent migration: count wrong OTP guesses so codes cannot be brute-forced
+  try {
+    await db.prepare('ALTER TABLE email_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0').run();
+  } catch {
+    // Column already exists
+  }
+  // The legacy demo/primary-domain cleanup below scans every workspace row, so it only runs once per database.
+  let legacyCleanupDone = false;
+  try {
+    legacyCleanupDone = Boolean(await getKvJson(db, 'migration_legacy_cleanup_v1'));
+  } catch {
+    legacyCleanupDone = false;
+  }
+  if (legacyCleanupDone) {
+    schemaReady = true;
+    return;
   }
   // Remove any legacy demo user account and associated data safely from D1
   try {
@@ -210,6 +396,7 @@ async function ensureD1Schema(db) {
         }
       }
     }
+    await setKvJson(db, 'migration_legacy_cleanup_v1', { doneAt: new Date().toISOString() });
   } catch {
     // Ignore if optional cleanup rows do not exist
   }
@@ -261,13 +448,29 @@ async function issueEmailOtp(db, email, purpose) {
 async function consumeEmailOtp(db, email, purpose, code) {
   const normEmail = String(email).trim().toLowerCase();
   const codeHash = await hashOtp(normEmail, purpose, code);
+  // Only the newest active code is valid. Every wrong guess is counted and the code is
+  // burned after MAX_OTP_ATTEMPTS failures, so the 6-digit space cannot be brute-forced.
   const row = await db
     .prepare(
-      'SELECT id FROM email_tokens WHERE email = ? AND purpose = ? AND code_hash = ? AND used = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1',
+      'SELECT id, code_hash, attempts FROM email_tokens WHERE email = ? AND purpose = ? AND used = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1',
     )
-    .bind(normEmail, purpose, codeHash, Date.now())
+    .bind(normEmail, purpose, Date.now())
     .first();
   if (!row || !row.id) return false;
+  const attempts = Number(row.attempts || 0);
+  if (attempts >= MAX_OTP_ATTEMPTS) {
+    await db.prepare('UPDATE email_tokens SET used = 1 WHERE id = ?').bind(row.id).run();
+    return false;
+  }
+  const matches = await safeEqual(String(row.code_hash || ''), codeHash);
+  if (!matches) {
+    const nextAttempts = attempts + 1;
+    await db
+      .prepare('UPDATE email_tokens SET attempts = ?, used = CASE WHEN ? >= ? THEN 1 ELSE used END WHERE id = ?')
+      .bind(nextAttempts, nextAttempts, MAX_OTP_ATTEMPTS, row.id)
+      .run();
+    return false;
+  }
   await db.prepare('UPDATE email_tokens SET used = 1 WHERE id = ?').bind(row.id).run();
   return true;
 }
@@ -375,8 +578,15 @@ async function sendTransactionalEmail(env, settings, { to, toName, subject, html
 }
 
 function buildAuthEmailTemplate({ brand, title, intro, otp, actionUrl, actionLabel }) {
+  // Plain-text values for the text part; HTML-escaped copies for the HTML part (user names are untrusted input).
+  const plain = { brand, title, intro, otp, actionUrl, actionLabel };
+  brand = escapeHtml(brand);
+  title = escapeHtml(title);
+  intro = escapeHtml(intro);
+  otp = escapeHtml(otp);
+  actionLabel = escapeHtml(actionLabel);
   const linkBlock = actionUrl
-    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0;"><tr><td align="center"><a href="${actionUrl}" style="display:inline-block;padding:13px 30px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;">${actionLabel}</a></td></tr></table>`
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0;"><tr><td align="center"><a href="${escapeHtml(actionUrl)}" style="display:inline-block;padding:13px 30px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;">${actionLabel}</a></td></tr></table>`
     : '';
   return {
     html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:28px;background:#0f172a;color:#e2e8f0;border-radius:16px;border:1px solid #1e293b;">
@@ -390,11 +600,18 @@ function buildAuthEmailTemplate({ brand, title, intro, otp, actionUrl, actionLab
       ${linkBlock}
       <p style="font-size:12px;color:#64748b;margin:20px 0 0;text-align:center;">This code expires in 15 minutes. If you did not request this, you can safely ignore this email.</p>
     </div>`,
-    text: `${brand} — ${title}\n\n${intro}\n\nYour 6-digit code: ${otp}\n${actionUrl ? `${actionLabel}: ${actionUrl}\n` : ''}\nExpires in 15 minutes.`,
+    text: `${plain.brand} — ${plain.title}\n\n${plain.intro}\n\nYour 6-digit code: ${plain.otp}\n${plain.actionUrl ? `${plain.actionLabel}: ${plain.actionUrl}\n` : ''}\nExpires in 15 minutes.`,
   };
 }
 
 function buildAccountActiveEmailTemplate({ brand, name, email, plan, controlPanelHost, portalUrl }) {
+  const plain = { brand, name, email, plan, controlPanelHost, portalUrl };
+  brand = escapeHtml(brand);
+  name = escapeHtml(name);
+  email = escapeHtml(email);
+  plan = escapeHtml(plan);
+  controlPanelHost = escapeHtml(controlPanelHost);
+  portalUrl = escapeHtml(portalUrl);
   return {
     html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:28px;background:#0f172a;color:#e2e8f0;border-radius:16px;border:1px solid #1e293b;">
       <p style="font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:#34d399;font-weight:700;margin:0 0 8px;">${brand} &bull; Account Active</p>
@@ -414,7 +631,7 @@ function buildAccountActiveEmailTemplate({ brand, name, email, plan, controlPane
       </table>
       <p style="font-size:12px;color:#64748b;margin:20px 0 0;text-align:center;">Thank you for choosing ${brand}. Zero forced ads &bull; Free SSL included.</p>
     </div>`,
-    text: `${brand} — Account Active!\n\nHi ${name},\nYour email has been verified and your hosting account is now Active.\n\nAccount Email: ${email}\nActive Plan: ${plan}\nControl Panel: ${controlPanelHost}\n\nOpen Client Portal: ${portalUrl}`,
+    text: `${plain.brand} — Account Active!\n\nHi ${plain.name},\nYour email has been verified and your hosting account is now Active.\n\nAccount Email: ${plain.email}\nActive Plan: ${plain.plan}\nControl Panel: ${plain.controlPanelHost}\n\nOpen Client Portal: ${plain.portalUrl}`,
   };
 }
 
@@ -485,6 +702,20 @@ const DISPOSABLE_DOMAINS = new Set([
   'yopmail.com',
   'trashmail.com',
   'throwawaymail.com',
+  'temp-mail.org',
+  'tempmailo.com',
+  'sharklasers.com',
+  'guerrillamail.net',
+  'getnada.com',
+  'dispostable.com',
+  'maildrop.cc',
+  'mailnesia.com',
+  'fakeinbox.com',
+  'emailondeck.com',
+  'mohmal.com',
+  'tempail.com',
+  'mintemail.com',
+  'mytemp.email',
 ]);
 
 async function handlePublicStoreApi(request, env) {
@@ -525,11 +756,34 @@ async function handleContactApi(request, env) {
   if (name.length < 2 || !email.includes('@') || message.length < 5) {
     return jsonResponse({ ok: false, error: 'Please complete all required fields.' }, 400);
   }
+  if (name.length > 100 || email.length > 254 || topic.length > 120 || message.length > 5000) {
+    return jsonResponse({ ok: false, error: 'Message is too long. Please shorten it and try again.' }, 400);
+  }
+
   if (!env.DB) {
     return jsonResponse({ ok: true, dbConnected: false });
   }
+
+  const ip = getClientIp(request);
+  const limited = await enforceRateLimits(env.DB, [{ bucket: `contact:ip:${ip}`, limit: 5, windowSeconds: 3600 }]);
+  if (limited) return limited;
+
+  // The contact form is public, so its sender email is NOT proven. Mark it as verified only when
+  // the visitor is signed in as that same email; unverified messages never show up in that user's dashboard.
+  let senderVerified = false;
+  try {
+    const sessionPayload = await readUserSessionPayload(request, env);
+    senderVerified = Boolean(sessionPayload && String(sessionPayload.email).toLowerCase() === email);
+  } catch {
+    senderVerified = false;
+  }
+
   try {
     await ensureD1Schema(env.DB);
+    const contactSettings = (await getKvJson(env.DB, 'site_settings')) || {};
+    if (!(await verifyTurnstile(env, contactSettings, body.turnstileToken, ip))) {
+      return captchaFailedResponse();
+    }
     const existing = (await getKvJson(env.DB, 'admin_tickets')) || [];
     const mappedCategory = topic.toLowerCase().includes('abuse')
       ? 'Abuse Report'
@@ -540,12 +794,15 @@ async function handleContactApi(request, env) {
       : 'DNS & Domains';
 
     const newTicket = {
-      id: `tkt-${Date.now().toString().slice(-5)}`,
+      id: newId('tkt'),
       subject: `${topic} — ${name}`,
       userEmail: email,
       category: mappedCategory,
       priority: 'medium',
       status: 'open',
+      source: 'contact_form',
+      senderVerified,
+      createdAtMs: Date.now(),
       updatedAt: 'Just now',
       messages: [
         {
@@ -586,7 +843,7 @@ async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmai
           'INSERT INTO auth_users (id, name, email, password_hash, domain, plan, provider, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         )
         .bind(
-          `usr-${Date.now().toString().slice(-6)}`,
+          newId('usr'),
           displayName,
           verifiedEmail,
           oauthHash,
@@ -602,6 +859,16 @@ async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmai
     if (user?.status === 'suspended') {
       return { suspended: true };
     }
+    if (user && Number(user.email_verified) === 0) {
+      // Google has proven ownership of this email. Someone else may have pre-registered it
+      // with a password they control, so mark it verified and invalidate that unverified password.
+      const freshHash = await hashPasswordPBKDF2(`oauth-${crypto.randomUUID()}`);
+      await db
+        .prepare("UPDATE auth_users SET email_verified = 1, password_hash = ?, provider = 'google' WHERE email = ?")
+        .bind(freshHash, verifiedEmail)
+        .run();
+      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
+    }
     if (user) {
       userSession = {
         name: user.name,
@@ -615,8 +882,13 @@ async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmai
   }
 
   const key = await getUserSigningKey(env);
+  let pv;
+  if (db) {
+    const pvRow = await db.prepare('SELECT password_hash FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
+    if (pvRow) pv = await passwordVersion(pvRow.password_hash);
+  }
   const token = await signTokenWithKey(
-    { ...userSession, iat: signedInAt, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 },
+    { ...userSession, pv, iat: signedInAt, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 },
     key,
   );
   const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=${7 * 24 * 60 * 60};`;
@@ -643,18 +915,21 @@ async function handleUserAuthApi(request, env, url) {
     const emailProviderReady = hasEmailProvider(env);
 
     try {
-      const token = readCookie(request, USER_COOKIE);
-      const key = await getUserSigningKey(env);
-      const payload = await verifyTokenWithKey(token, key);
+      const payload = await readUserSessionPayload(request, env);
       if (!payload || !payload.email) {
         return jsonResponse({ dbConnected: Boolean(db), googleConfigured, emailProviderReady, authenticated: false });
       }
       if (db) {
         const user = await db
-          .prepare('SELECT id, name, email, domain, plan, provider, status, email_verified, created_at FROM auth_users WHERE email = ?')
+          .prepare('SELECT id, name, email, domain, plan, provider, status, email_verified, created_at, password_hash FROM auth_users WHERE email = ?')
           .bind(String(payload.email).toLowerCase())
           .first();
-        if (!user || user.status === 'suspended' || Number(user.email_verified) === 0) {
+        if (
+          !user ||
+          user.status === 'suspended' ||
+          Number(user.email_verified) === 0 ||
+          !(await sessionMatchesUser(payload, user))
+        ) {
           return jsonResponse({ dbConnected: true, googleConfigured, emailProviderReady, authenticated: false });
         }
         return jsonResponse({
@@ -805,7 +1080,8 @@ async function handleUserAuthApi(request, env, url) {
       });
       const profile = await gRes.json();
       const verifiedEmail = String(profile?.email || '').trim().toLowerCase();
-      if (!gRes.ok || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedEmail)) {
+      const googleEmailUnverified = profile?.email_verified === false || profile?.email_verified === 'false';
+      if (!gRes.ok || googleEmailUnverified || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedEmail)) {
         return new Response(null, {
           status: 302,
           headers: { location: `${url.origin}/login/?oauth_error=failed`, 'set-cookie': clearStateCookie },
@@ -860,6 +1136,42 @@ async function handleUserAuthApi(request, env, url) {
 
   const email = String(body.email || '').trim().toLowerCase();
   const remember = body.remember !== false;
+  const clientIp = getClientIp(request);
+
+  // Brute-force & spam protection for every public auth endpoint (per IP and per target email).
+  const authRateRules = {
+    '/api/auth/register': [{ bucket: `register:ip:${clientIp}`, limit: 10, windowSeconds: 3600 }],
+    '/api/auth/login': [
+      { bucket: `login:ip:${clientIp}`, limit: 30, windowSeconds: 900 },
+      { bucket: `login:email:${email}`, limit: 10, windowSeconds: 900 },
+    ],
+    '/api/auth/verify-email': [
+      { bucket: `otp:ip:${clientIp}`, limit: 30, windowSeconds: 900 },
+      { bucket: `otp:verify:${email}`, limit: 10, windowSeconds: 900 },
+    ],
+    '/api/auth/verify-reset-otp': [
+      { bucket: `otp:ip:${clientIp}`, limit: 30, windowSeconds: 900 },
+      { bucket: `otp:reset:${email}`, limit: 10, windowSeconds: 900 },
+    ],
+    '/api/auth/reset': [
+      { bucket: `reset:ip:${clientIp}`, limit: 20, windowSeconds: 900 },
+      { bucket: `reset:email:${email}`, limit: 10, windowSeconds: 900 },
+    ],
+    '/api/auth/resend-verification': [
+      { bucket: `mail:ip:${clientIp}`, limit: 10, windowSeconds: 3600 },
+      { bucket: `mail:verify:${email}`, limit: 3, windowSeconds: 900 },
+    ],
+    '/api/auth/forgot': [
+      { bucket: `mail:ip:${clientIp}`, limit: 10, windowSeconds: 3600 },
+      { bucket: `mail:forgot:${email}`, limit: 3, windowSeconds: 900 },
+    ],
+    '/api/auth/google': [{ bucket: `google:ip:${clientIp}`, limit: 30, windowSeconds: 900 }],
+    '/api/auth/change-password': [{ bucket: `chpass:ip:${clientIp}`, limit: 10, windowSeconds: 900 }],
+  };
+  if (request.method === 'POST' && authRateRules[url.pathname]) {
+    const limited = await enforceRateLimits(db, authRateRules[url.pathname]);
+    if (limited) return limited;
+  }
 
   if (url.pathname === '/api/auth/register' && request.method === 'POST') {
     const name = String(body.name || '').trim();
@@ -871,6 +1183,12 @@ async function handleUserAuthApi(request, env, url) {
     }
     if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6) {
       return jsonResponse({ ok: false, error: 'Valid name, email, and 6+ char password are required.' }, 400);
+    }
+    if (name.length > 60 || email.length > 254 || password.length > 128) {
+      return jsonResponse({ ok: false, error: 'Name (max 60), email or password (max 128 chars) is too long.' }, 400);
+    }
+    if (!(await verifyTurnstile(env, settings, body.turnstileToken, clientIp))) {
+      return captchaFailedResponse();
     }
     const emailDomain = email.split('@')[1] || '';
     if (settings.blockDisposableEmails !== false && DISPOSABLE_DOMAINS.has(emailDomain)) {
@@ -895,7 +1213,7 @@ async function handleUserAuthApi(request, env, url) {
 
     const emailProviderReady = hasEmailProvider(env);
     const shouldVerifyEmail = emailProviderReady && settings.requireEmailVerification !== false;
-    const id = `usr-${Date.now().toString().slice(-6)}`;
+    const id = newId('usr');
     const domain = '';
     const passwordHash = await hashPasswordPBKDF2(password);
     const createdAt = new Date().toISOString();
@@ -940,7 +1258,10 @@ async function handleUserAuthApi(request, env, url) {
     const userSession = { name, email, domain, plan: 'Free Forever', provider: 'email', signedInAt: createdAt };
     const key = await getUserSigningKey(env);
     const ttlMs = remember ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
-    const token = await signTokenWithKey({ email, iat: createdAt, exp: Date.now() + ttlMs }, key);
+    const token = await signTokenWithKey(
+      { email, pv: await passwordVersion(passwordHash), iat: createdAt, exp: Date.now() + ttlMs },
+      key,
+    );
     const maxAgeAttr = remember ? ` Max-Age=${7 * 24 * 60 * 60};` : '';
     const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax;${maxAgeAttr}`;
 
@@ -997,7 +1318,15 @@ async function handleUserAuthApi(request, env, url) {
       signedInAt,
     };
     const key = await getUserSigningKey(env);
-    const token = await signTokenWithKey({ email: user.email, iat: signedInAt, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 }, key);
+    const token = await signTokenWithKey(
+      {
+        email: user.email,
+        pv: await passwordVersion(user.password_hash),
+        iat: signedInAt,
+        exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+      },
+      key,
+    );
     const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=${7 * 24 * 60 * 60};`;
     return jsonResponse({ ok: true, dbConnected: true, user: userSession }, 200, { 'set-cookie': cookie });
   }
@@ -1041,7 +1370,7 @@ async function handleUserAuthApi(request, env, url) {
 
   if (url.pathname === '/api/auth/login' && request.method === 'POST') {
     const password = String(body.password || '');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6 || password.length > 1024) {
       return jsonResponse({ ok: false, error: 'Please enter a valid email and password.' }, 400);
     }
 
@@ -1083,7 +1412,10 @@ async function handleUserAuthApi(request, env, url) {
     };
     const key = await getUserSigningKey(env);
     const ttlMs = remember ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
-    const token = await signTokenWithKey({ email: user.email, iat: signedInAt, exp: Date.now() + ttlMs }, key);
+    const token = await signTokenWithKey(
+      { email: user.email, pv: await passwordVersion(user.password_hash), iat: signedInAt, exp: Date.now() + ttlMs },
+      key,
+    );
     const maxAgeAttr = remember ? ` Max-Age=${7 * 24 * 60 * 60};` : '';
     const cookie = `${USER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax;${maxAgeAttr}`;
 
@@ -1097,9 +1429,23 @@ async function handleUserAuthApi(request, env, url) {
       return jsonResponse({ ok: false, error: 'Google OAuth access token is required.' }, 401);
     }
 
+    // The access token must have been issued to OUR Google client. Without this check a token
+    // obtained by any other website (for the same Google user) could be replayed here to log in.
+    const expectedClientId = String(env.GOOGLE_CLIENT_ID || settings?.googleClientId || '').trim();
+    if (!expectedClientId) {
+      return jsonResponse({ ok: false, error: 'Google sign-in is not configured on the server.' }, 503);
+    }
+
     let verifiedEmail = '';
     let verifiedName = '';
     try {
+      const infoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+      );
+      const tokenInfo = await infoRes.json().catch(() => ({}));
+      if (!infoRes.ok || (tokenInfo.aud !== expectedClientId && tokenInfo.azp !== expectedClientId)) {
+        return jsonResponse({ ok: false, error: 'Google OAuth token verification failed.' }, 401);
+      }
       const gRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { authorization: `Bearer ${accessToken}` },
       });
@@ -1109,6 +1455,9 @@ async function handleUserAuthApi(request, env, url) {
       const profile = await gRes.json();
       if (!profile || !profile.email) {
         return jsonResponse({ ok: false, error: 'Google account email not returned.' }, 401);
+      }
+      if (profile.email_verified === false || profile.email_verified === 'false') {
+        return jsonResponse({ ok: false, error: 'Your Google account email is not verified.' }, 401);
       }
       verifiedEmail = String(profile.email).trim().toLowerCase();
       verifiedName = String(profile.name || '').trim();
@@ -1140,6 +1489,10 @@ async function handleUserAuthApi(request, env, url) {
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return jsonResponse({ ok: false, error: 'Please enter a valid account email address.' }, 400);
+    }
+    const forgotSettings = (await getKvJson(db, 'site_settings')) || {};
+    if (!(await verifyTurnstile(env, forgotSettings, body.turnstileToken, clientIp))) {
+      return captchaFailedResponse();
     }
     const existing = await db.prepare('SELECT name FROM auth_users WHERE email = ?').bind(email).first();
     if (existing) {
@@ -1188,9 +1541,14 @@ async function handleUserAuthApi(request, env, url) {
     if (!otpValid) {
       return jsonResponse({ ok: false, error: 'Invalid or expired 6-digit reset code.' }, 400);
     }
+    const resetUser = await db.prepare('SELECT password_hash FROM auth_users WHERE email = ?').bind(email).first();
+    if (!resetUser) {
+      return jsonResponse({ ok: false, error: 'Invalid or expired 6-digit reset code.' }, 400);
+    }
     const key = await getUserSigningKey(env);
+    // pv binds the token to the current password, so it stops working once the password is changed (single use).
     const resetToken = await signTokenWithKey(
-      { purpose: 'reset_password', email, exp: Date.now() + 10 * 60 * 1000 },
+      { purpose: 'reset_password', email, pv: await passwordVersion(resetUser.password_hash), exp: Date.now() + 10 * 60 * 1000 },
       key,
     );
     return jsonResponse({
@@ -1220,14 +1578,21 @@ async function handleUserAuthApi(request, env, url) {
       return jsonResponse({ ok: false, error: 'Valid email and 6+ character new password are required.' }, 400);
     }
 
+    if (newPassword.length > 128) {
+      return jsonResponse({ ok: false, error: 'New password must be 128 characters or fewer.' }, 400);
+    }
+
     let authorized = false;
     if (resetToken) {
       const key = await getUserSigningKey(env);
       const tokenPayload = await verifyTokenWithKey(resetToken, key);
+      const targetUser = await db.prepare('SELECT password_hash FROM auth_users WHERE email = ?').bind(email).first();
       if (
         tokenPayload &&
+        targetUser &&
         tokenPayload.purpose === 'reset_password' &&
-        String(tokenPayload.email || '').trim().toLowerCase() === email
+        String(tokenPayload.email || '').trim().toLowerCase() === email &&
+        tokenPayload.pv === (await passwordVersion(targetUser.password_hash))
       ) {
         authorized = true;
       } else {
@@ -1251,9 +1616,7 @@ async function handleUserAuthApi(request, env, url) {
   }
 
   if (url.pathname === '/api/auth/change-password' && request.method === 'POST') {
-    const token = readCookie(request, USER_COOKIE);
-    const key = await getUserSigningKey(env);
-    const payload = await verifyTokenWithKey(token, key);
+    const payload = await readUserSessionPayload(request, env);
     if (!payload || !payload.email) {
       return jsonResponse({ ok: false, error: 'Unauthorized. Please sign in first.' }, 401);
     }
@@ -1263,9 +1626,15 @@ async function handleUserAuthApi(request, env, url) {
     if (newPassword.length < 6) {
       return jsonResponse({ ok: false, error: 'New password must be at least 6 characters.' }, 400);
     }
+    if (newPassword.length > 128) {
+      return jsonResponse({ ok: false, error: 'New password must be 128 characters or fewer.' }, 400);
+    }
     const user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(authEmail).first();
     if (!user) {
       return jsonResponse({ ok: false, error: 'Account not found.' }, 404);
+    }
+    if (user.status === 'suspended' || !(await sessionMatchesUser(payload, user))) {
+      return jsonResponse({ ok: false, error: 'Unauthorized. Please sign in first.' }, 401);
     }
     if (user.provider === 'email') {
       const match = await verifyPasswordPBKDF2(currentPassword, user.password_hash);
@@ -1275,17 +1644,31 @@ async function handleUserAuthApi(request, env, url) {
     }
     const newHash = await hashPasswordPBKDF2(newPassword);
     await db.prepare('UPDATE auth_users SET password_hash = ? WHERE email = ?').bind(newHash, authEmail).run();
-    return jsonResponse({ ok: true, dbConnected: true, message: 'Password updated successfully.' });
+    // Other devices are signed out (their pv no longer matches); this device gets a fresh session.
+    const key = await getUserSigningKey(env);
+    const refreshedAt = new Date().toISOString();
+    const freshToken = await signTokenWithKey(
+      { email: authEmail, pv: await passwordVersion(newHash), iat: refreshedAt, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 },
+      key,
+    );
+    const freshCookie = `${USER_COOKIE}=${encodeURIComponent(freshToken)}; Path=/; HttpOnly;${secureFlag} SameSite=Lax; Max-Age=${7 * 24 * 60 * 60};`;
+    return jsonResponse(
+      { ok: true, dbConnected: true, message: 'Password updated successfully.' },
+      200,
+      { 'set-cookie': freshCookie },
+    );
   }
 
   if (url.pathname === '/api/auth/update-profile' && request.method === 'POST') {
-    const token = readCookie(request, USER_COOKIE);
-    const key = await getUserSigningKey(env);
-    const payload = await verifyTokenWithKey(token, key);
+    const payload = await readUserSessionPayload(request, env);
     if (!payload || !payload.email) {
       return jsonResponse({ ok: false, error: 'Unauthorized. Please sign in first.' }, 401);
     }
     const authEmail = String(payload.email).trim().toLowerCase();
+    const profileUser = await db.prepare('SELECT status, password_hash FROM auth_users WHERE email = ?').bind(authEmail).first();
+    if (!profileUser || profileUser.status === 'suspended' || !(await sessionMatchesUser(payload, profileUser))) {
+      return jsonResponse({ ok: false, error: 'Unauthorized. Please sign in first.' }, 401);
+    }
     const nextName = String(body.name || '').trim();
     if (nextName.length < 2 || nextName.length > 60) {
       return jsonResponse({ ok: false, error: 'Display name must be between 2 and 60 characters.' }, 400);
@@ -1304,19 +1687,22 @@ async function handleClientWorkspaceApi(request, env, url) {
   }
   await ensureD1Schema(db);
 
-  const token = readCookie(request, USER_COOKIE);
-  const key = await getUserSigningKey(env);
-  const payload = await verifyTokenWithKey(token, key);
+  const payload = await readUserSessionPayload(request, env);
   if (!payload || !payload.email) {
     return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
   }
 
   const userEmail = String(payload.email).trim().toLowerCase();
   const authUser = await db
-    .prepare('SELECT id, name, email, domain, plan, status FROM auth_users WHERE email = ?')
+    .prepare('SELECT id, name, email, domain, plan, status, email_verified, password_hash FROM auth_users WHERE email = ?')
     .bind(userEmail)
     .first();
-  if (!authUser || authUser.status === 'suspended') {
+  if (
+    !authUser ||
+    authUser.status === 'suspended' ||
+    Number(authUser.email_verified) === 0 ||
+    !(await sessionMatchesUser(payload, authUser))
+  ) {
     return jsonResponse({ ok: false, error: 'Unauthorized or account suspended.' }, 401);
   }
 
@@ -1331,8 +1717,13 @@ async function handleClientWorkspaceApi(request, env, url) {
       }
     }
     const allTickets = (await getKvJson(db, 'admin_tickets')) || [];
+    // Public contact-form messages with an unproven sender email are hidden from that user's dashboard.
     const userTickets = Array.isArray(allTickets)
-      ? allTickets.filter((t) => String(t.userEmail || '').toLowerCase() === userEmail)
+      ? allTickets.filter(
+          (t) =>
+            String(t.userEmail || '').toLowerCase() === userEmail &&
+            !(t.source === 'contact_form' && t.senderVerified !== true),
+        )
       : [];
     return jsonResponse({ ok: true, dbConnected: true, workspace, tickets: userTickets });
   }
@@ -1345,14 +1736,82 @@ async function handleClientWorkspaceApi(request, env, url) {
       return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
     }
     const workspace = body.workspace;
-    if (!workspace || typeof workspace !== 'object') {
+    if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
       return jsonResponse({ ok: false, error: 'Workspace object required' }, 400);
     }
+    const serialized = JSON.stringify(workspace);
+    if (serialized.length > MAX_WORKSPACE_BYTES) {
+      return jsonResponse(
+        { ok: false, error: 'Workspace is too large to save. Delete some large files in File Manager and try again.' },
+        413,
+      );
+    }
+    if (workspace.domains !== undefined && !Array.isArray(workspace.domains)) {
+      return jsonResponse({ ok: false, error: 'Invalid domains list.' }, 400);
+    }
+    const nextDomains = Array.from(
+      new Set(
+        (Array.isArray(workspace.domains) ? workspace.domains : [])
+          .map((d) => String(d?.domain || '').trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+    if (nextDomains.length > MAX_WORKSPACE_DOMAINS) {
+      return jsonResponse({ ok: false, error: `You can add up to ${MAX_WORKSPACE_DOMAINS} domains per account.` }, 400);
+    }
+
+    // A domain/subdomain can belong to only one user. Domains this user already had are grandfathered.
+    const prevRow = await db.prepare('SELECT data_json FROM client_workspaces WHERE email = ?').bind(userEmail).first();
+    let previousDomains = new Set();
+    try {
+      const prevWs = prevRow && prevRow.data_json ? JSON.parse(prevRow.data_json) : null;
+      previousDomains = new Set(
+        (Array.isArray(prevWs?.domains) ? prevWs.domains : [])
+          .map((d) => String(d?.domain || '').trim().toLowerCase())
+          .filter(Boolean),
+      );
+    } catch {
+      previousDomains = new Set();
+    }
+    const claimStatements = [];
+    const nowClaimIso = new Date().toISOString();
+    for (const dom of nextDomains) {
+      if (!/^(?=.{3,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(dom)) {
+        if (!previousDomains.has(dom)) {
+          return jsonResponse({ ok: false, error: `"${dom}" is not a valid domain name.` }, 400);
+        }
+        continue;
+      }
+      const claim = await db.prepare('SELECT email FROM domain_claims WHERE domain = ?').bind(dom).first();
+      if (claim && String(claim.email).toLowerCase() !== userEmail) {
+        if (!previousDomains.has(dom)) {
+          return jsonResponse({ ok: false, error: `"${dom}" is already in use by another account.` }, 409);
+        }
+        continue;
+      }
+      if (!claim) {
+        claimStatements.push(
+          db
+            .prepare('INSERT OR IGNORE INTO domain_claims (domain, email, created_at) VALUES (?, ?, ?)')
+            .bind(dom, userEmail, nowClaimIso),
+        );
+      }
+    }
+    // Release domains this user removed so others can use them.
+    for (const dom of previousDomains) {
+      if (!nextDomains.includes(dom)) {
+        claimStatements.push(db.prepare('DELETE FROM domain_claims WHERE domain = ? AND email = ?').bind(dom, userEmail));
+      }
+    }
+    if (claimStatements.length > 0) {
+      await db.batch(claimStatements);
+    }
+
     await db
       .prepare(
         'INSERT INTO client_workspaces (email, data_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at',
       )
-      .bind(userEmail, JSON.stringify(workspace), new Date().toISOString())
+      .bind(userEmail, serialized, new Date().toISOString())
       .run();
     const firstDomain = Array.isArray(workspace.domains)
       ? String(workspace.domains[0]?.domain || '').trim()
@@ -1375,14 +1834,22 @@ async function handleClientWorkspaceApi(request, env, url) {
     if (subject.length < 3 || message.length < 5) {
       return jsonResponse({ ok: false, error: 'Subject and message are required.' }, 400);
     }
+    if (subject.length > 200 || message.length > 5000) {
+      return jsonResponse({ ok: false, error: 'Subject (max 200) or message (max 5000 chars) is too long.' }, 400);
+    }
+    const ticketLimited = await enforceRateLimits(db, [
+      { bucket: `ticket:new:${userEmail}`, limit: 10, windowSeconds: 3600 },
+    ]);
+    if (ticketLimited) return ticketLimited;
 
     const existing = (await getKvJson(db, 'admin_tickets')) || [];
     const allowedCats = ['DNS & Domains', 'Billing & Upgrade', 'WordPress & PHP', 'Abuse Report'];
     const safeCategory = allowedCats.includes(category) ? category : 'WordPress & PHP';
     const newTicket = {
-      id: `tkt-${Date.now().toString().slice(-5)}`,
+      id: newId('tkt'),
       subject,
       userEmail,
+      createdAtMs: Date.now(),
       category: safeCategory,
       priority,
       status: 'open',
@@ -1412,12 +1879,23 @@ async function handleClientWorkspaceApi(request, env, url) {
     if (!ticketId || text.length < 2) {
       return jsonResponse({ ok: false, error: 'Ticket ID and reply message are required.' }, 400);
     }
+    if (text.length > 5000) {
+      return jsonResponse({ ok: false, error: 'Reply is too long (max 5000 characters).' }, 400);
+    }
+    const replyLimited = await enforceRateLimits(db, [
+      { bucket: `ticket:reply:${userEmail}`, limit: 30, windowSeconds: 3600 },
+    ]);
+    if (replyLimited) return replyLimited;
 
     const existing = (await getKvJson(db, 'admin_tickets')) || [];
     let updatedTicket = null;
     const nextList = Array.isArray(existing)
       ? existing.map((t) => {
-          if (t.id === ticketId && String(t.userEmail || '').toLowerCase() === userEmail) {
+          if (
+            t.id === ticketId &&
+            String(t.userEmail || '').toLowerCase() === userEmail &&
+            !(t.source === 'contact_form' && t.senderVerified !== true)
+          ) {
             updatedTicket = {
               ...t,
               status: t.status === 'resolved' ? 'open' : t.status,
@@ -1481,12 +1959,20 @@ async function handleAdminApi(request, env, url) {
         503,
       );
     }
+
+    const adminLimited = await enforceRateLimits(env.DB, [
+      { bucket: `admin-login:ip:${getClientIp(request)}`, limit: 10, windowSeconds: 900 },
+      { bucket: 'admin-login:global', limit: 100, windowSeconds: 900 },
+    ]);
+    if (adminLimited) return adminLimited;
+
     let body = {};
     try {
       body = await request.json();
     } catch {
       return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
     }
+
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
     const remember = Boolean(body.remember);
@@ -1495,6 +1981,7 @@ async function handleAdminApi(request, env, url) {
       safeEqual(email, configuredEmail),
       safeEqual(password, configuredPassword),
     ]);
+
     if (!emailOk || !passOk) {
       return jsonResponse({ ok: false, error: 'Invalid administrator email or password.' }, 401);
     }
@@ -1521,10 +2008,12 @@ async function handleAdminApi(request, env, url) {
     return jsonResponse({ ok: true }, 200, { 'set-cookie': expiredCookie });
   }
 
+  // Protected Admin Database endpoints
   const adminPayload = await verifyAdminCookie(request, env);
   if (!adminPayload) {
     return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
   }
+
   if (!env.DB) {
     return jsonResponse({ ok: false, dbConnected: false, error: 'D1 database binding (DB) not attached yet.' }, 503);
   }
@@ -1555,7 +2044,26 @@ async function handleAdminApi(request, env, url) {
       joinedAt: String(u.created_at || '').slice(0, 10),
     }));
 
-    return jsonResponse({ dbConnected: true, users: kvUsers, registeredSignups, domains, clusters, tickets, auditLogs });
+    // Real login status/plan (auth_users) always wins over the cached admin list.
+    const authByEmail = new Map(registeredSignups.map((u) => [String(u.email || '').toLowerCase(), u]));
+    const syncedKvUsers = Array.isArray(kvUsers)
+      ? kvUsers.map((u) => {
+          const auth = authByEmail.get(String(u?.email || '').toLowerCase());
+          if (!auth) return u;
+          const status = u?.status === 'pending' && auth.status === 'active' ? u.status : auth.status;
+          return { ...u, status, plan: auth.plan };
+        })
+      : kvUsers;
+
+    return jsonResponse({
+      dbConnected: true,
+      users: syncedKvUsers,
+      registeredSignups,
+      domains,
+      clusters,
+      tickets,
+      auditLogs,
+    });
   }
 
   if (url.pathname === '/api/admin/store' && request.method === 'PUT') {
@@ -1570,7 +2078,10 @@ async function handleAdminApi(request, env, url) {
     const payload = body.payload;
 
     if (kind === 'reset') {
-      await env.DB.batch([env.DB.prepare('DELETE FROM site_kv'), env.DB.prepare('DELETE FROM blog_posts')]);
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM site_kv'),
+        env.DB.prepare('DELETE FROM blog_posts'),
+      ]);
       return jsonResponse({ ok: true, dbConnected: true });
     }
 
@@ -1583,6 +2094,62 @@ async function handleAdminApi(request, env, url) {
       tickets: 'admin_tickets',
       auditLogs: 'admin_audit_logs',
     };
+
+    if (['users', 'domains', 'clusters', 'tickets', 'auditLogs'].includes(kind) && !Array.isArray(payload)) {
+      return jsonResponse({ ok: false, error: 'Expected a list payload.' }, 400);
+    }
+    if (['settings', 'plans'].includes(kind) && (!payload || typeof payload !== 'object')) {
+      return jsonResponse({ ok: false, error: 'Invalid payload.' }, 400);
+    }
+
+    if (kind === 'tickets') {
+      // Merge instead of blindly overwriting: tickets/replies created by users after the admin
+      // page was loaded must not be wiped out when the admin saves.
+      const current = (await getKvJson(env.DB, 'admin_tickets')) || [];
+      const currentList = Array.isArray(current) ? current : [];
+      const incomingIds = new Set(payload.map((t) => String(t?.id || '')));
+      const currentById = new Map(currentList.map((t) => [String(t?.id || ''), t]));
+      const msgKey = (m) => `${m?.sender || ''}|${m?.time || ''}|${m?.text || ''}`;
+      const merged = payload.map((t) => {
+        const stored = currentById.get(String(t?.id || ''));
+        if (!stored || !Array.isArray(stored.messages)) return t;
+        const incomingMsgs = Array.isArray(t.messages) ? t.messages : [];
+        const seen = new Set(incomingMsgs.map(msgKey));
+        const missing = stored.messages.filter((m) => !seen.has(msgKey(m)));
+        if (missing.length === 0) return t;
+        const userReplied = missing.some((m) => m?.sender === 'user');
+        return {
+          ...t,
+          messages: [...incomingMsgs, ...missing],
+          status: userReplied && t.status === 'resolved' ? 'open' : t.status,
+        };
+      });
+      const newerUserTickets = currentList.filter((t) => !incomingIds.has(String(t?.id || '')));
+      await setKvJson(env.DB, 'admin_tickets', [...newerUserTickets, ...merged]);
+      return jsonResponse({ ok: true, dbConnected: true });
+    }
+
+    if (kind === 'users') {
+      await setKvJson(env.DB, 'admin_users', payload);
+      // Keep the real login table in sync, otherwise "Suspend" in the admin panel has no effect on sign-in.
+      const statements = [];
+      for (const u of payload) {
+        const uEmail = String(u?.email || '').trim().toLowerCase();
+        if (!uEmail) continue;
+        const status = String(u?.status || '');
+        if (status === 'active' || status === 'suspended') {
+          statements.push(env.DB.prepare('UPDATE auth_users SET status = ? WHERE email = ?').bind(status, uEmail));
+        }
+        const plan = String(u?.plan || '').trim();
+        if (plan && plan.length <= 60) {
+          statements.push(env.DB.prepare('UPDATE auth_users SET plan = ? WHERE email = ?').bind(plan, uEmail));
+        }
+      }
+      for (let i = 0; i < statements.length; i += 90) {
+        await env.DB.batch(statements.slice(i, i + 90));
+      }
+      return jsonResponse({ ok: true, dbConnected: true });
+    }
 
     if (kvKeyMap[kind]) {
       await setKvJson(env.DB, kvKeyMap[kind], payload);

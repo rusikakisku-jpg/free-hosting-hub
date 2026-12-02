@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { useSiteStore } from '@/lib/siteStore';
+import TurnstileWidget from '@/components/TurnstileWidget';
 
 interface AuthSession {
   name: string;
@@ -115,6 +116,9 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const captchaSiteKey = store.settings.enableTurnstileCaptcha ? String(store.settings.turnstileSiteKey || '').trim() : '';
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [resetToken, setResetToken] = useState('');
@@ -369,12 +373,12 @@ export default function LoginPage() {
 
       const payload =
         mode === 'signup'
-          ? { name: name.trim(), email: normalizedEmail, password, remember: rememberMe }
+          ? { name: name.trim(), email: normalizedEmail, password, remember: rememberMe, turnstileToken }
           : mode === 'verify'
           ? { email: normalizedEmail, code: otpCode.trim() }
           : mode === 'reset'
           ? resetStep === 'request'
-            ? { email: normalizedEmail }
+            ? { email: normalizedEmail, turnstileToken }
             : resetStep === 'verify_otp'
             ? { email: normalizedEmail, code: otpCode.trim() }
             : { email: normalizedEmail, resetToken, newPassword }
@@ -398,6 +402,10 @@ export default function LoginPage() {
         error?: string;
         user?: AuthSession;
       };
+
+      if (captchaSiteKey && (mode === 'signup' || (mode === 'reset' && resetStep === 'request'))) {
+        setTurnstileResetSignal((n) => n + 1);
+      }
 
       const isMissingWorkerOrD1 = res.status === 404 || data.dbConnected === false;
       if (!isMissingWorkerOrD1) {
@@ -855,6 +863,10 @@ export default function LoginPage() {
               </>
             )}
 
+            {captchaSiteKey && resetStep === 'request' && (
+              <TurnstileWidget siteKey={captchaSiteKey} onToken={setTurnstileToken} resetSignal={turnstileResetSignal} />
+            )}
+
             <button
               type="submit"
               disabled={submitting}
@@ -1102,6 +1114,10 @@ export default function LoginPage() {
                   </label>
                 )}
               </div>
+
+              {captchaSiteKey && mode === 'signup' && (
+                <TurnstileWidget siteKey={captchaSiteKey} onToken={setTurnstileToken} resetSignal={turnstileResetSignal} />
+              )}
 
               <button
                 type="submit"
