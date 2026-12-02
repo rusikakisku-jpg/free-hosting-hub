@@ -1,6 +1,14 @@
 import React from 'react';
 
-export function Logo({ className = '', showBadge = false }: { className?: string; showBadge?: boolean }) {
+export function Logo({
+  className = '',
+  showBadge = false,
+  inverted = false,
+}: {
+  className?: string;
+  showBadge?: boolean;
+  inverted?: boolean;
+}) {
   return (
     <span className={`inline-flex items-center gap-2.5 ${className}`}>
       <svg
@@ -27,11 +35,20 @@ export function Logo({ className = '', showBadge = false }: { className?: string
         <circle cx="44" cy="43" r="5" fill="#10B981" stroke="white" strokeWidth="2.5" />
       </svg>
       <span className="flex flex-col leading-none">
-        <span className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
-          Free Hosting <span className="text-indigo-600 dark:text-indigo-400">Hub</span>
+        <span
+          className={`text-lg font-extrabold tracking-tight ${
+            inverted ? 'text-white' : 'text-slate-900 dark:text-white'
+          }`}
+        >
+          Free Hosting{' '}
+          <span className={inverted ? 'text-indigo-400' : 'text-indigo-600 dark:text-indigo-400'}>Hub</span>
         </span>
         {showBadge && (
-          <span className="mt-0.5 text-[10px] font-semibold uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+          <span
+            className={`mt-0.5 text-[10px] font-semibold uppercase tracking-widest ${
+              inverted ? 'text-emerald-400' : 'text-emerald-600 dark:text-emerald-400'
+            }`}
+          >
             Free Cloud Infrastructure
           </span>
         )}

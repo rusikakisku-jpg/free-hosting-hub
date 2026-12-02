@@ -17,7 +17,7 @@ export function Footer() {
           {/* Brand Column (Full width on mobile & tablet, 2 cols on desktop) */}
           <div className="col-span-2 sm:col-span-3 lg:col-span-2 space-y-4">
             <Link href="/" className="inline-block">
-              <Logo showBadge />
+              <Logo showBadge inverted />
             </Link>
             <p className="text-xs sm:text-sm text-slate-400 max-w-md leading-relaxed">
               Free Hosting Hub delivers dependable, ad-free cloud web hosting with PHP 8.3, MySQL databases, Free AutoSSL certificates, and Cloudflare edge speed.

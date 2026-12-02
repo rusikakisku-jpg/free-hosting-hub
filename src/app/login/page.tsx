@@ -137,6 +137,11 @@ export default function LoginPage() {
         const verifyEmail = searchParams.get('verify_email');
         const verifyCode = searchParams.get('code');
         const oauthErrCode = searchParams.get('oauth_error');
+        const initialMode = searchParams.get('mode');
+
+        if (initialMode === 'signup' && active) {
+          setMode('signup');
+        }
 
         if (verifyEmail && verifyCode) {
           window.history.replaceState(null, '', window.location.pathname);

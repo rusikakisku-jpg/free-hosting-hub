@@ -217,12 +217,20 @@ export function Navbar() {
                 Client Dashboard
               </Link>
             ) : (
-              <Link
-                href="/login/"
-                className="flex items-center justify-center w-full py-2.5 rounded-xl text-sm font-semibold border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200"
-              >
-                Client Login
-              </Link>
+              <div className="grid grid-cols-2 gap-2.5">
+                <Link
+                  href="/login/"
+                  className="flex items-center justify-center w-full py-2.5 rounded-xl text-sm font-semibold border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition"
+                >
+                  Login
+                </Link>
+                <Link
+                  href="/login/?mode=signup"
+                  className="flex items-center justify-center w-full py-2.5 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition"
+                >
+                  Sign Up
+                </Link>
+              </div>
             )}
           </div>
         </div>
