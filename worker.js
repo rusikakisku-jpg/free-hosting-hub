@@ -334,6 +334,21 @@ async function ensureD1Schema(db) {
   } catch {
     // Column already exists
   }
+  // Safe idempotent migration: Google profile photo URL for each user
+  try {
+    await db.prepare("ALTER TABLE auth_users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''").run();
+  } catch {
+    // Column already exists
+  }
+  // Primary domains are no longer used: clear them once (domains stay safe inside each workspace)
+  try {
+    if (!(await getKvJson(db, 'migration_clear_primary_domain_v1'))) {
+      await db.prepare("UPDATE auth_users SET domain = '' WHERE domain != ''").run();
+      await setKvJson(db, 'migration_clear_primary_domain_v1', { doneAt: new Date().toISOString() });
+    }
+  } catch {
+    // Ignore; retried on next cold start
+  }
   // Safe idempotent migration: count wrong OTP guesses so codes cannot be brute-forced
   try {
     await db.prepare('ALTER TABLE email_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0').run();
@@ -379,7 +394,7 @@ async function ensureD1Schema(db) {
               db
                 .prepare('UPDATE client_workspaces SET data_json = ?, updated_at = ? WHERE email = ?')
                 .bind(JSON.stringify({ ...parsed, domains: cleanedDomains }), new Date().toISOString(), wsRow.email),
-              db.prepare('UPDATE auth_users SET domain = ? WHERE email = ?').bind(nextDomainStr, wsRow.email),
+              db.prepare('UPDATE auth_users SET domain = ? WHERE email = ?').bind('', wsRow.email),
             ]);
           }
         }
@@ -824,7 +839,19 @@ async function handleContactApi(request, env) {
   }
 }
 
-async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmail, verifiedName, _settings) {
+/** Only accept Google-hosted profile photo URLs. */
+function safeGoogleAvatarUrl(value) {
+  try {
+    const u = new URL(String(value || ''));
+    if (u.protocol !== 'https:') return '';
+    if (!/(^|\.)googleusercontent\.com$/i.test(u.hostname)) return '';
+    return u.toString().slice(0, 500);
+  } catch {
+    return '';
+  }
+}
+
+async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmail, verifiedName, _settings, avatarUrl = '') {
   const signedInAt = new Date().toISOString();
   const rawName = verifiedEmail.split('@')[0].replace(/[._-]/g, ' ');
   const displayName = verifiedName || rawName.charAt(0).toUpperCase() + rawName.slice(1);
@@ -862,6 +889,10 @@ async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmai
     }
     if (user?.status === 'suspended') {
       return { suspended: true };
+    }
+    const safeAvatar = safeGoogleAvatarUrl(avatarUrl);
+    if (user && safeAvatar && user.avatar_url !== safeAvatar) {
+      await db.prepare('UPDATE auth_users SET avatar_url = ? WHERE email = ?').bind(safeAvatar, verifiedEmail).run();
     }
     if (user && Number(user.email_verified) === 0) {
       // Google has proven ownership of this email. Someone else may have pre-registered it
@@ -1099,6 +1130,7 @@ async function handleUserAuthApi(request, env, url) {
         verifiedEmail,
         String(profile?.name || '').trim(),
         settings,
+        String(profile?.picture || ''),
       );
       if (result.suspended) {
         return new Response(null, {
@@ -1442,6 +1474,7 @@ async function handleUserAuthApi(request, env, url) {
 
     let verifiedEmail = '';
     let verifiedName = '';
+    let verifiedPicture = '';
     try {
       const infoRes = await fetch(
         `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
@@ -1465,6 +1498,7 @@ async function handleUserAuthApi(request, env, url) {
       }
       verifiedEmail = String(profile.email).trim().toLowerCase();
       verifiedName = String(profile.name || '').trim();
+      verifiedPicture = String(profile.picture || '');
     } catch {
       return jsonResponse({ ok: false, error: 'Unable to reach Google verification service.' }, 502);
     }
@@ -1473,7 +1507,7 @@ async function handleUserAuthApi(request, env, url) {
       return jsonResponse({ ok: false, error: 'Valid Google email is required.' }, 400);
     }
 
-    const result = await upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmail, verifiedName, settings);
+    const result = await upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmail, verifiedName, settings, verifiedPicture);
     if (result.suspended) {
       return jsonResponse({ ok: false, error: 'This account has been suspended. Contact support.' }, 403);
     }
@@ -2306,7 +2340,8 @@ async function handleClientWorkspaceApi(request, env, url) {
     const firstDomain = Array.isArray(workspace.domains)
       ? String(workspace.domains[0]?.domain || '').trim()
       : '';
-    await db.prepare('UPDATE auth_users SET domain = ? WHERE email = ?').bind(firstDomain, userEmail).run();
+    // Primary domains are no longer stored on the account (firstDomain is kept only for compatibility).
+    void firstDomain;
     return jsonResponse({ ok: true, dbConnected: true });
   }
 
@@ -2595,14 +2630,14 @@ async function handleAdminApi(request, env, url) {
       getKvJson(env.DB, 'admin_clusters'),
       getKvJson(env.DB, 'admin_tickets'),
       getKvJson(env.DB, 'admin_audit_logs'),
-      env.DB.prepare('SELECT id, name, email, domain, plan, status, created_at FROM auth_users ORDER BY created_at DESC').all(),
+      env.DB.prepare('SELECT id, name, email, domain, plan, status, provider, avatar_url, created_at FROM auth_users ORDER BY created_at DESC').all(),
     ]);
 
     const registeredSignups = (authUsersResult.results || []).map((u) => ({
       id: u.id,
       name: u.name,
       email: u.email,
-      domain: u.domain,
+      domain: '',
       plan: u.plan || 'Free Forever',
       status: u.status || 'active',
       diskUsedMb: 0,
@@ -2610,6 +2645,9 @@ async function handleAdminApi(request, env, url) {
       bandwidthGb: 0,
       country: 'Global',
       joinedAt: String(u.created_at || '').slice(0, 10),
+      registeredAt: String(u.created_at || ''),
+      provider: String(u.provider || 'email'),
+      avatarUrl: String(u.provider || '') === 'google' ? safeGoogleAvatarUrl(u.avatar_url) : '',
     }));
 
     // Real login status/plan (auth_users) always wins over the cached admin list.
@@ -2619,7 +2657,15 @@ async function handleAdminApi(request, env, url) {
           const auth = authByEmail.get(String(u?.email || '').toLowerCase());
           if (!auth) return u;
           const status = u?.status === 'pending' && auth.status === 'active' ? u.status : auth.status;
-          return { ...u, status, plan: auth.plan };
+          return {
+            ...u,
+            status,
+            plan: auth.plan,
+            domain: '',
+            registeredAt: auth.registeredAt,
+            provider: auth.provider,
+            avatarUrl: auth.avatarUrl,
+          };
         })
       : kvUsers;
 

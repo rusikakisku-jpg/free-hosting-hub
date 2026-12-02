@@ -13,6 +13,12 @@ export interface AdminUser {
   bandwidthGb: number;
   country: string;
   joinedAt: string;
+  /** Full registration timestamp (ISO) from the database. */
+  registeredAt?: string;
+  /** 'email' or 'google' */
+  provider?: string;
+  /** Google profile photo (only for Google sign-in accounts). */
+  avatarUrl?: string;
 }
 
 export interface AdminDomain {

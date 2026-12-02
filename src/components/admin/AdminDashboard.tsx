@@ -76,6 +76,55 @@ const DEMO_CLUSTER_KEYS = new Set(initialClusters.map((c) => `${c.id}|${c.name}`
 const withoutDemoClusters = (list: ServerCluster[]) => list.filter((c) => !DEMO_CLUSTER_KEYS.has(`${c.id}|${c.name}`));
 const DEMO_AUDIT_IDS = new Set(['log-1', 'log-2', 'log-3']);
 
+/** Registration date + time in Indian Standard Time, e.g. "2 Dec 2026, 6:08 pm IST". */
+function formatRegisteredAt(u: AdminUser): string {
+  const raw = u.registeredAt || u.joinedAt;
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  if (!u.registeredAt && /^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+  }
+  return `${d.toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata',
+  })} IST`;
+}
+
+/** Google profile photo for Google sign-in users, otherwise the name's initials. */
+function UserAvatar({ user }: { user: AdminUser }) {
+  const [broken, setBroken] = useState(false);
+  const initials =
+    String(user.name || user.email || '?')
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase())
+      .join('') || '?';
+  if (user.avatarUrl && !broken) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={user.avatarUrl}
+        alt={user.name}
+        referrerPolicy="no-referrer"
+        onError={() => setBroken(true)}
+        className="w-9 h-9 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+      />
+    );
+  }
+  return (
+    <span className="w-9 h-9 rounded-full shrink-0 inline-flex items-center justify-center bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-xs font-bold">
+      {initials}
+    </span>
+  );
+}
+
 type AdminTab = 'overview' | 'users' | 'hosting' | 'domains' | 'plans' | 'tickets' | 'blogs' | 'settings';
 
 const GRADIENT_OPTIONS = [
@@ -297,6 +346,7 @@ export function AdminDashboard() {
       bandwidthGb: 0.2,
       country: newUserForm.country || 'Global',
       joinedAt: new Date().toISOString().slice(0, 10),
+      registeredAt: new Date().toISOString(),
     };
     updateUsers([created, ...users]);
     setNewUserForm({ name: '', email: '', domain: '', plan: 'Free Forever', country: 'India' });
@@ -325,11 +375,11 @@ export function AdminDashboard() {
   };
 
   const handleExportCsv = () => {
-    const header = 'ID,Name,Email,Domain,Plan,Status,DiskUsedMB,BandwidthGB,Country,Joined\n';
+    const header = 'ID,Name,Email,Domain,Plan,Status,DiskUsedMB,BandwidthGB,Country,Joined,RegisteredAt\n';
     const rows = users
       .map(
         (u) =>
-          `${u.id},"${u.name}",${u.email},${u.domain},${u.plan},${u.status},${u.diskUsedMb},${u.bandwidthGb},"${u.country}",${u.joinedAt}`
+          `${u.id},"${u.name}",${u.email},${u.domain},${u.plan},${u.status},${u.diskUsedMb},${u.bandwidthGb},"${u.country}",${u.joinedAt},"${formatRegisteredAt(u)}"`
       )
       .join('\n');
     const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
@@ -1093,16 +1143,22 @@ export function AdminDashboard() {
                       className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-4 space-y-3"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{u.name}</p>
-                          <p className="text-xs text-slate-500 truncate">{u.email}</p>
+                        <div className="min-w-0 flex items-center gap-2.5">
+                          <UserAvatar user={u} />
+                          <div className="min-w-0">
+                            <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{u.name}</p>
+                            <p className="text-xs text-slate-500 truncate">{u.email}</p>
+                          </div>
                         </div>
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize shrink-0 ${statusBadge(u.status)}`}>
                           {u.status}
                         </span>
                       </div>
 
-                      <p className="text-xs font-mono text-indigo-600 dark:text-indigo-400 break-all">{u.domain}</p>
+                      <p className="text-xs text-slate-500">
+                        Registered: <span className="font-semibold text-slate-700 dark:text-slate-300">{formatRegisteredAt(u)}</span>
+                        {u.provider === 'google' && <span className="ml-1 text-[10px] font-bold text-sky-600">• Google</span>}
+                      </p>
 
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px] text-slate-500">
@@ -1154,7 +1210,7 @@ export function AdminDashboard() {
                         />
                       </th>
                       <th className="py-3 px-3 font-bold">Customer</th>
-                      <th className="py-3 px-3 font-bold">Primary Domain</th>
+                      <th className="py-3 px-3 font-bold">Registered On</th>
                       <th className="py-3 px-3 font-bold">Plan</th>
                       <th className="py-3 px-3 font-bold">Disk &amp; Traffic</th>
                       <th className="py-3 px-3 font-bold">Status</th>
@@ -1180,10 +1236,20 @@ export function AdminDashboard() {
                             />
                           </td>
                           <td className="py-3.5 px-3">
-                            <p className="font-bold text-slate-900 dark:text-white">{u.name}</p>
-                            <p className="text-xs text-slate-500">{u.email} &bull; {u.country}</p>
+                            <div className="flex items-center gap-2.5">
+                              <UserAvatar user={u} />
+                              <div className="min-w-0">
+                                <p className="font-bold text-slate-900 dark:text-white">{u.name}</p>
+                                <p className="text-xs text-slate-500">{u.email} &bull; {u.country}</p>
+                              </div>
+                            </div>
                           </td>
-                          <td className="py-3.5 px-3 font-mono text-xs text-indigo-600 dark:text-indigo-400">{u.domain}</td>
+                          <td className="py-3.5 px-3 text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {formatRegisteredAt(u)}
+                            {u.provider === 'google' && (
+                              <span className="block text-[10px] font-bold text-sky-600">Signed up with Google</span>
+                            )}
+                          </td>
                           <td className="py-3.5 px-3">
                             <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold">
                               {u.plan}
