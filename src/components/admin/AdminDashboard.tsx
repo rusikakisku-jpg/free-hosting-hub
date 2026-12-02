@@ -39,6 +39,7 @@ import { useTheme } from '@/components/ThemeProvider';
 import { AdminCharts, AdminDonutBreakdown } from './AdminCharts';
 import { AdminLoginScreen } from './AdminLoginScreen';
 import { TinyMceEditor } from './TinyMceEditor';
+import AdminHostingPanel from './AdminHostingPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
 import { AdminSettingsPanel } from './AdminSettingsPanel';
@@ -63,7 +64,7 @@ import {
   useSiteStore,
 } from '@/lib/siteStore';
 
-type AdminTab = 'overview' | 'users' | 'domains' | 'plans' | 'tickets' | 'blogs' | 'settings';
+type AdminTab = 'overview' | 'users' | 'hosting' | 'domains' | 'plans' | 'tickets' | 'blogs' | 'settings';
 
 const GRADIENT_OPTIONS = [
   { label: 'Indigo → Cyan', value: 'from-indigo-600 via-blue-600 to-cyan-500' },
@@ -450,6 +451,7 @@ export function AdminDashboard() {
       items: [
         { id: 'overview', label: 'Overview', icon: LayoutDashboard },
         { id: 'users', label: 'Users & Accounts', icon: Users, badge: users.length },
+        { id: 'hosting', label: 'Hosting Accounts', icon: Server },
         { id: 'domains', label: 'Domains & SSL', icon: Globe, badge: domains.length },
       ],
     },
@@ -1430,6 +1432,8 @@ export function AdminDashboard() {
           )}
 
           {/* TAB 5: SUPPORT TICKETS */}
+          {tab === 'hosting' && <AdminHostingPanel onNotify={notify} />}
+
           {tab === 'tickets' && (
             <SupportDeskPanel tickets={tickets} setTickets={updateTickets} search={search} onNotify={notify} />
           )}

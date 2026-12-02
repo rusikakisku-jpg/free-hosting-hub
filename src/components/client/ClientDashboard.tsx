@@ -61,6 +61,7 @@ import {
   X,
 } from 'lucide-react';
 import { useSiteStore } from '@/lib/siteStore';
+import HostingAccountsPanel from '@/components/client/HostingAccountsPanel';
 import { useTheme } from '@/components/ThemeProvider';
 import type { AdminTicket } from '@/components/admin/adminData';
 
@@ -178,6 +179,7 @@ interface ClientWorkspace {
 
 type DashboardTab =
   | 'overview'
+  | 'hosting'
   | 'domains'
   | 'apps'
   | 'databases'
@@ -1325,6 +1327,7 @@ export default function ClientDashboard({
     badge?: string;
   }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'hosting', label: 'Hosting Accounts', icon: Server },
     {
       id: 'domains',
       label: 'Websites & Domains',
@@ -1770,6 +1773,8 @@ export default function ClientDashboard({
           ) : (
             <>
               {/* OVERVIEW TAB (Clean Resource Quotas, Hosting Tools, Infrastructure Health, Server Details) */}
+              {activeTab === 'hosting' && <HostingAccountsPanel />}
+
               {activeTab === 'overview' && (
                 <div className="space-y-6">
                   {/* Resource Quotas */}

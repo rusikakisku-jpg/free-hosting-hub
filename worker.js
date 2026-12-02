@@ -1684,6 +1684,487 @@ async function handleUserAuthApi(request, env, url) {
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
+// ---------------------------------------------------------------------------
+// MyOwnFreeHost (MOFH / iFastNet) hosting backend
+// Secrets (Cloudflare Variables & Secrets):
+//   MOFH_API_USERNAME, MOFH_API_PASSWORD  - from MOFH reseller panel → API → Setup WHM API
+//   MOFH_PLAN                             - package name from MOFH → Quotas & Packages
+//   MOFH_API_URL      (optional)          - proxy URL with a fixed IP (MOFH only accepts whitelisted IPs,
+//                                           Cloudflare Workers do not have one). Default: https://panel.myownfreehost.net
+//   MOFH_PROXY_SECRET (optional)          - shared secret sent to the proxy in the X-Proxy-Secret header
+//   MOFH_CALLBACK_SECRET                  - secret token for the MOFH callback URL
+// ---------------------------------------------------------------------------
+
+const MOFH_MAX_ACCOUNTS_PER_PERSON = 3; // MOFH rule: max 3 free accounts per person
+
+function mofhConfigured(env) {
+  return Boolean(
+    String(env.MOFH_API_USERNAME || '').trim() &&
+      String(env.MOFH_API_PASSWORD || '').trim() &&
+      String(env.MOFH_PLAN || '').trim(),
+  );
+}
+
+function mofhBaseUrl(env) {
+  const raw = String(env.MOFH_API_URL || 'https://panel.myownfreehost.net').trim().replace(/\/+$/, '');
+  return raw.replace(/\/(xml|json)-api$/, '');
+}
+
+/** Calls an MOFH endpoint. MOFH always answers HTTP 200, so the body must be inspected by the caller. */
+async function mofhRequest(env, path, params, method = 'POST') {
+  const base = mofhBaseUrl(env);
+  const apiUser = String(env.MOFH_API_USERNAME || '').trim();
+  const apiKey = String(env.MOFH_API_PASSWORD || '').trim();
+  const headers = {
+    authorization: `Basic ${btoa(`${apiUser}:${apiKey}`)}`,
+    'user-agent': 'FreeHostingHub/1.0',
+  };
+  const proxySecret = String(env.MOFH_PROXY_SECRET || '').trim();
+  if (proxySecret) headers['x-proxy-secret'] = proxySecret;
+
+  let res;
+  if (method === 'GET') {
+    const qs = new URLSearchParams({ api_user: apiUser, api_key: apiKey, ...params });
+    res = await fetch(`${base}${path}?${qs.toString()}`, { method: 'GET', headers });
+  } else {
+    headers['content-type'] = 'application/x-www-form-urlencoded';
+    res = await fetch(`${base}${path}`, { method: 'POST', headers, body: new URLSearchParams(params).toString() });
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`Hosting API unreachable (HTTP ${res.status}).`);
+  }
+  if (/does not match the allowed ip address/i.test(text)) {
+    throw new Error(
+      'MOFH rejected the server IP. Add your proxy server IP in MOFH → API → Setup WHM API → Allowed IP, and set MOFH_API_URL to that proxy.',
+    );
+  }
+  if (/api key you are using appears to be invalid/i.test(text)) {
+    throw new Error('MOFH API username/password is invalid. Check MOFH_API_USERNAME and MOFH_API_PASSWORD.');
+  }
+  return text;
+}
+
+function xmlTag(text, tag) {
+  const m = String(text).match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i'));
+  return m ? m[1].trim() : '';
+}
+
+/** Parses an MOFH account response (XML or JSON) into { ok, message, vpUsername }. */
+function parseMofhAccountResponse(text) {
+  const raw = String(text || '').trim();
+  if (raw.startsWith('{')) {
+    try {
+      const data = JSON.parse(raw);
+      const result = Array.isArray(data?.result) ? data.result[0] : data?.result || data?.cpanelresult?.data || {};
+      const status = Number(result?.status ?? result?.result ?? 0);
+      return {
+        ok: status === 1,
+        message: String(result?.statusmsg || result?.reason || data?.cpanelresult?.error || ''),
+        vpUsername: String(result?.options?.vpusername || ''),
+      };
+    } catch {
+      // fall through to XML parsing
+    }
+  }
+  const status = Number(xmlTag(raw, 'status') || 0);
+  return {
+    ok: status === 1,
+    message: xmlTag(raw, 'statusmsg') || raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300),
+    vpUsername: xmlTag(raw, 'vpusername'),
+  };
+}
+
+function randomMofhUsername() {
+  const letters = 'abcdefghijklmnopqrstuvwxyz';
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  let out = letters[bytes[0] % letters.length];
+  for (let i = 1; i < 8; i += 1) out += chars[bytes[i] % chars.length];
+  return out;
+}
+
+function randomHostingPassword() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(14));
+  return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+}
+
+async function getHostingCryptoKey(env) {
+  let secret = String(env.ADMIN_SESSION_SECRET || env.USER_SESSION_SECRET || env.ADMIN_PASSWORD || '');
+  if (!secret) secret = await getOrCreateStoredUserSecret(env.DB);
+  const raw = await crypto.subtle.digest('SHA-256', encoder.encode(`fhh-hosting:${secret}`));
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+/** Hosting passwords are stored AES-GCM encrypted (never in plain text). */
+async function encryptSecretValue(env, value) {
+  const key = await getHostingCryptoKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(value)));
+  return `${toBase64Url(iv)}.${toBase64Url(cipher)}`;
+}
+
+async function decryptSecretValue(env, stored) {
+  try {
+    const [ivPart, dataPart] = String(stored || '').split('.');
+    if (!ivPart || !dataPart) return '';
+    const key = await getHostingCryptoKey(env);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64Url(ivPart) }, key, fromBase64Url(dataPart));
+    return decoder.decode(plain);
+  } catch {
+    return '';
+  }
+}
+
+async function ensureHostingSchema(db) {
+  await db
+    .prepare(
+      "CREATE TABLE IF NOT EXISTS hosting_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', mofh_username TEXT NOT NULL UNIQUE, vp_username TEXT NOT NULL DEFAULT '', domain TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', status_reason TEXT NOT NULL DEFAULT '', password_enc TEXT NOT NULL DEFAULT '', sql_cluster TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    )
+    .run();
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_hosting_accounts_email ON hosting_accounts (email)').run();
+}
+
+// Same defaults as siteConfig.freeSubdomains (used until the admin saves Settings to D1).
+// They must match the subdomain domains added in the MOFH reseller panel.
+const DEFAULT_FREE_SUBDOMAINS = 'freehostinghub.org, fhhub.app, sitehub.me, cloudhub.is-great.org';
+
+function getFreeSubdomainExtensions(settings) {
+  return String(settings?.freeSubdomainList || DEFAULT_FREE_SUBDOMAINS)
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/^\.+/, ''))
+    .filter((s) => /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(s));
+}
+
+/** Builds and validates the requested hosting domain (free subdomain or custom domain). */
+function resolveRequestedHostingDomain(body, settings) {
+  const mode = String(body?.mode || 'subdomain') === 'custom' ? 'custom' : 'subdomain';
+  if (mode === 'subdomain') {
+    const label = String(body?.subdomain || '').trim().toLowerCase();
+    const extension = String(body?.extension || '').trim().toLowerCase();
+    const allowed = getFreeSubdomainExtensions(settings);
+    if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/.test(label) || label.length < 3) {
+      return { error: 'Subdomain must be 3–32 characters: letters, numbers and hyphens only.' };
+    }
+    if (!allowed.includes(extension)) {
+      return { error: 'Please choose one of the available free subdomain extensions.' };
+    }
+    return { domain: `${label}.${extension}` };
+  }
+  const domain = String(body?.domain || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/^www\./, '');
+  if (!/^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(domain)) {
+    return { error: 'Please enter a valid domain name, e.g. mybrand.com' };
+  }
+  const own = getFreeSubdomainExtensions(settings);
+  if (own.includes(domain)) {
+    return { error: 'This domain cannot be used.' };
+  }
+  return { domain };
+}
+
+function publicHostingAccount(row, extra = {}) {
+  return {
+    id: row.id,
+    label: row.label,
+    domain: row.domain,
+    username: row.vp_username || '',
+    status: row.status,
+    statusReason: row.status_reason || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...extra,
+  };
+}
+
+async function handleClientHostingApi(request, env, url, userEmail, settings) {
+  const db = env.DB;
+  await ensureHostingSchema(db);
+  const configured = mofhConfigured(env);
+  const controlPanelHost = String(settings?.controlPanelHost || '').trim();
+  const maxAccounts = Math.max(
+    1,
+    Math.min(Number(settings?.maxFreeAccountsPerUser) || MOFH_MAX_ACCOUNTS_PER_PERSON, MOFH_MAX_ACCOUNTS_PER_PERSON),
+  );
+
+  if (url.pathname === '/api/client/hosting' && request.method === 'GET') {
+    const rows = await db
+      .prepare("SELECT * FROM hosting_accounts WHERE email = ? AND status != 'deleted' ORDER BY created_at ASC")
+      .bind(userEmail)
+      .all();
+    return jsonResponse({
+      ok: true,
+      configured,
+      maxAccounts,
+      controlPanelHost,
+      extensions: getFreeSubdomainExtensions(settings),
+      accounts: (rows.results || []).map((r) => publicHostingAccount(r)),
+    });
+  }
+
+  let body = {};
+  if (request.method === 'POST') {
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+  }
+
+  if (url.pathname === '/api/client/hosting/password' && request.method === 'POST') {
+    const row = await db
+      .prepare('SELECT * FROM hosting_accounts WHERE id = ? AND email = ?')
+      .bind(String(body.id || ''), userEmail)
+      .first();
+    if (!row || row.status === 'deleted') return jsonResponse({ ok: false, error: 'Hosting account not found.' }, 404);
+    if (body.action === 'reveal') {
+      const revealLimited = await enforceRateLimits(db, [{ bucket: `hosting:reveal:${userEmail}`, limit: 30, windowSeconds: 3600 }]);
+      if (revealLimited) return revealLimited;
+      return jsonResponse({ ok: true, password: await decryptSecretValue(env, row.password_enc) });
+    }
+    if (!configured) return jsonResponse({ ok: false, configured: false, error: 'Hosting backend is not configured yet.' }, 503);
+    if (row.status !== 'active') {
+      return jsonResponse({ ok: false, error: 'Password can be changed only when the account is active.' }, 400);
+    }
+    const pwLimited = await enforceRateLimits(db, [{ bucket: `hosting:passwd:${userEmail}`, limit: 5, windowSeconds: 3600 }]);
+    if (pwLimited) return pwLimited;
+    const newPassword = String(body.newPassword || '');
+    if (newPassword.length < 8 || newPassword.length > 32 || !/^[A-Za-z0-9!@#%^*_+=.-]+$/.test(newPassword)) {
+      return jsonResponse(
+        { ok: false, error: 'Password must be 8–32 characters (letters, numbers and !@#%^*_+=.- only).' },
+        400,
+      );
+    }
+    try {
+      const text = await mofhRequest(env, '/xml-api/passwd.php', { user: row.mofh_username, pass: newPassword });
+      const parsed = parseMofhAccountResponse(text);
+      if (!parsed.ok && !/success|changed/i.test(text)) {
+        return jsonResponse({ ok: false, error: parsed.message || 'Password change failed.' }, 502);
+      }
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    await db
+      .prepare('UPDATE hosting_accounts SET password_enc = ?, updated_at = ? WHERE id = ?')
+      .bind(await encryptSecretValue(env, newPassword), new Date().toISOString(), row.id)
+      .run();
+    return jsonResponse({ ok: true, message: 'Hosting password updated.' });
+  }
+
+  if (!configured) {
+    return jsonResponse({ ok: false, configured: false, error: 'Hosting backend is not configured yet.' }, 503);
+  }
+
+  if (url.pathname === '/api/client/hosting/check' && request.method === 'POST') {
+    const checkLimited = await enforceRateLimits(db, [{ bucket: `hosting:check:${userEmail}`, limit: 60, windowSeconds: 3600 }]);
+    if (checkLimited) return checkLimited;
+    const resolved = resolveRequestedHostingDomain(body, settings);
+    if (resolved.error) return jsonResponse({ ok: false, error: resolved.error }, 400);
+    try {
+      const text = (await mofhRequest(env, '/xml-api/checkavailable.php', { domain: resolved.domain }, 'GET')).trim();
+      if (text !== '0' && text !== '1') {
+        return jsonResponse({ ok: false, error: text.slice(0, 200) || 'Availability check failed.' }, 502);
+      }
+      return jsonResponse({ ok: true, domain: resolved.domain, available: text === '1' });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+  }
+
+  if (url.pathname === '/api/client/hosting/create' && request.method === 'POST') {
+    const createLimited = await enforceRateLimits(db, [
+      { bucket: `hosting:create:${userEmail}`, limit: 5, windowSeconds: 3600 },
+      { bucket: `hosting:create:ip:${getClientIp(request)}`, limit: 10, windowSeconds: 86400 },
+    ]);
+    if (createLimited) return createLimited;
+
+    const countRow = await db
+      .prepare("SELECT COUNT(*) AS n FROM hosting_accounts WHERE email = ? AND status NOT IN ('deleted', 'failed')")
+      .bind(userEmail)
+      .first();
+    if (Number(countRow?.n || 0) >= maxAccounts) {
+      return jsonResponse({ ok: false, error: `You can create up to ${maxAccounts} free hosting accounts.` }, 400);
+    }
+    const resolved = resolveRequestedHostingDomain(body, settings);
+    if (resolved.error) return jsonResponse({ ok: false, error: resolved.error }, 400);
+    const label = String(body.label || '').trim().slice(0, 40) || resolved.domain;
+
+    const taken = await db
+      .prepare("SELECT id FROM hosting_accounts WHERE domain = ? AND status NOT IN ('deleted', 'failed')")
+      .bind(resolved.domain)
+      .first();
+    if (taken) return jsonResponse({ ok: false, error: 'This domain is already in use.' }, 409);
+
+    let mofhUsername = randomMofhUsername();
+    for (let i = 0; i < 5; i += 1) {
+      const clash = await db.prepare('SELECT id FROM hosting_accounts WHERE mofh_username = ?').bind(mofhUsername).first();
+      if (!clash) break;
+      mofhUsername = randomMofhUsername();
+    }
+    const password = randomHostingPassword();
+    const nowIso = new Date().toISOString();
+    const id = newId('hst');
+
+    // Reserve the row first so a duplicate click cannot create two accounts for the same domain.
+    await db
+      .prepare(
+        "INSERT INTO hosting_accounts (id, email, label, mofh_username, vp_username, domain, status, status_reason, password_enc, sql_cluster, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, 'creating', '', ?, '', ?, ?)",
+      )
+      .bind(id, userEmail, label, mofhUsername, resolved.domain, await encryptSecretValue(env, password), nowIso, nowIso)
+      .run();
+
+    let parsed;
+    try {
+      const availability = (await mofhRequest(env, '/xml-api/checkavailable.php', { domain: resolved.domain }, 'GET')).trim();
+      if (availability === '0') {
+        await db.prepare("UPDATE hosting_accounts SET status = 'failed', status_reason = ? WHERE id = ?").bind('Domain not available', id).run();
+        return jsonResponse({ ok: false, error: 'This domain is not available. Please choose another one.' }, 409);
+      }
+      const text = await mofhRequest(env, '/xml-api/createacct.php', {
+        username: mofhUsername,
+        password,
+        contactemail: userEmail,
+        domain: resolved.domain,
+        plan: String(env.MOFH_PLAN).trim(),
+      });
+      parsed = parseMofhAccountResponse(text);
+    } catch (err) {
+      await db
+        .prepare("UPDATE hosting_accounts SET status = 'failed', status_reason = ?, updated_at = ? WHERE id = ?")
+        .bind(String(err?.message || err).slice(0, 300), new Date().toISOString(), id)
+        .run();
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+
+    if (!parsed.ok) {
+      await db
+        .prepare("UPDATE hosting_accounts SET status = 'failed', status_reason = ?, updated_at = ? WHERE id = ?")
+        .bind(parsed.message.slice(0, 300), new Date().toISOString(), id)
+        .run();
+      return jsonResponse({ ok: false, error: parsed.message || 'Hosting account could not be created.' }, 502);
+    }
+
+    await db
+      .prepare("UPDATE hosting_accounts SET status = 'pending', vp_username = ?, status_reason = ?, updated_at = ? WHERE id = ?")
+      .bind(parsed.vpUsername, parsed.message.slice(0, 300), new Date().toISOString(), id)
+      .run();
+    const row = await db.prepare('SELECT * FROM hosting_accounts WHERE id = ?').bind(id).first();
+    return jsonResponse({
+      ok: true,
+      message: 'Hosting account created! It usually becomes active within a few minutes.',
+      account: publicHostingAccount(row, { password }),
+    });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** MOFH → our server status updates. Set the callback URL in MOFH to:
+ *  https://<your-domain>/api/mofh/callback?token=<MOFH_CALLBACK_SECRET> */
+async function handleMofhCallback(request, env, url) {
+  const expected = String(env.MOFH_CALLBACK_SECRET || '').trim();
+  if (!expected || !env.DB) return new Response('Not configured', { status: 503 });
+  const given = url.searchParams.get('token') || '';
+  if (!(await safeEqual(given, expected))) return new Response('Forbidden', { status: 403 });
+
+  let fields = {};
+  try {
+    const ct = request.headers.get('content-type') || '';
+    if (request.method === 'POST' && ct.includes('application/json')) {
+      fields = await request.json();
+    } else if (request.method === 'POST') {
+      fields = Object.fromEntries(new URLSearchParams(await request.text()));
+    } else {
+      fields = Object.fromEntries(url.searchParams);
+    }
+  } catch {
+    return new Response('Bad request', { status: 400 });
+  }
+  const vpUsername = String(fields.username || '').trim();
+  const status = String(fields.status || '').trim();
+  const comments = String(fields.comments || '').trim().slice(0, 300);
+  if (!vpUsername || !status) return new Response('Missing fields', { status: 400 });
+
+  await ensureD1Schema(env.DB);
+  await ensureHostingSchema(env.DB);
+  const nowIso = new Date().toISOString();
+  const upper = status.toUpperCase();
+  let sql = null;
+  let binds = [];
+  if (upper === 'ACTIVATED' || upper === 'REACTIVATE') {
+    sql = "UPDATE hosting_accounts SET status = 'active', status_reason = ?, updated_at = ? WHERE vp_username = ?";
+    binds = [comments, nowIso, vpUsername];
+  } else if (upper === 'SUSPENDED') {
+    sql = "UPDATE hosting_accounts SET status = 'suspended', status_reason = ?, updated_at = ? WHERE vp_username = ?";
+    binds = [comments, nowIso, vpUsername];
+  } else if (upper === 'DELETE') {
+    sql = "UPDATE hosting_accounts SET status = 'deleted', status_reason = ?, updated_at = ? WHERE vp_username = ?";
+    binds = [comments, nowIso, vpUsername];
+  } else if (comments === 'SQL_SERVER') {
+    sql = 'UPDATE hosting_accounts SET sql_cluster = ?, updated_at = ? WHERE vp_username = ?';
+    binds = [status.slice(0, 40), nowIso, vpUsername];
+  }
+  if (sql) await env.DB.prepare(sql).bind(...binds).run();
+  return new Response('OK', { status: 200, headers: { 'content-type': 'text/plain' } });
+}
+
+async function handleAdminHostingApi(request, env, url) {
+  const db = env.DB;
+  await ensureHostingSchema(db);
+  if (url.pathname === '/api/admin/hosting' && request.method === 'GET') {
+    const rows = await db.prepare('SELECT * FROM hosting_accounts ORDER BY created_at DESC LIMIT 1000').all();
+    return jsonResponse({
+      ok: true,
+      configured: mofhConfigured(env),
+      accounts: (rows.results || []).map((r) => publicHostingAccount(r, { email: r.email, mofhUsername: r.mofh_username, sqlCluster: r.sql_cluster })),
+    });
+  }
+  if (url.pathname === '/api/admin/hosting/action' && request.method === 'POST') {
+    if (!mofhConfigured(env)) return jsonResponse({ ok: false, error: 'Hosting backend is not configured yet.' }, 503);
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    const row = await db.prepare('SELECT * FROM hosting_accounts WHERE id = ?').bind(String(body.id || '')).first();
+    if (!row) return jsonResponse({ ok: false, error: 'Hosting account not found.' }, 404);
+    const action = String(body.action || '');
+    try {
+      if (action === 'suspend') {
+        const reason = String(body.reason || 'Suspended by administrator').slice(0, 200);
+        const text = await mofhRequest(env, '/xml-api/suspendacct.php', { user: row.mofh_username, reason, linked: '0' });
+        const parsed = parseMofhAccountResponse(text);
+        if (!parsed.ok && !/suspend/i.test(text)) return jsonResponse({ ok: false, error: parsed.message || 'Suspend failed.' }, 502);
+        await db
+          .prepare("UPDATE hosting_accounts SET status = 'suspended', status_reason = ?, updated_at = ? WHERE id = ?")
+          .bind(reason, new Date().toISOString(), row.id)
+          .run();
+      } else if (action === 'unsuspend') {
+        const text = await mofhRequest(env, '/xml-api/unsuspendacct.php', { user: row.mofh_username });
+        const parsed = parseMofhAccountResponse(text);
+        if (!parsed.ok && !/unsuspend|reactivat/i.test(text)) return jsonResponse({ ok: false, error: parsed.message || 'Unsuspend failed.' }, 502);
+        // MOFH reactivates asynchronously and confirms with a REACTIVATE callback.
+        await db
+          .prepare("UPDATE hosting_accounts SET status = 'pending', status_reason = 'Reactivation requested', updated_at = ? WHERE id = ?")
+          .bind(new Date().toISOString(), row.id)
+          .run();
+      } else {
+        return jsonResponse({ ok: false, error: 'Unknown action' }, 400);
+      }
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    return jsonResponse({ ok: true });
+  }
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
 async function handleClientWorkspaceApi(request, env, url) {
   const db = env.DB;
   if (!db) {
@@ -1708,6 +2189,11 @@ async function handleClientWorkspaceApi(request, env, url) {
     !(await sessionMatchesUser(payload, authUser))
   ) {
     return jsonResponse({ ok: false, error: 'Unauthorized or account suspended.' }, 401);
+  }
+
+  if (url.pathname === '/api/client/hosting' || url.pathname.startsWith('/api/client/hosting/')) {
+    const hostingSettings = (await getKvJson(db, 'site_settings')) || {};
+    return handleClientHostingApi(request, env, url, userEmail, hostingSettings);
   }
 
   if (url.pathname === '/api/client/workspace' && request.method === 'GET') {
@@ -2024,6 +2510,10 @@ async function handleAdminApi(request, env, url) {
 
   await ensureD1Schema(env.DB);
 
+  if (url.pathname === '/api/admin/hosting' || url.pathname.startsWith('/api/admin/hosting/')) {
+    return handleAdminHostingApi(request, env, url);
+  }
+
   if (url.pathname === '/api/admin/ops' && request.method === 'GET') {
     const [kvUsers, domains, clusters, tickets, auditLogs, authUsersResult] = await Promise.all([
       getKvJson(env.DB, 'admin_users'),
@@ -2226,6 +2716,10 @@ const worker = {
 
     if (url.pathname === '/api/contact') {
       return handleContactApi(request, env);
+    }
+
+    if (url.pathname === '/api/mofh/callback') {
+      return handleMofhCallback(request, env, url);
     }
 
     if (url.pathname.startsWith('/api/auth/')) {

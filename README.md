@@ -15,9 +15,11 @@ A modern, responsive, production-ready web hosting platform website (inspired by
 - **Admin Console (`https://setup.freehostinghub.com/`)**: users, domains, plans, support desk, blog CMS, settings and audit log.
 - **Company & Legal (`/about/`, `/contact/`, `/terms/`, `/privacy/`, `/abuse/`)**.
 
-> **Note:** the client dashboard currently stores hosting data (domains, databases, files, cron jobs…) in Cloudflare D1 only.
-> Real hosting accounts are **not** provisioned yet — a hosting backend (e.g. MyOwnFreeHost API or a VPS control panel API)
-> still has to be connected.
+> **Real hosting accounts** are created on **MyOwnFreeHost (MOFH)** from Dashboard → *Hosting Accounts*
+> (max 3 per user, admin can suspend/unsuspend from Admin Console → *Hosting Accounts*).
+> MOFH only accepts API calls from a whitelisted IP, so a small proxy on a fixed-IP server is required —
+> see [`mofh-proxy/README.md`](mofh-proxy/README.md) for the full setup.
+> The other dashboard tabs (domains, databases, files, cron jobs…) are still stored in Cloudflare D1 only.
 
 ### Cloudflare Variables & Secrets
 
@@ -27,6 +29,9 @@ A modern, responsive, production-ready web hosting platform website (inspired by
 | `USER_SESSION_SECRET` (or `ADMIN_SESSION_SECRET`) | Recommended | Signs user sessions. If none is set, a random secret is generated once and stored in D1 (`app_secrets` table). |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional | Google sign-in |
 | `EMAIL` binding / `RESEND_API_KEY` / `BREVO_API_KEY`, `EMAIL_FROM` | Optional | Verification & password reset emails |
+| `MOFH_API_USERNAME`, `MOFH_API_PASSWORD`, `MOFH_PLAN` | For hosting | MyOwnFreeHost API credentials and package name |
+| `MOFH_API_URL`, `MOFH_PROXY_SECRET` | For hosting | Fixed-IP proxy URL and its shared secret (`mofh-proxy/`) |
+| `MOFH_CALLBACK_SECRET` | For hosting | Token for the MOFH callback URL `/api/mofh/callback?token=…` |
 | `TURNSTILE_SECRET_KEY` | Optional | Cloudflare Turnstile captcha. Also save the **site key** in Admin → Settings and enable the Turnstile toggle. |
 
 ### Built-in protections
