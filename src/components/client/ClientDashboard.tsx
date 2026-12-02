@@ -76,7 +76,7 @@ export interface ClientSession {
 interface DomainEntry {
   id: string;
   domain: string;
-  type: 'primary' | 'subdomain' | 'custom';
+  type: 'subdomain' | 'custom';
   ssl: boolean;
   status: 'Active' | 'Pending DNS';
   rootPath: string;
@@ -333,23 +333,10 @@ function buildDefaultWorkspace(
 ): ClientWorkspace {
   const safePrefix = sanitizeSlug(mysqlPrefix || 'fhh', 'fhh').slice(0, 8);
   const userSlug = sanitizeSlug(session.email.split('@')[0] || 'user', 'user').slice(0, 10);
-  const existingDomain = String(session.domain || '').trim();
   const nowIso = new Date().toISOString();
 
   return {
-    domains: existingDomain
-      ? [
-          {
-            id: 'dom-primary',
-            domain: existingDomain,
-            type: 'primary',
-            ssl: true,
-            status: 'Active',
-            rootPath: '/htdocs',
-            createdAt: session.signedInAt || nowIso,
-          },
-        ]
-      : [],
+    domains: [],
     apps: [],
     databases: [
       {
@@ -392,7 +379,7 @@ function buildDefaultWorkspace(
         path: '/htdocs/index.php',
         sizeBytes: 428,
         updatedAt: nowIso,
-        content: `<?php\n// Free Hosting Hub Starter Page\nheader('Content-Type: text/html; charset=UTF-8');\n?>\n<!DOCTYPE html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <title>${existingDomain || 'Welcome — Free Hosting Hub'}</title>\n    <link rel="stylesheet" href="/css/style.css" />\n  </head>\n  <body style="padding:48px;">\n    <h1>Your Hosting Space Is Ready!</h1>\n    <p>PHP Version: <?php echo phpversion(); ?></p>\n  </body>\n</html>\n`,
+        content: `<?php\n// Free Hosting Hub Starter Page\nheader('Content-Type: text/html; charset=UTF-8');\n?>\n<!DOCTYPE html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <title>Welcome — Free Hosting Hub</title>\n    <link rel="stylesheet" href="/css/style.css" />\n  </head>\n  <body style="padding:48px;">\n    <h1>Your Hosting Space Is Ready!</h1>\n    <p>PHP Version: <?php echo phpversion(); ?></p>\n  </body>\n</html>\n`,
       },
       {
         id: 'file-htaccess',
@@ -424,8 +411,16 @@ function normalizeWorkspace(
   fallback: ClientWorkspace
 ): ClientWorkspace {
   if (!raw || typeof raw !== 'object') return fallback;
+  const cleanedDomains: DomainEntry[] = Array.isArray(raw.domains)
+    ? raw.domains
+        .filter((d) => d && d.id !== 'dom-primary')
+        .map((d) => ({
+          ...d,
+          type: (String(d.type) === 'custom' ? 'custom' : 'subdomain') as DomainEntry['type'],
+        }))
+    : fallback.domains;
   return {
-    domains: Array.isArray(raw.domains) ? raw.domains : fallback.domains,
+    domains: cleanedDomains,
     apps: Array.isArray(raw.apps) ? raw.apps : fallback.apps,
     databases: Array.isArray(raw.databases) ? raw.databases : fallback.databases,
     phpVersion: typeof raw.phpVersion === 'string' && raw.phpVersion ? raw.phpVersion : fallback.phpVersion,
@@ -637,11 +632,6 @@ export default function ClientDashboard({
     };
   }, [defaultWorkspace, storageKey, ticketsFallbackKey]);
 
-  const primaryDomain = useMemo(() => {
-    const entry = workspace.domains.find((d) => d.type === 'primary') || workspace.domains[0];
-    return entry?.domain || '';
-  }, [workspace.domains]);
-
   const editingFile = useMemo(
     () => workspace.files.find((f) => f.id === editingFileId && !f.isFolder) || null,
     [workspace.files, editingFileId]
@@ -658,10 +648,9 @@ export default function ClientDashboard({
     setWorkspace(stamped);
     setSyncState('saving');
 
-    const nextPrimary =
-      (stamped.domains.find((d) => d.type === 'primary') || stamped.domains[0])?.domain || '';
+    const nextFirstDomain = stamped.domains[0]?.domain || '';
     if (onPrimaryDomainChange) {
-      onPrimaryDomainChange(nextPrimary);
+      onPrimaryDomainChange(nextFirstDomain);
     }
 
     try {
@@ -719,7 +708,7 @@ export default function ClientDashboard({
     const newEntry: DomainEntry = {
       id: `dom-${Date.now()}`,
       domain: fullDomain,
-      type: isFirstDomain ? 'primary' : newDomainMode === 'subdomain' ? 'subdomain' : 'custom',
+      type: newDomainMode === 'subdomain' ? 'subdomain' : 'custom',
       ssl: newDomainMode === 'subdomain',
       status: newDomainMode === 'subdomain' ? 'Active' : 'Pending DNS',
       rootPath: isFirstDomain ? '/htdocs' : `/htdocs/${fullDomain}`,
@@ -734,18 +723,6 @@ export default function ClientDashboard({
     );
   };
 
-  const handleSetPrimaryDomain = async (domainId: string) => {
-    const updated = workspace.domains.map((d) => ({
-      ...d,
-      type: (d.id === domainId
-        ? 'primary'
-        : subdomainOptions.some((s) => d.domain.endsWith(s))
-        ? 'subdomain'
-        : 'custom') as DomainEntry['type'],
-    }));
-    await persistWorkspace({ ...workspace, domains: updated }, 'Primary website updated.');
-  };
-
   const handleToggleSsl = async (domainId: string) => {
     const updated = workspace.domains.map((d) =>
       d.id === domainId ? { ...d, ssl: !d.ssl } : d
@@ -757,9 +734,6 @@ export default function ClientDashboard({
     const target = workspace.domains.find((d) => d.id === domainId);
     if (!target) return;
     const remaining = workspace.domains.filter((d) => d.id !== domainId);
-    if (target.type === 'primary' && remaining.length > 0) {
-      remaining[0] = { ...remaining[0], type: 'primary' };
-    }
     await persistWorkspace({ ...workspace, domains: remaining }, `${target.domain} removed.`);
   };
 
@@ -2098,13 +2072,7 @@ export default function ClientDashboard({
                               <div className="space-y-1">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-mono text-sm font-bold">{dom.domain}</span>
-                                  <span
-                                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
-                                      dom.type === 'primary'
-                                        ? 'bg-indigo-500/15 text-indigo-400'
-                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                    }`}
-                                  >
+                                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                                     {dom.type}
                                   </span>
                                   <span
@@ -2123,15 +2091,6 @@ export default function ClientDashboard({
                               </div>
 
                               <div className="flex flex-wrap items-center gap-2">
-                                {dom.type !== 'primary' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSetPrimaryDomain(dom.id)}
-                                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-indigo-500/40"
-                                  >
-                                    Set Primary
-                                  </button>
-                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleToggleSsl(dom.id)}
@@ -3645,10 +3604,6 @@ export default function ClientDashboard({
                         </span>
                       </div>
                       <div className="w-full pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs text-left">
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Primary Domain</span>
-                          <span className="font-mono font-semibold">{primaryDomain || 'Not set'}</span>
-                        </div>
                         <div className="flex justify-between">
                           <span className="text-slate-400">Member Since</span>
                           <span className="font-semibold">

@@ -167,7 +167,36 @@ async function ensureD1Schema(db) {
       db.prepare("DELETE FROM auth_users WHERE id = 'usr-demo' OR LOWER(email) = 'demo@freehostinghub.com'"),
       db.prepare("DELETE FROM client_workspaces WHERE LOWER(email) = 'demo@freehostinghub.com'"),
       db.prepare("DELETE FROM email_tokens WHERE LOWER(email) = 'demo@freehostinghub.com'"),
+      db.prepare("UPDATE auth_users SET domain = '' WHERE domain != '' AND email NOT IN (SELECT email FROM client_workspaces)"),
     ]);
+    const wsRows = await db.prepare('SELECT email, data_json FROM client_workspaces').all();
+    for (const wsRow of wsRows.results || []) {
+      try {
+        const parsed = JSON.parse(wsRow.data_json || '{}');
+        if (parsed && Array.isArray(parsed.domains)) {
+          const hadAutoPrimary = parsed.domains.some(
+            (d) => d && (d.id === 'dom-primary' || d.type === 'primary'),
+          );
+          if (hadAutoPrimary) {
+            const cleanedDomains = parsed.domains
+              .filter((d) => d && d.id !== 'dom-primary')
+              .map((d) => ({
+                ...d,
+                type: d.type === 'primary' ? 'subdomain' : d.type,
+              }));
+            const nextDomainStr = cleanedDomains[0]?.domain ? String(cleanedDomains[0].domain) : '';
+            await db.batch([
+              db
+                .prepare('UPDATE client_workspaces SET data_json = ?, updated_at = ? WHERE email = ?')
+                .bind(JSON.stringify({ ...parsed, domains: cleanedDomains }), new Date().toISOString(), wsRow.email),
+              db.prepare('UPDATE auth_users SET domain = ? WHERE email = ?').bind(nextDomainStr, wsRow.email),
+            ]);
+          }
+        }
+      } catch {
+        // Ignore malformed workspace JSON
+      }
+    }
     for (const kvKey of ['admin_users', 'admin_tickets']) {
       const existingList = await getKvJson(db, kvKey);
       if (Array.isArray(existingList)) {
@@ -365,8 +394,7 @@ function buildAuthEmailTemplate({ brand, title, intro, otp, actionUrl, actionLab
   };
 }
 
-function buildAccountActiveEmailTemplate({ brand, name, email, domain, plan, controlPanelHost, portalUrl }) {
-  const domainLabel = domain && String(domain).trim() ? domain : 'Not created yet (create in Client Panel)';
+function buildAccountActiveEmailTemplate({ brand, name, email, plan, controlPanelHost, portalUrl }) {
   return {
     html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:28px;background:#0f172a;color:#e2e8f0;border-radius:16px;border:1px solid #1e293b;">
       <p style="font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:#34d399;font-weight:700;margin:0 0 8px;">${brand} &bull; Account Active</p>
@@ -374,7 +402,6 @@ function buildAccountActiveEmailTemplate({ brand, name, email, domain, plan, con
       <p style="font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 20px;">Your email address has been verified and your free hosting account is now <strong>Active</strong>.</p>
       <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-bottom:20px;">
         <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Account Email:</strong> ${email}</p>
-        <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Primary Domain:</strong> <span style="color:#34d399;font-family:monospace;">${domainLabel}</span></p>
         <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Active Plan:</strong> ${plan}</p>
         <p style="margin:0;font-size:13px;color:#cbd5e1;"><strong style="color:#94a3b8;">Control Panel:</strong> <span style="font-family:monospace;">${controlPanelHost}</span></p>
       </div>
@@ -387,7 +414,7 @@ function buildAccountActiveEmailTemplate({ brand, name, email, domain, plan, con
       </table>
       <p style="font-size:12px;color:#64748b;margin:20px 0 0;text-align:center;">Thank you for choosing ${brand}. Zero forced ads &bull; Free SSL included.</p>
     </div>`,
-    text: `${brand} — Account Active!\n\nHi ${name},\nYour email has been verified and your hosting account is now Active.\n\nAccount Email: ${email}\nPrimary Domain: ${domainLabel}\nActive Plan: ${plan}\nControl Panel: ${controlPanelHost}\n\nOpen Client Portal: ${portalUrl}`,
+    text: `${brand} — Account Active!\n\nHi ${name},\nYour email has been verified and your hosting account is now Active.\n\nAccount Email: ${email}\nActive Plan: ${plan}\nControl Panel: ${controlPanelHost}\n\nOpen Client Portal: ${portalUrl}`,
   };
 }
 
@@ -653,7 +680,7 @@ async function handleUserAuthApi(request, env, url) {
         user: {
           name: payload.name || 'Member',
           email: payload.email,
-          domain: payload.domain || 'myproject.freehostinghub.org',
+          domain: payload.domain || '',
           plan: payload.plan || 'Free Forever',
           provider: payload.provider || 'google',
           signedInAt: payload.iat || new Date().toISOString(),
@@ -1327,12 +1354,10 @@ async function handleClientWorkspaceApi(request, env, url) {
       )
       .bind(userEmail, JSON.stringify(workspace), new Date().toISOString())
       .run();
-    const primaryDomain = Array.isArray(workspace.domains)
-      ? String(
-          (workspace.domains.find((d) => d && d.type === 'primary') || workspace.domains[0])?.domain || '',
-        ).trim()
+    const firstDomain = Array.isArray(workspace.domains)
+      ? String(workspace.domains[0]?.domain || '').trim()
       : '';
-    await db.prepare('UPDATE auth_users SET domain = ? WHERE email = ?').bind(primaryDomain, userEmail).run();
+    await db.prepare('UPDATE auth_users SET domain = ? WHERE email = ?').bind(firstDomain, userEmail).run();
     return jsonResponse({ ok: true, dbConnected: true });
   }
 
