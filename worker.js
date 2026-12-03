@@ -240,6 +240,24 @@ async function sessionMatchesUser(payload, user) {
   return true;
 }
 
+/** email_proven = 0 means nobody proved the account owner controls this email (registered while verification was off). */
+async function markEmailUnproven(db, email) {
+  try {
+    await db.prepare('UPDATE auth_users SET email_proven = 0 WHERE email = ?').bind(email).run();
+  } catch {
+    // Column not migrated yet: ignore
+  }
+}
+
+/** An emailed OTP or Google sign-in proved ownership of this email. */
+async function markEmailProven(db, email) {
+  try {
+    await db.prepare('UPDATE auth_users SET email_proven = 1 WHERE email = ?').bind(email).run();
+  } catch {
+    // Column not migrated yet: ignore
+  }
+}
+
 function turnstileRequired(env, settings) {
   return Boolean(
     String(env.TURNSTILE_SECRET_KEY || '').trim() &&
@@ -352,6 +370,13 @@ async function ensureD1Schema(db) {
   // Safe idempotent migration: count wrong OTP guesses so codes cannot be brute-forced
   try {
     await db.prepare('ALTER TABLE email_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0').run();
+  } catch {
+    // Column already exists
+  }
+  // Safe idempotent migration: email_proven tracks whether email ownership was ever proven.
+  // Existing accounts keep the default 1, so nothing changes for them.
+  try {
+    await db.prepare('ALTER TABLE auth_users ADD COLUMN email_proven INTEGER NOT NULL DEFAULT 1').run();
   } catch {
     // Column already exists
   }
@@ -904,6 +929,17 @@ async function upsertGoogleUserAndCreateCookie(db, env, secureFlag, verifiedEmai
         .run();
       user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
     }
+    if (user && Number(user.email_proven) === 0) {
+      // The password on this account was set while email verification was off, so it may belong to
+      // someone who pre-registered this email. Google has now proven ownership: replace that password
+      // (this also signs out every session issued with it).
+      const provenHash = await hashPasswordPBKDF2(`oauth-${crypto.randomUUID()}`);
+      await db
+        .prepare("UPDATE auth_users SET email_verified = 1, email_proven = 1, password_hash = ?, provider = 'google' WHERE email = ?")
+        .bind(provenHash, verifiedEmail)
+        .run();
+      user = await db.prepare('SELECT * FROM auth_users WHERE email = ?').bind(verifiedEmail).first();
+    }
     if (user) {
       userSession = {
         name: user.name,
@@ -1260,6 +1296,10 @@ async function handleUserAuthApi(request, env, url) {
       )
       .bind(id, name, email, passwordHash, domain, 'Free Forever', 'email', 'active', shouldVerifyEmail ? 0 : 1, createdAt)
       .run();
+    if (!shouldVerifyEmail) {
+      // No code was emailed, so this email address is not proven to belong to the registrant.
+      await markEmailUnproven(db, email);
+    }
 
     if (shouldVerifyEmail) {
       const otp = await issueEmailOtp(db, email, 'verify_email');
@@ -1435,6 +1475,13 @@ async function handleUserAuthApi(request, env, url) {
         },
         403,
       );
+    }
+
+    if (Number(user.email_verified) === 0) {
+      // Verification is switched off (or no email provider), so this sign-in is allowed. Mark the account
+      // verified so the dashboard and session checks accept it too, but remember the email was never proven.
+      await db.prepare('UPDATE auth_users SET email_verified = 1 WHERE email = ?').bind(user.email).run();
+      await markEmailUnproven(db, user.email);
     }
 
     const signedInAt = new Date().toISOString();
@@ -1650,6 +1697,7 @@ async function handleUserAuthApi(request, env, url) {
       .prepare('UPDATE auth_users SET password_hash = ?, email_verified = 1 WHERE email = ?')
       .bind(newHash, email)
       .run();
+    await markEmailProven(db, email);
     return jsonResponse({ ok: true, dbConnected: true });
   }
 
