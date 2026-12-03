@@ -20,12 +20,12 @@ export function Footer() {
               <Logo showBadge inverted />
             </Link>
             <p className="text-xs sm:text-sm text-slate-400 max-w-md leading-relaxed">
-              Free Hosting Hub delivers dependable, ad-free cloud web hosting with PHP 8.3, MySQL databases, Free AutoSSL certificates, and Cloudflare edge speed.
+              Free Hosting Hub offers free, ad-free static website hosting with free SSL, custom domains and Cloudflare&apos;s global network.
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-semibold text-emerald-400">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                99.9% Edge Uptime
+                Free SSL Included
               </span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-[11px] font-medium text-slate-300">
                 <ShieldCheck className="w-3.5 h-3.5 text-sky-400" />

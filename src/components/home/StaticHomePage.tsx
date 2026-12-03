@@ -18,20 +18,15 @@ import {
 } from 'lucide-react';
 import { FaqAccordion } from '@/components/FaqAccordion';
 import { RevealOnScroll } from '@/components/RevealOnScroll';
+import { staticHosting } from '@/config/staticHosting';
 
 /**
  * Homepage for the current offer: FREE STATIC website hosting (HTML/CSS/JS on Cloudflare R2).
- * Edit the values below if your hosting domain or limits change
- * (limits must match the STATIC_MAX_* variables in Cloudflare).
+ * Domain and limits come from src/config/staticHosting.ts.
  */
-const FREE_SITE_DOMAIN = 'fhhubs.com';
-const FREE_LIMITS = {
-  websites: 3,
-  storageMb: 100,
-  fileMb: 10,
-  filesPerSite: 2000,
-};
-const SIGNUP_HREF = '/login/?mode=signup';
+const FREE_SITE_DOMAIN = staticHosting.freeSiteDomain;
+const FREE_LIMITS = staticHosting.limits;
+const SIGNUP_HREF = staticHosting.signupHref;
 
 const features = [
   {

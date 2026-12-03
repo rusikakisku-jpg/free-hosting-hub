@@ -3,14 +3,27 @@ import Link from 'next/link';
 import { ArrowRight, CheckCircle2, Database, Globe, HardDrive, Lock, ShieldCheck } from 'lucide-react';
 import { freePlanSpecs } from '@/data/hosting';
 import { DomainCheckerWidget } from '@/components/DomainCheckerWidget';
+import FreeStaticHostingPage from '@/components/pages/FreeStaticHostingPage';
 
 export const metadata: Metadata = {
-  title: 'Free Web Hosting — 5 GB SSD, PHP 8.3, MySQL & No Ads',
+  title: 'Free Static Website Hosting — Free SSL, Custom Domains & No Ads',
   description:
-    'Get completely free website hosting with 5 GB SSD disk space, unlimited bandwidth, 400 MySQL databases, Free SSL certificates, and zero forced ads.',
+    'Host your HTML, CSS and JavaScript website for free: upload files, a folder or a ZIP, get a free subdomain with HTTPS and connect your own domain. No ads.',
+  openGraph: {
+    type: 'website',
+    siteName: 'Free Hosting Hub',
+    title: 'Free Static Website Hosting — Free Hosting Hub',
+    description: 'Upload your HTML, CSS and JavaScript website and go live for free with HTTPS and your own domain. No ads.',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Free Static Website Hosting — Free Hosting Hub',
+    description: 'Upload your HTML, CSS and JavaScript website and go live for free with HTTPS and your own domain. No ads.',
+  },
 };
 
-export default function FreeHostingPage() {
+// The previous PHP/MySQL page is kept as LegacyFreeHostingPage; the current offer is FreeStaticHostingPage.
+function LegacyFreeHostingPage() {
   return (
     <>
       <section className="bg-grid-pattern pt-14 pb-16 border-b border-slate-200 dark:border-slate-800">
@@ -102,3 +115,7 @@ export default function FreeHostingPage() {
     </>
   );
 }
+
+void LegacyFreeHostingPage;
+
+export default FreeStaticHostingPage;

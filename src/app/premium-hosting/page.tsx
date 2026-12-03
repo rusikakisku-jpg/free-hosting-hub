@@ -4,8 +4,10 @@ import React, { useState } from 'react';
 import { Crown, ShieldCheck, Sparkles } from 'lucide-react';
 import { comparisonRows } from '@/data/hosting';
 import { PlansGrid } from '@/components/PlansGrid';
+import PremiumComingSoonPage from '@/components/pages/PremiumComingSoonPage';
 
-export default function PremiumHostingPage() {
+// The previous paid-plans page is kept as LegacyPremiumHostingPage; paid plans are not offered yet.
+function LegacyPremiumHostingPage() {
   const [billing, setBilling] = useState<'yearly' | 'monthly'>('yearly');
 
   return (
@@ -107,3 +109,7 @@ export default function PremiumHostingPage() {
     </>
   );
 }
+
+void LegacyPremiumHostingPage;
+
+export default PremiumComingSoonPage;
