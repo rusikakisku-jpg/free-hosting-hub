@@ -2941,10 +2941,764 @@ async function handleAdminApi(request, env, url) {
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
+// ---------------------------------------------------------------------------
+// Static website hosting (HTML/CSS/JS only — no PHP/MySQL), stored in Cloudflare R2.
+// Needs (Cloudflare Variables & Secrets / bindings):
+//   SITES_BUCKET            - R2 bucket binding where user files are stored (feature is off without it)
+//   STATIC_SITE_DOMAINS     - free subdomain domains, e.g. "fhhubs.com" (must be on Cloudflare and routed
+//                             to this Worker with a "*.fhhubs.com/*" route). Never use freehostinghub.com.
+//   MAIN_SITE_URL           - optional, where the bare hosting domain redirects (default https://freehostinghub.com/)
+//   Optional limits: STATIC_MAX_SITES (3), STATIC_MAX_MB (100 per user), STATIC_MAX_FILE_MB (10),
+//                    STATIC_MAX_FILES_PER_SITE (2000), STATIC_MAX_CUSTOM_DOMAINS (3 per user)
+//   Custom domains (Cloudflare for SaaS, optional):
+//   CF_SAAS_ZONE_ID, CF_SAAS_API_TOKEN, STATIC_CNAME_TARGET (default "sites.<first static domain>")
+// ---------------------------------------------------------------------------
+
+const STATIC_MAIN_ROOT = ADMIN_HOST.split('.').slice(-2).join('.');
+const STATIC_RESERVED_LABELS = new Set([
+  'www', 'mail', 'email', 'smtp', 'imap', 'pop', 'ftp', 'sftp', 'admin', 'administrator', 'root', 'api', 'app',
+  'cpanel', 'whm', 'webmail', 'panel', 'dashboard', 'login', 'signin', 'signup', 'register', 'account', 'accounts',
+  'ns', 'ns1', 'ns2', 'ns3', 'ns4', 'dns', 'sites', 'site', 'static', 'cdn', 'assets', 'media', 'support', 'help',
+  'billing', 'pay', 'payment', 'payments', 'secure', 'security', 'status', 'blog', 'docs', 'abuse', 'postmaster',
+  'hostmaster', 'webmaster', 'test', 'dev', 'staging', 'localhost', 'freehostinghub', 'fhh', 'official', 'verify',
+]);
+const STATIC_BLOCKED_EXTENSIONS = new Set([
+  'php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'phar', 'cgi', 'pl', 'py', 'asp', 'aspx', 'jsp',
+  'exe', 'msi', 'bat', 'cmd', 'com', 'scr', 'pif', 'apk', 'xapk', 'jar', 'dll', 'sys', 'sh', 'ps1', 'vbs', 'vbe',
+  'wsf', 'dmg', 'pkg', 'iso', 'img', 'bin', 'deb', 'rpm', 'appimage',
+]);
+const STATIC_CONTENT_TYPES = {
+  html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8',
+  js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', json: 'application/json; charset=utf-8',
+  map: 'application/json; charset=utf-8', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8',
+  xml: 'application/xml; charset=utf-8', csv: 'text/csv; charset=utf-8', webmanifest: 'application/manifest+json',
+  svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  avif: 'image/avif', ico: 'image/x-icon', bmp: 'image/bmp', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf',
+  otf: 'font/otf', eot: 'application/vnd.ms-fontobject', mp4: 'video/mp4', webm: 'video/webm', ogg: 'audio/ogg',
+  mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', pdf: 'application/pdf', zip: 'application/zip',
+  wasm: 'application/wasm', glb: 'model/gltf-binary', gltf: 'model/gltf+json',
+};
+
+let staticSchemaReady = false;
+
+function staticNumberEnv(env, name, fallback) {
+  const n = Number(env[name]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function staticLimits(env) {
+  return {
+    maxSites: Math.floor(staticNumberEnv(env, 'STATIC_MAX_SITES', 3)),
+    maxBytes: Math.floor(staticNumberEnv(env, 'STATIC_MAX_MB', 100) * 1024 * 1024),
+    maxFileBytes: Math.floor(staticNumberEnv(env, 'STATIC_MAX_FILE_MB', 10) * 1024 * 1024),
+    maxFilesPerSite: Math.floor(staticNumberEnv(env, 'STATIC_MAX_FILES_PER_SITE', 2000)),
+    maxCustomDomains: Math.floor(staticNumberEnv(env, 'STATIC_MAX_CUSTOM_DOMAINS', 3)),
+  };
+}
+
+/** Hosting domains for user sites. The main brand domain is never allowed (user JS must stay off our site). */
+function staticSiteDomains(env) {
+  return String(env.STATIC_SITE_DOMAINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, ''))
+    .filter((s) => /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(s))
+    .filter((s) => s !== STATIC_MAIN_ROOT && !s.endsWith(`.${STATIC_MAIN_ROOT}`));
+}
+
+function staticHostingEnabled(env) {
+  return Boolean(env.DB && env.SITES_BUCKET && staticSiteDomains(env).length > 0);
+}
+
+function staticCustomDomainsEnabled(env) {
+  return Boolean(String(env.CF_SAAS_ZONE_ID || '').trim() && String(env.CF_SAAS_API_TOKEN || '').trim());
+}
+
+function staticCnameTarget(env) {
+  const explicit = String(env.STATIC_CNAME_TARGET || '').trim().toLowerCase();
+  if (explicit) return explicit;
+  const first = staticSiteDomains(env)[0];
+  return first ? `sites.${first}` : '';
+}
+
+async function ensureStaticSchema(db) {
+  if (staticSchemaReady) return;
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS static_sites (id TEXT PRIMARY KEY, email TEXT NOT NULL, host TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'active', status_reason TEXT NOT NULL DEFAULT '', bytes_used INTEGER NOT NULL DEFAULT 0, files_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_static_sites_email ON static_sites (email)'),
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS static_site_domains (hostname TEXT PRIMARY KEY, site_id TEXT NOT NULL, email TEXT NOT NULL, cf_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', verification_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_static_site_domains_site ON static_site_domains (site_id)'),
+  ]);
+  staticSchemaReady = true;
+}
+
+function staticFileExtension(path) {
+  const last = String(path).split('/').pop() || '';
+  const dot = last.lastIndexOf('.');
+  return dot > 0 ? last.slice(dot + 1).toLowerCase() : '';
+}
+
+function staticContentType(path) {
+  return STATIC_CONTENT_TYPES[staticFileExtension(path)] || 'application/octet-stream';
+}
+
+/** Validates an uploaded file path. Returns { path } or { error }. */
+function normalizeStaticPath(raw) {
+  let path = String(raw || '').replace(/\\/g, '/').trim();
+  path = path.replace(/^\/+/, '');
+  if (!path || path.length > 512) return { error: 'File path is empty or too long.' };
+  if (/[\u0000-\u001f\u007f#?]/.test(path)) return { error: `"${path}" contains characters that are not allowed.` };
+  const segments = path.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return { error: `"${path}" is not a valid file path.` };
+    if (seg.startsWith('.') && seg !== '.well-known') {
+      return { error: `Hidden files like "${seg}" are not allowed.` };
+    }
+  }
+  const ext = staticFileExtension(path);
+  if (STATIC_BLOCKED_EXTENSIONS.has(ext)) {
+    if (ext.startsWith('php') || ext === 'phtml' || ext === 'phar') {
+      return { error: `"${path}": PHP is not supported on static hosting. Only HTML, CSS, JS, images and similar files.` };
+    }
+    return { error: `"${path}": .${ext} files are not allowed.` };
+  }
+  return { path };
+}
+
+function staticHtmlPage(title, message, status) {
+  const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title><style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center}h1{font-size:28px;margin:0 0 12px}p{color:#94a3b8;max-width:520px;line-height:1.6}</style></head><body><div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></div></body></html>`;
+  return new Response(body, {
+    status,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'x-robots-tag': 'noindex',
+    },
+  });
+}
+
+function staticWelcomeHtml(host) {
+  const safe = escapeHtml(host);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${safe}</title>
+<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center}h1{font-size:30px;margin:0 0 12px}p{color:#94a3b8}</style>
+</head>
+<body>
+<div>
+<h1>${safe} is live!</h1>
+<p>This is a placeholder page. Upload your own index.html from the dashboard to replace it.</p>
+</div>
+</body>
+</html>
+`;
+}
+
+/** Finds the user site for a hostname, or null when this request is not for a user site. */
+async function findStaticSiteForHost(env, host) {
+  const domains = staticSiteDomains(env);
+  const db = env.DB;
+  for (const d of domains) {
+    if (host === d || host === `www.${d}` || host === `sites.${d}`) return { redirectMain: true };
+    if (host.endsWith(`.${d}`)) {
+      await ensureStaticSchema(db);
+      const site = await db.prepare('SELECT * FROM static_sites WHERE host = ?').bind(host).first();
+      return site ? { site } : { notFound: true };
+    }
+  }
+  await ensureStaticSchema(db);
+  const custom = await db.prepare('SELECT site_id FROM static_site_domains WHERE hostname = ?').bind(host).first();
+  if (!custom) return null;
+  const site = await db.prepare('SELECT * FROM static_sites WHERE id = ?').bind(custom.site_id).first();
+  return site ? { site } : { notFound: true };
+}
+
+/** Called first for every request. Returns a Response for user sites, otherwise null (normal site handling). */
+async function maybeServeStaticSite(request, env, url, host) {
+  if (!env.DB || !env.SITES_BUCKET) return null;
+  if (
+    host === STATIC_MAIN_ROOT ||
+    host.endsWith(`.${STATIC_MAIN_ROOT}`) ||
+    host.endsWith('.workers.dev') ||
+    host.endsWith('.pages.dev') ||
+    host === 'localhost' ||
+    host.includes(':') ||
+    /^[0-9.]+$/.test(host)
+  ) {
+    return null;
+  }
+  let found;
+  try {
+    found = await findStaticSiteForHost(env, host);
+  } catch {
+    return staticSiteDomains(env).some((d) => host === d || host.endsWith(`.${d}`))
+      ? staticHtmlPage('Temporarily unavailable', 'Please try again in a minute.', 503)
+      : null;
+  }
+  if (!found) return null;
+  if (found.redirectMain) {
+    return Response.redirect(String(env.MAIN_SITE_URL || `https://${STATIC_MAIN_ROOT}/`), 302);
+  }
+  if (found.notFound) {
+    return staticHtmlPage('Site not found', 'There is no website at this address yet.', 404);
+  }
+  return serveStaticSiteFile(request, env, found.site, url);
+}
+
+async function serveStaticSiteFile(request, env, site, url) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+  }
+  if (site.status !== 'active') {
+    return staticHtmlPage('Site suspended', 'This website has been suspended.', 403);
+  }
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname).replace(/^\/+/, '');
+  } catch {
+    return staticHtmlPage('Bad request', 'The address is not valid.', 400);
+  }
+  if (path.split('/').some((seg) => seg === '..' || seg === '.')) {
+    return staticHtmlPage('Bad request', 'The address is not valid.', 400);
+  }
+  const candidates = [];
+  if (!path || path.endsWith('/')) {
+    candidates.push(`${path}index.html`);
+  } else {
+    candidates.push(path);
+    if (!staticFileExtension(path)) candidates.push(`${path}/index.html`, `${path}.html`);
+  }
+  const prefix = `sites/${site.id}/`;
+  for (const candidate of candidates) {
+    const res = await staticObjectResponse(request, env, `${prefix}${candidate}`, candidate, 200);
+    if (res) return res;
+  }
+  const custom404 = await staticObjectResponse(request, env, `${prefix}404.html`, '404.html', 404);
+  if (custom404) return custom404;
+  return staticHtmlPage('Page not found', 'The page you are looking for does not exist on this website.', 404);
+}
+
+async function staticObjectResponse(request, env, key, path, status) {
+  const obj = await env.SITES_BUCKET.get(key, status === 200 ? { onlyIf: request.headers } : undefined);
+  if (!obj) return null;
+  const headers = new Headers();
+  try {
+    obj.writeHttpMetadata(headers);
+  } catch {
+    // ignore
+  }
+  if (!headers.get('content-type')) headers.set('content-type', staticContentType(path));
+  headers.set('etag', obj.httpEtag);
+  headers.set('x-content-type-options', 'nosniff');
+  headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+  const isHtml = (headers.get('content-type') || '').includes('text/html');
+  headers.set('cache-control', isHtml ? 'public, max-age=0, must-revalidate' : 'public, max-age=300');
+  if (!('body' in obj) || !obj.body) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(request.method === 'HEAD' ? null : obj.body, { status, headers });
+}
+
+async function requireStaticSiteUser(request, env) {
+  const payload = await readUserSessionPayload(request, env);
+  if (!payload || !payload.email) return null;
+  const email = String(payload.email).trim().toLowerCase();
+  const user = await env.DB.prepare('SELECT email, status, email_verified, password_hash FROM auth_users WHERE email = ?')
+    .bind(email)
+    .first();
+  if (!user || user.status === 'suspended' || Number(user.email_verified) === 0 || !(await sessionMatchesUser(payload, user))) {
+    return null;
+  }
+  return email;
+}
+
+function publicStaticSite(row, domains = []) {
+  return {
+    id: row.id,
+    host: row.host,
+    url: `https://${row.host}/`,
+    status: row.status,
+    statusReason: row.status_reason || '',
+    bytesUsed: Number(row.bytes_used || 0),
+    filesCount: Number(row.files_count || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    domains,
+  };
+}
+
+function publicStaticDomain(row) {
+  let verification = {};
+  try {
+    verification = JSON.parse(row.verification_json || '{}') || {};
+  } catch {
+    verification = {};
+  }
+  return { hostname: row.hostname, siteId: row.site_id, status: row.status, verification, createdAt: row.created_at };
+}
+
+async function deleteStaticPrefix(env, prefix) {
+  let cursor;
+  let removedBytes = 0;
+  let removedFiles = 0;
+  for (let guard = 0; guard < 200; guard += 1) {
+    const listed = await env.SITES_BUCKET.list({ prefix, cursor, limit: 1000 });
+    const keys = listed.objects.map((o) => o.key);
+    for (const o of listed.objects) {
+      removedBytes += Number(o.size || 0);
+      removedFiles += 1;
+    }
+    if (keys.length > 0) await env.SITES_BUCKET.delete(keys);
+    if (!listed.truncated) break;
+    cursor = listed.cursor;
+  }
+  return { removedBytes, removedFiles };
+}
+
+async function recalcStaticSiteUsage(env, siteId) {
+  let cursor;
+  let bytes = 0;
+  let files = 0;
+  for (let guard = 0; guard < 200; guard += 1) {
+    const listed = await env.SITES_BUCKET.list({ prefix: `sites/${siteId}/`, cursor, limit: 1000 });
+    for (const o of listed.objects) {
+      bytes += Number(o.size || 0);
+      files += 1;
+    }
+    if (!listed.truncated) break;
+    cursor = listed.cursor;
+  }
+  await env.DB.prepare('UPDATE static_sites SET bytes_used = ?, files_count = ?, updated_at = ? WHERE id = ?')
+    .bind(bytes, files, new Date().toISOString(), siteId)
+    .run();
+  return { bytes, files };
+}
+
+async function cfSaasRequest(env, method, path, body) {
+  const zone = String(env.CF_SAAS_ZONE_ID || '').trim();
+  const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zone)}/custom_hostnames${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${String(env.CF_SAAS_API_TOKEN || '').trim()}`,
+      'content-type': 'application/json',
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) {
+    const msg = Array.isArray(data.errors) && data.errors[0] && data.errors[0].message;
+    throw new Error(msg ? `Cloudflare: ${msg}` : `Cloudflare API error (HTTP ${res.status}).`);
+  }
+  return data.result || {};
+}
+
+function staticVerificationFromCf(result, env) {
+  const ownership = result.ownership_verification || {};
+  const ssl = result.ssl || {};
+  const sslRecords = Array.isArray(ssl.validation_records) ? ssl.validation_records : [];
+  return {
+    cnameTarget: staticCnameTarget(env),
+    hostnameStatus: String(result.status || ''),
+    sslStatus: String(ssl.status || ''),
+    ownershipTxtName: String(ownership.name || ''),
+    ownershipTxtValue: String(ownership.value || ''),
+    sslTxtName: String(sslRecords[0]?.txt_name || ''),
+    sslTxtValue: String(sslRecords[0]?.txt_value || ''),
+    errors: [
+      ...(Array.isArray(result.verification_errors) ? result.verification_errors : []),
+      ...(Array.isArray(ssl.validation_errors) ? ssl.validation_errors.map((e) => e?.message || '') : []),
+    ]
+      .map((e) => String(e || '').slice(0, 200))
+      .filter(Boolean)
+      .slice(0, 5),
+  };
+}
+
+async function deleteStaticSiteCompletely(env, site) {
+  const domainRows = await env.DB.prepare('SELECT * FROM static_site_domains WHERE site_id = ?').bind(site.id).all();
+  for (const d of domainRows.results || []) {
+    if (d.cf_id && staticCustomDomainsEnabled(env)) {
+      try {
+        await cfSaasRequest(env, 'DELETE', `/${encodeURIComponent(d.cf_id)}`);
+      } catch {
+        // Already gone on Cloudflare: ignore
+      }
+    }
+  }
+  await deleteStaticPrefix(env, `sites/${site.id}/`);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM static_site_domains WHERE site_id = ?').bind(site.id),
+    env.DB.prepare('DELETE FROM static_sites WHERE id = ?').bind(site.id),
+  ]);
+}
+
+async function handleStaticSitesApi(request, env, url) {
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
+  await ensureD1Schema(env.DB);
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+
+  const db = env.DB;
+  const limits = staticLimits(env);
+  const enabled = staticHostingEnabled(env);
+  const customEnabled = enabled && staticCustomDomainsEnabled(env);
+
+  if (url.pathname === '/api/sites' && request.method === 'GET') {
+    if (!enabled) {
+      return jsonResponse({ ok: true, enabled: false, customDomainsEnabled: false, domains: [], limits, usedBytes: 0, sites: [] });
+    }
+    await ensureStaticSchema(db);
+    const [siteRows, domainRows] = await Promise.all([
+      db.prepare('SELECT * FROM static_sites WHERE email = ? ORDER BY created_at ASC').bind(email).all(),
+      db.prepare('SELECT * FROM static_site_domains WHERE email = ? ORDER BY created_at ASC').bind(email).all(),
+    ]);
+    const domainsBySite = new Map();
+    for (const d of domainRows.results || []) {
+      const list = domainsBySite.get(d.site_id) || [];
+      list.push(publicStaticDomain(d));
+      domainsBySite.set(d.site_id, list);
+    }
+    const sites = (siteRows.results || []).map((r) => publicStaticSite(r, domainsBySite.get(r.id) || []));
+    return jsonResponse({
+      ok: true,
+      enabled: true,
+      customDomainsEnabled: customEnabled,
+      cnameTarget: staticCnameTarget(env),
+      domains: staticSiteDomains(env),
+      limits,
+      usedBytes: sites.reduce((sum, s) => sum + s.bytesUsed, 0),
+      sites,
+    });
+  }
+
+  if (!enabled) {
+    return jsonResponse({ ok: false, enabled: false, error: 'Static website hosting is being set up and will be available soon.' }, 503);
+  }
+  await ensureStaticSchema(db);
+
+  const loadOwnSite = async (siteId) => {
+    const row = await db.prepare('SELECT * FROM static_sites WHERE id = ? AND email = ?').bind(String(siteId || ''), email).first();
+    return row || null;
+  };
+
+  // ---- File upload: raw request body = file contents ----
+  if (url.pathname === '/api/sites/upload' && request.method === 'PUT') {
+    const limited = await enforceRateLimits(db, [{ bucket: `sites:upload:${email}`, limit: 3000, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const site = await loadOwnSite(url.searchParams.get('siteId'));
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    if (site.status !== 'active') return jsonResponse({ ok: false, error: 'This website is suspended.' }, 403);
+    const normalized = normalizeStaticPath(url.searchParams.get('path'));
+    if (normalized.error) return jsonResponse({ ok: false, error: normalized.error }, 400);
+    const declared = Number(request.headers.get('content-length') || 0);
+    if (declared > limits.maxFileBytes) {
+      return jsonResponse({ ok: false, error: `File is too large. Max ${Math.round(limits.maxFileBytes / 1048576)} MB per file.` }, 413);
+    }
+    const data = await request.arrayBuffer();
+    if (data.byteLength > limits.maxFileBytes) {
+      return jsonResponse({ ok: false, error: `File is too large. Max ${Math.round(limits.maxFileBytes / 1048576)} MB per file.` }, 413);
+    }
+    const key = `sites/${site.id}/${normalized.path}`;
+    const existing = await env.SITES_BUCKET.head(key);
+    const oldSize = existing ? Number(existing.size || 0) : 0;
+    if (!existing && Number(site.files_count || 0) >= limits.maxFilesPerSite) {
+      return jsonResponse({ ok: false, error: `A website can have at most ${limits.maxFilesPerSite} files.` }, 400);
+    }
+    const usedRow = await db.prepare('SELECT COALESCE(SUM(bytes_used), 0) AS used FROM static_sites WHERE email = ?').bind(email).first();
+    const used = Number(usedRow?.used || 0);
+    if (used - oldSize + data.byteLength > limits.maxBytes) {
+      return jsonResponse(
+        { ok: false, quotaExceeded: true, error: `Storage limit reached (${Math.round(limits.maxBytes / 1048576)} MB). Delete some files first.` },
+        413,
+      );
+    }
+    await env.SITES_BUCKET.put(key, data, { httpMetadata: { contentType: staticContentType(normalized.path) } });
+    await db
+      .prepare('UPDATE static_sites SET bytes_used = MAX(0, bytes_used + ?), files_count = files_count + ?, updated_at = ? WHERE id = ?')
+      .bind(data.byteLength - oldSize, existing ? 0 : 1, new Date().toISOString(), site.id)
+      .run();
+    return jsonResponse({ ok: true, path: normalized.path, size: data.byteLength });
+  }
+
+  if (url.pathname === '/api/sites/files' && request.method === 'GET') {
+    const site = await loadOwnSite(url.searchParams.get('siteId'));
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    const prefix = `sites/${site.id}/`;
+    const listed = await env.SITES_BUCKET.list({
+      prefix,
+      cursor: url.searchParams.get('cursor') || undefined,
+      limit: 1000,
+    });
+    return jsonResponse({
+      ok: true,
+      files: listed.objects.map((o) => ({
+        path: o.key.slice(prefix.length),
+        size: Number(o.size || 0),
+        uploadedAt: o.uploaded ? new Date(o.uploaded).toISOString() : '',
+      })),
+      cursor: listed.truncated ? listed.cursor : '',
+    });
+  }
+
+  let body = {};
+  if (request.method === 'POST') {
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+  } else {
+    return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  }
+
+  if (url.pathname === '/api/sites/create') {
+    const limited = await enforceRateLimits(db, [{ bucket: `sites:create:${email}`, limit: 10, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const label = String(body.subdomain || '').trim().toLowerCase();
+    const extension = String(body.extension || '').trim().toLowerCase();
+    if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/.test(label) || label.includes('--')) {
+      return jsonResponse({ ok: false, error: 'Name must be 3–32 characters: letters, numbers and single hyphens.' }, 400);
+    }
+    if (STATIC_RESERVED_LABELS.has(label)) {
+      return jsonResponse({ ok: false, error: 'This name is reserved. Please choose another one.' }, 400);
+    }
+    if (!staticSiteDomains(env).includes(extension)) {
+      return jsonResponse({ ok: false, error: 'Please choose one of the available domains.' }, 400);
+    }
+    const host = `${label}.${extension}`;
+    const nowIso = new Date().toISOString();
+    const id = newId('site');
+    let result;
+    try {
+      // Count check and insert in ONE statement, so parallel clicks cannot exceed the limit.
+      result = await db
+        .prepare(
+          "INSERT INTO static_sites (id, email, host, status, status_reason, bytes_used, files_count, created_at, updated_at) SELECT ?, ?, ?, 'active', '', 0, 0, ?, ? WHERE (SELECT COUNT(*) FROM static_sites WHERE email = ?) < ?",
+        )
+        .bind(id, email, host, nowIso, nowIso, email, limits.maxSites)
+        .run();
+    } catch (err) {
+      if (/UNIQUE/i.test(String(err?.message || err))) {
+        return jsonResponse({ ok: false, error: `${host} is already taken. Please choose another name.` }, 409);
+      }
+      throw err;
+    }
+    if (!result?.meta?.changes) {
+      return jsonResponse({ ok: false, error: `You can create up to ${limits.maxSites} websites.` }, 400);
+    }
+    const welcome = encoder.encode(staticWelcomeHtml(host));
+    await env.SITES_BUCKET.put(`sites/${id}/index.html`, welcome, { httpMetadata: { contentType: STATIC_CONTENT_TYPES.html } });
+    await db.prepare('UPDATE static_sites SET bytes_used = ?, files_count = 1 WHERE id = ?').bind(welcome.byteLength, id).run();
+    const row = await db.prepare('SELECT * FROM static_sites WHERE id = ?').bind(id).first();
+    return jsonResponse({ ok: true, message: `${host} is live!`, site: publicStaticSite(row) });
+  }
+
+  if (url.pathname === '/api/sites/delete') {
+    const site = await loadOwnSite(body.siteId);
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    await deleteStaticSiteCompletely(env, site);
+    return jsonResponse({ ok: true, message: `${site.host} was deleted.` });
+  }
+
+  if (url.pathname === '/api/sites/delete-file') {
+    const site = await loadOwnSite(body.siteId);
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    const raw = String(body.path || '');
+    const isFolder = raw.endsWith('/');
+    const normalized = normalizeStaticPath(isFolder ? raw.slice(0, -1) : raw);
+    if (normalized.error && !isFolder) return jsonResponse({ ok: false, error: normalized.error }, 400);
+    if (isFolder) {
+      const folder = String(raw).replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!folder || folder.split('/').some((s) => s === '..' || s === '.')) {
+        return jsonResponse({ ok: false, error: 'Invalid folder.' }, 400);
+      }
+      await deleteStaticPrefix(env, `sites/${site.id}/${folder}`);
+    } else {
+      await env.SITES_BUCKET.delete(`sites/${site.id}/${normalized.path}`);
+    }
+    const usage = await recalcStaticSiteUsage(env, site.id);
+    return jsonResponse({ ok: true, bytesUsed: usage.bytes, filesCount: usage.files });
+  }
+
+  if (url.pathname === '/api/sites/clear') {
+    const site = await loadOwnSite(body.siteId);
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    await deleteStaticPrefix(env, `sites/${site.id}/`);
+    await recalcStaticSiteUsage(env, site.id);
+    return jsonResponse({ ok: true });
+  }
+
+  if (url.pathname === '/api/sites/recalc') {
+    const site = await loadOwnSite(body.siteId);
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    const usage = await recalcStaticSiteUsage(env, site.id);
+    return jsonResponse({ ok: true, bytesUsed: usage.bytes, filesCount: usage.files });
+  }
+
+  // ---- Custom domains (Cloudflare for SaaS) ----
+  if (url.pathname === '/api/sites/domain/add') {
+    if (!customEnabled) return jsonResponse({ ok: false, error: 'Custom domains are not available yet.' }, 503);
+    const limited = await enforceRateLimits(db, [{ bucket: `sites:domain:${email}`, limit: 10, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const site = await loadOwnSite(body.siteId);
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    const hostname = String(body.domain || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '')
+      .replace(/\.$/, '');
+    if (!/^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(hostname)) {
+      return jsonResponse({ ok: false, error: 'Please enter a valid domain, e.g. www.mybrand.com' }, 400);
+    }
+    const ownDomains = [STATIC_MAIN_ROOT, ...staticSiteDomains(env)];
+    if (ownDomains.some((d) => hostname === d || hostname.endsWith(`.${d}`))) {
+      return jsonResponse({ ok: false, error: 'This domain cannot be used.' }, 400);
+    }
+    const countRow = await db.prepare('SELECT COUNT(*) AS n FROM static_site_domains WHERE email = ?').bind(email).first();
+    if (Number(countRow?.n || 0) >= limits.maxCustomDomains) {
+      return jsonResponse({ ok: false, error: `You can connect up to ${limits.maxCustomDomains} custom domains.` }, 400);
+    }
+    const nowIso = new Date().toISOString();
+    try {
+      // Reserve the hostname first so two users cannot claim the same domain at the same time.
+      await db
+        .prepare(
+          "INSERT INTO static_site_domains (hostname, site_id, email, cf_id, status, verification_json, created_at, updated_at) VALUES (?, ?, ?, '', 'pending', '{}', ?, ?)",
+        )
+        .bind(hostname, site.id, email, nowIso, nowIso)
+        .run();
+    } catch (err) {
+      if (/UNIQUE/i.test(String(err?.message || err))) {
+        return jsonResponse({ ok: false, error: 'This domain is already connected to a website.' }, 409);
+      }
+      throw err;
+    }
+    try {
+      const result = await cfSaasRequest(env, 'POST', '', {
+        hostname,
+        ssl: { method: 'http', type: 'dv', settings: { min_tls_version: '1.2' } },
+      });
+      const verification = staticVerificationFromCf(result, env);
+      const status = verification.hostnameStatus === 'active' && verification.sslStatus === 'active' ? 'active' : 'pending';
+      await db
+        .prepare('UPDATE static_site_domains SET cf_id = ?, status = ?, verification_json = ?, updated_at = ? WHERE hostname = ?')
+        .bind(String(result.id || ''), status, JSON.stringify(verification), new Date().toISOString(), hostname)
+        .run();
+    } catch (err) {
+      await db.prepare('DELETE FROM static_site_domains WHERE hostname = ?').bind(hostname).run();
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    const row = await db.prepare('SELECT * FROM static_site_domains WHERE hostname = ?').bind(hostname).first();
+    return jsonResponse({ ok: true, domain: publicStaticDomain(row) });
+  }
+
+  if (url.pathname === '/api/sites/domain/check' || url.pathname === '/api/sites/domain/remove') {
+    const hostname = String(body.hostname || '').trim().toLowerCase();
+    const row = await db.prepare('SELECT * FROM static_site_domains WHERE hostname = ? AND email = ?').bind(hostname, email).first();
+    if (!row) return jsonResponse({ ok: false, error: 'Domain not found.' }, 404);
+    if (url.pathname === '/api/sites/domain/remove') {
+      if (row.cf_id && staticCustomDomainsEnabled(env)) {
+        try {
+          await cfSaasRequest(env, 'DELETE', `/${encodeURIComponent(row.cf_id)}`);
+        } catch {
+          // Already gone on Cloudflare: ignore
+        }
+      }
+      await db.prepare('DELETE FROM static_site_domains WHERE hostname = ?').bind(hostname).run();
+      return jsonResponse({ ok: true });
+    }
+    if (!customEnabled) return jsonResponse({ ok: false, error: 'Custom domains are not available yet.' }, 503);
+    const limited = await enforceRateLimits(db, [{ bucket: `sites:domaincheck:${email}`, limit: 120, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    try {
+      const result = await cfSaasRequest(env, 'GET', `/${encodeURIComponent(row.cf_id)}`);
+      const verification = staticVerificationFromCf(result, env);
+      const status = verification.hostnameStatus === 'active' && verification.sslStatus === 'active' ? 'active' : 'pending';
+      await db
+        .prepare('UPDATE static_site_domains SET status = ?, verification_json = ?, updated_at = ? WHERE hostname = ?')
+        .bind(status, JSON.stringify(verification), new Date().toISOString(), hostname)
+        .run();
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    const fresh = await db.prepare('SELECT * FROM static_site_domains WHERE hostname = ?').bind(hostname).first();
+    return jsonResponse({ ok: true, domain: publicStaticDomain(fresh) });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+async function handleAdminStaticSitesApi(request, env, url) {
+  const adminPayload = await verifyAdminCookie(request, env);
+  if (!adminPayload) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'D1 database binding (DB) not attached yet.' }, 503);
+  const db = env.DB;
+  await ensureStaticSchema(db);
+
+  if (url.pathname === '/api/admin/static-sites' && request.method === 'GET') {
+    const [siteRows, domainRows] = await Promise.all([
+      db.prepare('SELECT * FROM static_sites ORDER BY created_at DESC LIMIT 2000').all(),
+      db.prepare('SELECT * FROM static_site_domains ORDER BY created_at DESC LIMIT 5000').all(),
+    ]);
+    const domainsBySite = new Map();
+    for (const d of domainRows.results || []) {
+      const list = domainsBySite.get(d.site_id) || [];
+      list.push(publicStaticDomain(d));
+      domainsBySite.set(d.site_id, list);
+    }
+    return jsonResponse({
+      ok: true,
+      enabled: staticHostingEnabled(env),
+      customDomainsEnabled: staticCustomDomainsEnabled(env),
+      domains: staticSiteDomains(env),
+      limits: staticLimits(env),
+      sites: (siteRows.results || []).map((r) => ({ ...publicStaticSite(r, domainsBySite.get(r.id) || []), email: r.email })),
+    });
+  }
+
+  if (url.pathname === '/api/admin/static-sites/action' && request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    const site = await db.prepare('SELECT * FROM static_sites WHERE id = ?').bind(String(body.siteId || '')).first();
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    const action = String(body.action || '');
+    const nowIso = new Date().toISOString();
+    if (action === 'suspend') {
+      const reason = String(body.reason || 'Suspended by administrator').slice(0, 200);
+      await db.prepare("UPDATE static_sites SET status = 'suspended', status_reason = ?, updated_at = ? WHERE id = ?").bind(reason, nowIso, site.id).run();
+    } else if (action === 'unsuspend') {
+      await db.prepare("UPDATE static_sites SET status = 'active', status_reason = '', updated_at = ? WHERE id = ?").bind(nowIso, site.id).run();
+    } else if (action === 'delete') {
+      if (!env.SITES_BUCKET) return jsonResponse({ ok: false, error: 'R2 bucket (SITES_BUCKET) is not attached.' }, 503);
+      await deleteStaticSiteCompletely(env, site);
+    } else {
+      return jsonResponse({ ok: false, error: 'Unknown action' }, 400);
+    }
+    return jsonResponse({ ok: true });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
 export async function onRequest(context) {
   const { request, env, next } = context;
   const url = new URL(request.url);
   const host = url.hostname.toLowerCase();
+  // Static website hosting: user sites on STATIC_SITE_DOMAINS and their connected custom domains.
+  const staticSiteResponse = await maybeServeStaticSite(request, env, url, host);
+  if (staticSiteResponse) return staticSiteResponse;
   const isAdminPath =
     url.pathname === '/admin' ||
     url.pathname.startsWith('/admin/') ||
@@ -2980,6 +3734,17 @@ export async function onRequest(context) {
 
   if (url.pathname.startsWith('/api/client/')) {
     return handleClientWorkspaceApi(request, env, url);
+  }
+
+  if (url.pathname === '/api/sites' || url.pathname.startsWith('/api/sites/')) {
+    return handleStaticSitesApi(request, env, url);
+  }
+
+  if (url.pathname === '/api/admin/static-sites' || url.pathname.startsWith('/api/admin/static-sites/')) {
+    if (host !== ADMIN_HOST) {
+      return jsonResponse({ ok: false, error: 'Not found' }, 404);
+    }
+    return handleAdminStaticSitesApi(request, env, url);
   }
 
   if (url.pathname.startsWith('/api/admin/')) {
