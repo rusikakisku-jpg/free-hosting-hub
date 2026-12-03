@@ -25,6 +25,29 @@ import { AnimatedStatValue } from '@/components/AnimatedStatValue';
 import { PlansGrid } from '@/components/PlansGrid';
 import { RevealOnScroll } from '@/components/RevealOnScroll';
 import { faqs, oneClickApps } from '@/data/hosting';
+import type { Metadata } from 'next';
+import StaticHomePage from '@/components/home/StaticHomePage';
+
+// Current offer: free STATIC website hosting. The previous PHP/MySQL homepage is kept below as
+// LegacyHomePage — to show it again, put `export default` back in front of it and remove the export at the end.
+export const metadata: Metadata = {
+  title: { absolute: 'Free Hosting Hub — Free Static Website Hosting with Free SSL' },
+  description:
+    'Host your HTML, CSS and JavaScript website for free. Upload files, a folder or a ZIP, get a free subdomain with HTTPS, connect your own domain. No ads, no credit card.',
+  openGraph: {
+    type: 'website',
+    siteName: 'Free Hosting Hub',
+    title: 'Free Hosting Hub — Free Static Website Hosting',
+    description:
+      'Upload your HTML, CSS and JavaScript website (or a ZIP) and go live for free with HTTPS. No ads, no credit card.',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'Free Hosting Hub — Free Static Website Hosting',
+    description:
+      'Upload your HTML, CSS and JavaScript website (or a ZIP) and go live for free with HTTPS. No ads, no credit card.',
+  },
+};
 
 const bentoFeatures = [
   {
@@ -86,7 +109,7 @@ const testimonials = [
   },
 ];
 
-export default function HomePage() {
+function LegacyHomePage() {
   return (
     <>
       {/* HERO SECTION */}
@@ -511,3 +534,7 @@ export default function HomePage() {
     </>
   );
 }
+
+void LegacyHomePage;
+
+export default StaticHomePage;
