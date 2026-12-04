@@ -4583,102 +4583,6 @@ async function serveCleanSectionPage(request, env, url, host) {
   return res;
 }
 
-// ---------------------------------------------------------------------------
-// Customer control panel (panel.<main domain>, e.g. panel.freehostinghub.com).
-// The panel page (/panel/ in the static build) is served at / and at a few fixed section paths on the
-// panel host only; /panel itself is hidden everywhere (like /admin).
-// Login = the normal user session cookie, set on the panel host either by /api/auth/login
-// (email + password) or by a one-time, 60-second SSO token from the dashboard:
-//   POST /api/panel/handoff (signed in on the main site) → https://panel.<domain>/sso?t=...
-// All other panel features reuse the existing, already secured /api/* endpoints.
-// ---------------------------------------------------------------------------
-
-const PANEL_HOST = `panel.${STATIC_MAIN_ROOT}`;
-const PANEL_SECTIONS = new Set(['websites', 'files', 'php', 'account']);
-const PANEL_SSO_TTL_MS = 60 * 1000;
-
-async function handlePanelHandoffApi(request, env) {
-  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
-  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
-  await ensureD1Schema(env.DB);
-  const email = await requireStaticSiteUser(request, env);
-  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
-  const limited = await enforceRateLimits(env.DB, [{ bucket: `panel:sso:${email}`, limit: 30, windowSeconds: 3600 }]);
-  if (limited) return limited;
-  const user = await env.DB.prepare('SELECT password_hash FROM auth_users WHERE email = ?').bind(email).first();
-  if (!user) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
-  const key = await getUserSigningKey(env);
-  const token = await signTokenWithKey(
-    { purpose: 'panel_sso', email, pv: await passwordVersion(user.password_hash), jti: newId('sso'), exp: Date.now() + PANEL_SSO_TTL_MS },
-    key,
-  );
-  return jsonResponse({ ok: true, url: `https://${PANEL_HOST}/sso?t=${encodeURIComponent(token)}` });
-}
-
-async function handlePanelSso(env, url) {
-  const fail = () =>
-    new Response(null, { status: 302, headers: { location: `https://${PANEL_HOST}/?login=expired`, 'cache-control': 'no-store' } });
-  if (!env.DB) return fail();
-  await ensureD1Schema(env.DB);
-  const key = await getUserSigningKey(env);
-  const payload = await verifyTokenWithKey(String(url.searchParams.get('t') || ''), key);
-  if (!payload || payload.purpose !== 'panel_sso' || !payload.email || !payload.jti) return fail();
-  // One-time use: the token id is recorded; a second use is rejected.
-  try {
-    await env.DB
-      .prepare('INSERT INTO rate_limits (key, count, expires_at) VALUES (?, 1, ?)')
-      .bind(`panel-sso-used:${payload.jti}`, Math.floor(Date.now() / 1000) + 600)
-      .run();
-  } catch {
-    return fail();
-  }
-  const user = await env.DB
-    .prepare('SELECT email, status, email_verified, password_hash FROM auth_users WHERE email = ?')
-    .bind(String(payload.email).toLowerCase())
-    .first();
-  if (!user || user.status === 'suspended' || Number(user.email_verified) === 0 || payload.pv !== (await passwordVersion(user.password_hash))) {
-    return fail();
-  }
-  const session = await signTokenWithKey(
-    { email: user.email, pv: payload.pv, iat: new Date().toISOString(), exp: Date.now() + 7 * 24 * 60 * 60 * 1000 },
-    key,
-  );
-  const headers = new Headers({ location: `https://${PANEL_HOST}/`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
-  headers.append('set-cookie', `${USER_COOKIE}=${encodeURIComponent(session)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}`);
-  return new Response(null, { status: 302, headers });
-}
-
-async function panelNotFound(request, env, url) {
-  const page = await env.ASSETS.fetch(new Request(new URL('/404.html', url.origin).toString(), request));
-  return new Response(page.body, {
-    status: 404,
-    headers: { 'content-type': 'text/html; charset=utf-8', 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' },
-  });
-}
-
-/** Panel host routing, and hiding the /panel page on every other host. Returns null when not handled. */
-async function maybeServePanelHost(request, env, url, host) {
-  if (url.pathname === '/api/panel/handoff') return handlePanelHandoffApi(request, env);
-  const isPanelPagePath = url.pathname === '/panel' || url.pathname.startsWith('/panel/');
-  if (host !== PANEL_HOST) {
-    return isPanelPagePath ? panelNotFound(request, env, url) : null;
-  }
-  if (url.pathname.startsWith('/api/')) return null;
-  if (url.pathname === '/sso') return handlePanelSso(env, url);
-  const isStaticAsset = url.pathname.startsWith('/_next/') || /\.[a-zA-Z0-9]+$/.test(url.pathname);
-  if (isStaticAsset && !isPanelPagePath) return null;
-  const section = (url.pathname.match(/^\/([a-z-]+)\/?$/) || [])[1] || '';
-  if ((url.pathname === '/' || PANEL_SECTIONS.has(section)) && (request.method === 'GET' || request.method === 'HEAD')) {
-    const page = await env.ASSETS.fetch(new Request(new URL('/panel/', url.origin).toString(), request));
-    const res = new Response(page.body, page);
-    res.headers.set('X-Robots-Tag', 'noindex, nofollow');
-    res.headers.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
-    res.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
-    return res;
-  }
-  return panelNotFound(request, env, url);
-}
-
 export async function onRequest(context) {
   const { request, env, next } = context;
   const url = new URL(request.url);
@@ -4686,9 +4590,6 @@ export async function onRequest(context) {
   // Static website hosting: user sites on STATIC_SITE_DOMAINS and their connected custom domains.
   const staticSiteResponse = await maybeServeStaticSite(request, env, url, host);
   if (staticSiteResponse) return staticSiteResponse;
-  // Customer control panel host (panel.<domain>) and the /api/panel/handoff SSO API.
-  const panelResponse = await maybeServePanelHost(request, env, url, host);
-  if (panelResponse) return panelResponse;
   const isAdminPath =
     url.pathname === '/admin' ||
     url.pathname.startsWith('/admin/') ||
