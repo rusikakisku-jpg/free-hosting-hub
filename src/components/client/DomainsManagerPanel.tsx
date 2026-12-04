@@ -307,7 +307,7 @@ export default function DomainsManagerPanel() {
                   <span className={`text-[11px] font-bold px-2 py-1 rounded-full capitalize ${statusStyle(r.status)}`}>{r.status}</span>
                   <button
                     type="button"
-                    onClick={() => goToDashboardSection('hosting', r.type === 'php' ? '?view=php' : '')}
+                    onClick={() => goToDashboardSection('hosting')}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
                   >
                     <Settings2 className="w-3.5 h-3.5" /> Manage
