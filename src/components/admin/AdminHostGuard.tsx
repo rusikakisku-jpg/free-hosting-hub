@@ -14,7 +14,8 @@ export function AdminHostGuard() {
       const host = window.location.hostname.toLowerCase();
       const pathname = window.location.pathname;
       const isRootPath = pathname === '/' || pathname === '';
-      setStatus(host === ADMIN_HOST && isRootPath ? 'allowed' : 'blocked');
+      const isAdminSectionPath = /^\/(users|hosting-accounts|static-websites|servers|php-websites|domains|plans|support|blogs|settings)\/?$/.test(pathname);
+      setStatus(host === ADMIN_HOST && (isRootPath || isAdminSectionPath) ? 'allowed' : 'blocked');
     } catch {
       setStatus('blocked');
     }

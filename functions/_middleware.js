@@ -4562,6 +4562,27 @@ async function handleAdminPhpApi(request, env, url) {
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
+// Clean section URLs: setup host /users, /servers, ... → admin console page;
+// /dashboard/<section>/ → client dashboard page. Only these fixed section names are accepted.
+const ADMIN_CLEAN_SECTIONS = new Set(['users', 'hosting-accounts', 'static-websites', 'servers', 'php-websites', 'domains', 'plans', 'support', 'blogs', 'settings']);
+const DASHBOARD_CLEAN_SECTIONS = new Set(['hosting', 'domains', 'apps', 'databases', 'file-manager', 'email', 'cron-jobs', 'backups', 'support', 'plans', 'profile', 'security']);
+
+async function serveCleanSectionPage(request, env, url, host) {
+  let target = '';
+  const adminMatch = url.pathname.match(/^\/([a-z-]+)\/?$/);
+  if (host === ADMIN_HOST && adminMatch && ADMIN_CLEAN_SECTIONS.has(adminMatch[1])) target = '/admin/';
+  const dashMatch = url.pathname.match(/^\/dashboard\/([a-z-]+)\/?$/);
+  const isMainSiteHost = host === STATIC_MAIN_ROOT || host === `www.${STATIC_MAIN_ROOT}` || host.endsWith('.workers.dev') || host === 'localhost';
+  if (isMainSiteHost && dashMatch && DASHBOARD_CLEAN_SECTIONS.has(dashMatch[1])) target = '/dashboard/';
+  if (!target || (request.method !== 'GET' && request.method !== 'HEAD')) return null;
+  const page = await env.ASSETS.fetch(new Request(new URL(target, url.origin).toString(), request));
+  const res = new Response(page.body, page);
+  res.headers.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+  res.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+  if (target === '/admin/') res.headers.set('X-Robots-Tag', 'noindex, nofollow');
+  return res;
+}
+
 export async function onRequest(context) {
   const { request, env, next } = context;
   const url = new URL(request.url);
@@ -4645,6 +4666,9 @@ export async function onRequest(context) {
     }
     return handleAdminApi(request, env, url);
   }
+
+  const cleanSectionPage = await serveCleanSectionPage(request, env, url, host);
+  if (cleanSectionPage) return cleanSectionPage;
 
   if (host === ADMIN_HOST) {
     const isAsset =

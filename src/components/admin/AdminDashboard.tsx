@@ -134,7 +134,7 @@ const ADMIN_STATIC_SITES_TAB = 'staticSites' as string as AdminTab;
 const ADMIN_SERVERS_TAB = 'servers' as string as AdminTab;
 const ADMIN_PHP_TAB = 'phpSites' as string as AdminTab;
 
-/** Readable URL for each admin section: setup host /?tab=<slug> (Overview = plain /). The path must stay "/". */
+/** Readable URL for each admin section on the setup host: /<slug> (Overview = plain /). */
 const ADMIN_TAB_SLUGS: Record<string, string> = {
   overview: '',
   users: 'users',
@@ -180,10 +180,20 @@ export function AdminDashboard() {
   const adminTabUrlSkipFirst = React.useRef(true);
   useEffect(() => {
     const applyTabFromUrl = () => {
-      const slug = new URLSearchParams(window.location.search).get('tab') || '';
-      setTab(ADMIN_TAB_FROM_SLUG[slug] || 'overview');
+      const pathSlug = (window.location.pathname.match(/^\/([a-z-]+)\/?$/) || [])[1] || '';
+      const legacySlug = new URLSearchParams(window.location.search).get('tab') || '';
+      const tabFromUrl = ADMIN_TAB_FROM_SLUG[pathSlug || legacySlug] || 'overview';
+      setTab(tabFromUrl);
+      return tabFromUrl;
     };
-    applyTabFromUrl();
+    const initialTab = applyTabFromUrl();
+    // Old ?tab= links: switch to the clean address without adding a history entry.
+    if (new URLSearchParams(window.location.search).has('tab')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('tab');
+      const slug = ADMIN_TAB_SLUGS[initialTab] || '';
+      window.history.replaceState(window.history.state, '', `/${slug}${url.search}${url.hash}`);
+    }
     window.addEventListener('popstate', applyTabFromUrl);
     return () => window.removeEventListener('popstate', applyTabFromUrl);
   }, []);
@@ -194,9 +204,8 @@ export function AdminDashboard() {
     }
     const url = new URL(window.location.href);
     const slug = ADMIN_TAB_SLUGS[tab] || '';
-    if (slug) url.searchParams.set('tab', slug);
-    else url.searchParams.delete('tab');
-    const next = `${url.pathname}${url.search}${url.hash}`;
+    url.searchParams.delete('tab');
+    const next = `/${slug}${url.search}${url.hash}`;
     if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
       window.history.pushState(window.history.state, '', next);
     }

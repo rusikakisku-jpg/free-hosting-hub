@@ -195,7 +195,7 @@ type DashboardTab =
   | 'profile'
   | 'account';
 
-/** Readable URL for each dashboard section: /dashboard/?tab=<slug> (Overview = plain /dashboard/). */
+/** Readable URL for each dashboard section: /dashboard/<slug>/ (Overview = plain /dashboard/). */
 const DASHBOARD_TAB_SLUGS: Record<DashboardTab, string> = {
   overview: '',
   hosting: 'hosting',
@@ -510,10 +510,20 @@ export default function ClientDashboard({
   const tabUrlSkipFirst = useRef(true);
   useEffect(() => {
     const applyTabFromUrl = () => {
-      const slug = new URLSearchParams(window.location.search).get('tab') || '';
-      setActiveTab(DASHBOARD_TAB_FROM_SLUG[slug] || 'overview');
+      const pathSlug = (window.location.pathname.match(/^\/dashboard\/([a-z-]+)\/?$/) || [])[1] || '';
+      const legacySlug = new URLSearchParams(window.location.search).get('tab') || '';
+      const tabFromUrl = DASHBOARD_TAB_FROM_SLUG[pathSlug || legacySlug] || 'overview';
+      setActiveTab(tabFromUrl);
+      return tabFromUrl;
     };
-    applyTabFromUrl();
+    const initialTab = applyTabFromUrl();
+    // Old ?tab= links: switch to the clean address without adding a history entry.
+    if (new URLSearchParams(window.location.search).has('tab')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('tab');
+      const slug = DASHBOARD_TAB_SLUGS[initialTab];
+      window.history.replaceState(window.history.state, '', `${slug ? `/dashboard/${slug}/` : '/dashboard/'}${url.search}${url.hash}`);
+    }
     window.addEventListener('popstate', applyTabFromUrl);
     return () => window.removeEventListener('popstate', applyTabFromUrl);
   }, []);
@@ -524,9 +534,8 @@ export default function ClientDashboard({
     }
     const url = new URL(window.location.href);
     const slug = DASHBOARD_TAB_SLUGS[activeTab];
-    if (slug) url.searchParams.set('tab', slug);
-    else url.searchParams.delete('tab');
-    const next = `${url.pathname}${url.search}${url.hash}`;
+    url.searchParams.delete('tab');
+    const next = `${slug ? `/dashboard/${slug}/` : '/dashboard/'}${url.search}${url.hash}`;
     if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
       window.history.pushState(window.history.state, '', next);
     }
