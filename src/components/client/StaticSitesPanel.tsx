@@ -488,13 +488,13 @@ export default function StaticSitesPanel() {
                 onChange={(e) => setSubdomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
                 placeholder="mywebsite"
                 maxLength={32}
-                className="flex-1 px-3 py-2.5 bg-transparent text-sm outline-none"
+                className="flex-1 min-w-0 px-3 py-2.5 bg-transparent text-sm outline-none"
                 required
               />
               <select
                 value={extension}
                 onChange={(e) => setExtension(e.target.value)}
-                className="px-2 py-2.5 bg-slate-100 dark:bg-slate-800 text-sm outline-none"
+                className="shrink-0 px-2 py-2.5 bg-slate-100 dark:bg-slate-800 text-sm outline-none"
               >
                 {(info.domains || []).map((d) => (
                   <option key={d} value={d}>

@@ -63,6 +63,7 @@ import {
 import { useSiteStore } from '@/lib/siteStore';
 import HostingAccountsPanel from '@/components/client/HostingAccountsPanel';
 import StaticSitesPanel, { StaticSitesIcon } from '@/components/client/StaticSitesPanel';
+import HostingCenterPanel from '@/components/client/HostingCenterPanel';
 import { useTheme } from '@/components/ThemeProvider';
 import type { AdminTicket } from '@/components/admin/adminData';
 
@@ -1330,7 +1331,6 @@ export default function ClientDashboard({
   }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'hosting', label: 'Hosting Accounts', icon: Server },
-    { id: 'sites', label: 'Static Websites', icon: StaticSitesIcon },
     {
       id: 'domains',
       label: 'Websites & Domains',
@@ -1776,7 +1776,7 @@ export default function ClientDashboard({
           ) : (
             <>
               {/* OVERVIEW TAB (Clean Resource Quotas, Hosting Tools, Infrastructure Health, Server Details) */}
-              {activeTab === 'hosting' && <HostingAccountsPanel />}
+              {activeTab === 'hosting' && <HostingCenterPanel />}
               {activeTab === 'sites' && <StaticSitesPanel />}
 
               {activeTab === 'overview' && (
