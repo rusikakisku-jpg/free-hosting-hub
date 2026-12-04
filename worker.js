@@ -4587,6 +4587,320 @@ async function serveCleanSectionPage(request, env, url, host) {
   return res;
 }
 
+// ---------------------------------------------------------------------------
+// Dashboard tools for real hosting: MySQL databases (with phpMyAdmin) and the File Manager.
+//   /api/php/databases[...]  MySQL databases of the user's PHP websites (Node API db_* operations)
+//   /api/php/files[...]      Files of a PHP website (Node API "fs" operation, runs as the site's own user)
+//   /api/static-files/read   Read one file of a static website (R2) for editing / download
+// Every request needs the signed-in user's session; a website is only reachable by its owner.
+// ---------------------------------------------------------------------------
+
+const PHP_FREE_DATABASES_PER_SITE = 1; // matches the Hestia "free" package (DATABASES=1)
+const PHP_FILE_MAX_BYTES = 10 * 1024 * 1024;
+
+function fmBase64Encode(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function fmBase64Decode(str) {
+  const bin = atob(String(str || ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function phpToolPath(raw, { allowRoot = false } = {}) {
+  const path = String(raw ?? '').replace(/^\/+|\/+$/g, '');
+  if (!path && allowRoot) return { path: '' };
+  if (!path || path.length > 1024 || /[\u0000\\]/.test(path) || path.split('/').some((s) => !s || s === '.' || s === '..')) {
+    return { error: 'Invalid file path.' };
+  }
+  return { path };
+}
+
+function wpConfigDbPassword(text) {
+  const m = String(text).match(/define\(\s*['"]DB_PASSWORD['"]\s*,\s*'((?:[^'\\]|\\.)*)'\s*\)/);
+  return m ? m[1].replace(/\\(['\\])/g, '$1') : null;
+}
+
+async function handlePhpToolsApi(request, env, url) {
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
+  await ensureD1Schema(env.DB);
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  await ensurePhpSchema(db);
+  await db
+    .prepare(
+      'CREATE TABLE IF NOT EXISTS php_db_passwords (site_id TEXT NOT NULL, database_name TEXT NOT NULL, pass_enc TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (site_id, database_name))',
+    )
+    .run();
+
+  const loadOwn = async (id) => db.prepare("SELECT * FROM php_sites WHERE id = ? AND email = ? AND status != 'failed'").bind(String(id || ''), email).first();
+  const loadNode = async (id) => db.prepare('SELECT * FROM nodes WHERE id = ?').bind(String(id || '')).first();
+  const fail = (err, status = 502) => jsonResponse({ ok: false, error: String(err?.message || err).slice(0, 300) }, status);
+  const fs = (node, row, action, args) => nodeApiCall(env, node, 'fs', { user: row.hestia_user, domain: row.host, action, args });
+  const isWpDb = (row, name) => Number(row.wp_installed) === 1 && row.db_name && row.db_name === name;
+  const savePassword = async (siteId, name, password) =>
+    db
+      .prepare(
+        'INSERT INTO php_db_passwords (site_id, database_name, pass_enc, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(site_id, database_name) DO UPDATE SET pass_enc = excluded.pass_enc, updated_at = excluded.updated_at',
+      )
+      .bind(siteId, name, await encryptSecretValue(env, password), new Date().toISOString())
+      .run();
+
+  // ---------------- MySQL databases ----------------
+  if (url.pathname === '/api/php/databases' && request.method === 'GET') {
+    const rows = await db.prepare("SELECT * FROM php_sites WHERE email = ? AND status != 'failed' ORDER BY created_at ASC").bind(email).all();
+    const sites = [];
+    for (const row of rows.results || []) {
+      const entry = {
+        siteId: row.id,
+        host: row.host,
+        status: row.status,
+        phpMyAdmin: `https://${row.host}/phpmyadmin/`,
+        prefix: `${row.hestia_user}_`,
+        maxDatabases: PHP_FREE_DATABASES_PER_SITE,
+        databases: [],
+        error: '',
+      };
+      if (row.status === 'active') {
+        try {
+          const node = await loadNode(row.node_id);
+          const listed = await nodeApiCall(env, node, 'db_list', { user: row.hestia_user });
+          entry.databases = (listed.databases || []).map((d) => ({
+            name: d.name,
+            user: d.dbUser || d.name,
+            host: 'localhost',
+            sizeMb: Number(d.sizeMb || 0),
+            createdAt: d.date || '',
+            wordpress: isWpDb(row, d.name),
+          }));
+        } catch (err) {
+          entry.error = String(err?.message || err).slice(0, 200);
+        }
+      }
+      sites.push(entry);
+    }
+    return jsonResponse({ ok: true, sites });
+  }
+
+  // ---------------- PHP website files ----------------
+  if (url.pathname.startsWith('/api/php/files') && request.method === 'GET') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:files:read:${email}`, limit: 2000, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const row = await loadOwn(url.searchParams.get('siteId'));
+    if (!row) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    if (row.status !== 'active') return jsonResponse({ ok: false, error: 'This website is not active.' }, 403);
+    const node = await loadNode(row.node_id);
+    if (url.pathname === '/api/php/files') {
+      const p = phpToolPath(url.searchParams.get('path'), { allowRoot: true });
+      if (p.error) return jsonResponse({ ok: false, error: p.error }, 400);
+      try {
+        const listed = await fs(node, row, 'list', { path: p.path });
+        return jsonResponse({ ok: true, path: p.path, entries: listed.entries || [], truncated: Boolean(listed.truncated) });
+      } catch (err) {
+        return fail(err);
+      }
+    }
+    if (url.pathname === '/api/php/files/read') {
+      const p = phpToolPath(url.searchParams.get('path'));
+      if (p.error) return jsonResponse({ ok: false, error: p.error }, 400);
+      try {
+        const file = await fs(node, row, 'read', { path: p.path });
+        return jsonResponse({ ok: true, path: p.path, size: Number(file.size || 0), content: file.content || '' });
+      } catch (err) {
+        return fail(err);
+      }
+    }
+    return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+  const row = await loadOwn(body.siteId);
+  if (!row) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+  if (row.status !== 'active') return jsonResponse({ ok: false, error: 'This website is not active.' }, 403);
+  const node = await loadNode(row.node_id);
+  if (!node) return jsonResponse({ ok: false, error: 'Hosting server not found.' }, 502);
+
+  if (url.pathname.startsWith('/api/php/files/')) {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:files:write:${email}`, limit: 1000, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    try {
+      if (url.pathname === '/api/php/files/write') {
+        const p = phpToolPath(body.path);
+        if (p.error) return jsonResponse({ ok: false, error: p.error }, 400);
+        const content = String(body.content || '');
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(content) || content.length > Math.ceil(PHP_FILE_MAX_BYTES / 3) * 4) {
+          return jsonResponse({ ok: false, error: 'File is too large (max 10 MB). Use FTP for bigger files.' }, 413);
+        }
+        const saved = await fs(node, row, 'write', { path: p.path, content });
+        return jsonResponse({ ok: true, path: p.path, size: Number(saved.size || 0) });
+      }
+      if (url.pathname === '/api/php/files/mkdir' || url.pathname === '/api/php/files/delete') {
+        const p = phpToolPath(body.path);
+        if (p.error) return jsonResponse({ ok: false, error: p.error }, 400);
+        await fs(node, row, url.pathname.endsWith('mkdir') ? 'mkdir' : 'delete', { path: p.path });
+        return jsonResponse({ ok: true });
+      }
+      if (url.pathname === '/api/php/files/rename') {
+        const from = phpToolPath(body.from);
+        const to = phpToolPath(body.to);
+        if (from.error || to.error) return jsonResponse({ ok: false, error: 'Invalid file path.' }, 400);
+        await fs(node, row, 'rename', { from: from.path, to: to.path });
+        return jsonResponse({ ok: true });
+      }
+    } catch (err) {
+      return fail(err);
+    }
+    return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  }
+
+  const listDbs = async () => ((await nodeApiCall(env, node, 'db_list', { user: row.hestia_user })).databases || []).map((d) => d.name);
+  const readWpConfig = async () => {
+    const file = await fs(node, row, 'read', { path: 'wp-config.php' });
+    return new TextDecoder().decode(fmBase64Decode(file.content || ''));
+  };
+
+  if (url.pathname === '/api/php/databases/create') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:db:create:${email}`, limit: 10, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const name = String(body.name || '').trim().toLowerCase();
+    if (!/^[a-z0-9]{1,16}$/.test(name)) {
+      return jsonResponse({ ok: false, error: 'Database name: 1–16 lowercase letters or numbers.' }, 400);
+    }
+    try {
+      if ((await listDbs()).length >= PHP_FREE_DATABASES_PER_SITE) {
+        return jsonResponse(
+          { ok: false, error: `The free plan includes ${PHP_FREE_DATABASES_PER_SITE} MySQL database per website. Delete the existing one to create a new one.` },
+          400,
+        );
+      }
+      const password = randomPhpPassword(20);
+      const created = await nodeApiCall(env, node, 'db_create', { user: row.hestia_user, name, password });
+      await savePassword(row.id, created.database, password);
+      return jsonResponse({
+        ok: true,
+        database: { name: created.database, user: created.dbUser, password, host: 'localhost', port: 3306, phpMyAdmin: `https://${row.host}/phpmyadmin/` },
+      });
+    } catch (err) {
+      return fail(err);
+    }
+  }
+
+  const dbName = String(body.database || '');
+  if (!dbName.startsWith(`${row.hestia_user}_`)) return jsonResponse({ ok: false, error: 'Database not found.' }, 404);
+  try {
+    if (!(await listDbs()).includes(dbName)) return jsonResponse({ ok: false, error: 'Database not found.' }, 404);
+  } catch (err) {
+    return fail(err);
+  }
+
+  if (url.pathname === '/api/php/databases/credentials') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:db:cred:${email}`, limit: 60, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const stored = await db.prepare('SELECT pass_enc FROM php_db_passwords WHERE site_id = ? AND database_name = ?').bind(row.id, dbName).first();
+    let password = stored ? await decryptSecretValue(env, stored.pass_enc) : null;
+    if (!password && isWpDb(row, dbName)) {
+      try {
+        password = wpConfigDbPassword(await readWpConfig());
+      } catch {
+        password = null;
+      }
+    }
+    return jsonResponse({
+      ok: true,
+      database: { name: dbName, user: dbName, password: password || null, host: 'localhost', port: 3306, phpMyAdmin: `https://${row.host}/phpmyadmin/` },
+    });
+  }
+
+  if (url.pathname === '/api/php/databases/password') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:db:pass:${email}`, limit: 10, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const password = randomPhpPassword(20);
+    try {
+      if (isWpDb(row, dbName)) {
+        // WordPress keeps the database password in wp-config.php: update both together.
+        const config = await readWpConfig();
+        const oldPassword = wpConfigDbPassword(config);
+        if (oldPassword === null) {
+          return jsonResponse({ ok: false, error: 'Could not find the database password in wp-config.php. Nothing was changed.' }, 409);
+        }
+        const updated = config.replace(
+          /(define\(\s*['"]DB_PASSWORD['"]\s*,\s*')((?:[^'\\]|\\.)*)('\s*\))/,
+          (_m, a, _old, c) => `${a}${password}${c}`,
+        );
+        await nodeApiCall(env, node, 'set_db_password', { user: row.hestia_user, database: dbName, password });
+        try {
+          await fs(node, row, 'write', { path: 'wp-config.php', content: fmBase64Encode(encoder.encode(updated)) });
+        } catch (err) {
+          await nodeApiCall(env, node, 'set_db_password', { user: row.hestia_user, database: dbName, password: oldPassword }).catch(() => null);
+          throw err;
+        }
+      } else {
+        await nodeApiCall(env, node, 'set_db_password', { user: row.hestia_user, database: dbName, password });
+      }
+      await savePassword(row.id, dbName, password);
+      return jsonResponse({ ok: true, password });
+    } catch (err) {
+      return fail(err);
+    }
+  }
+
+  if (url.pathname === '/api/php/databases/delete') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:db:delete:${email}`, limit: 10, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    if (isWpDb(row, dbName) && body.confirmWordPress !== true) {
+      return jsonResponse({ ok: false, needsConfirm: true, error: 'This database is used by WordPress. Deleting it will break your WordPress website.' }, 409);
+    }
+    try {
+      await nodeApiCall(env, node, 'db_delete', { user: row.hestia_user, database: dbName });
+    } catch (err) {
+      return fail(err);
+    }
+    await db.prepare('DELETE FROM php_db_passwords WHERE site_id = ? AND database_name = ?').bind(row.id, dbName).run();
+    if (row.db_name === dbName) await db.prepare("UPDATE php_sites SET db_name = '', updated_at = ? WHERE id = ?").bind(new Date().toISOString(), row.id).run();
+    return jsonResponse({ ok: true });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** GET /api/static-files/read?siteId=&path= : one file of the user's own static website (max 10 MB). */
+async function handleStaticFileReadApi(request, env, url) {
+  if (request.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  if (!env.DB || !env.SITES_BUCKET) return jsonResponse({ ok: false, error: 'Static hosting is not configured.' }, 503);
+  await ensureD1Schema(env.DB);
+  await ensureStaticSchema(env.DB);
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const site = await env.DB.prepare('SELECT id FROM static_sites WHERE id = ? AND email = ?').bind(String(url.searchParams.get('siteId') || ''), email).first();
+  if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+  const normalized = normalizeStaticPath(url.searchParams.get('path'));
+  if (normalized.error) return jsonResponse({ ok: false, error: normalized.error }, 400);
+  const object = await env.SITES_BUCKET.get(`sites/${site.id}/${normalized.path}`);
+  if (!object) return jsonResponse({ ok: false, error: 'File not found.' }, 404);
+  if (Number(object.size || 0) > PHP_FILE_MAX_BYTES) {
+    return jsonResponse({ ok: false, error: 'File is too large to open here (max 10 MB).' }, 413);
+  }
+  return new Response(object.body, {
+    headers: {
+      'content-type': 'application/octet-stream',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'content-disposition': 'attachment',
+    },
+  });
+}
+
 const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -4652,6 +4966,14 @@ const worker = {
         return jsonResponse({ ok: false, error: 'Not found' }, 404);
       }
       return handleAdminNodesApi(request, env, url);
+    }
+
+    // Dashboard tools: MySQL databases and File Manager (PHP websites), static file read.
+    if (url.pathname === '/api/php/databases' || url.pathname.startsWith('/api/php/databases/') || url.pathname === '/api/php/files' || url.pathname.startsWith('/api/php/files/')) {
+      return handlePhpToolsApi(request, env, url);
+    }
+    if (url.pathname === '/api/static-files/read') {
+      return handleStaticFileReadApi(request, env, url);
     }
 
     if (url.pathname === '/api/php' || url.pathname.startsWith('/api/php/')) {

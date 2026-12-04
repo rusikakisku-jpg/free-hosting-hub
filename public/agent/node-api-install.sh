@@ -49,10 +49,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1"
+VERSION = "2"
 SECRET = open("/etc/fhh/node-api.secret").read().strip().encode()
 BIN = "/usr/local/hestia/bin/"
-MAX_BODY = 65536
+MAX_BODY = 15 * 1024 * 1024  # file manager uploads (10 MB file as base64)
 MAX_SKEW_MS = 120000
 NONCES = {}
 NONCE_LOCK = threading.Lock()
@@ -220,6 +220,77 @@ def op_usage(args):
     }
 
 
+import pwd  # noqa: E402 (file manager: look up the site user)
+RE_DBNAME = re.compile(r"^[a-z0-9]{1,16}$")
+FS_HELPER = "/usr/local/sbin/fhh-fs-helper.py"
+FS_OPS = {"list", "read", "write", "mkdir", "delete", "rename"}
+# Large request bodies (file uploads) are limited to a few at a time.
+BIG_BODY = threading.BoundedSemaphore(4)
+
+
+def own_db(user, db):
+    if not RE_DB.match(db) or not db.startswith(user + "_"):
+        raise ApiError("database does not belong to user")
+    return db
+
+
+def op_db_list(args):
+    user = need(args, "user", RE_USER)
+    dbs = list_json("v-list-databases", user)
+    return {
+        "databases": [
+            {"name": name, "dbUser": v.get("DBUSER", ""), "host": v.get("HOST", "localhost"), "sizeMb": v.get("U_DISK", "0"),
+             "suspended": v.get("SUSPENDED", "no"), "date": v.get("DATE", "")}
+            for name, v in dbs.items()
+        ]
+    }
+
+
+def op_db_create(args):
+    user = need(args, "user", RE_USER)
+    name = need(args, "name", RE_DBNAME)
+    password = need(args, "password", RE_PASS)
+    must("v-add-database", user, name, name, password, "mysql")
+    return {"database": f"{user}_{name}", "dbUser": f"{user}_{name}"}
+
+
+def op_db_delete(args):
+    user = need(args, "user", RE_USER)
+    db = own_db(user, need(args, "database", RE_DB))
+    must("v-delete-database", user, db)
+    return {}
+
+
+def op_fs(args):
+    """File manager operation, run as the site's own Linux user inside its public_html."""
+    user = need(args, "user", RE_USER)
+    domain = need(args, "domain", RE_DOMAIN)
+    action = args.get("action")
+    if action not in FS_OPS:
+        raise ApiError("invalid action")
+    root = f"/home/{user}/web/{domain}/public_html"
+    if not os.path.isdir(root) or os.path.realpath(root) != root:
+        raise ApiError("site not found")
+    try:
+        pw = pwd.getpwnam(user)
+    except KeyError:
+        raise ApiError("site not found")
+    if pw.pw_uid < 1000:
+        raise ApiError("site not found")
+    payload = json.dumps({"root": root, "op": action, "args": args.get("args") if isinstance(args.get("args"), dict) else {}})
+    result = subprocess.run(
+        ["/usr/bin/setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups", "--reset-env",
+         "/usr/bin/python3", "-I", FS_HELPER],
+        input=payload, capture_output=True, text=True, timeout=120, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+    try:
+        out = json.loads(result.stdout)
+    except ValueError:
+        raise ApiError("file operation failed")
+    if not out.get("ok"):
+        raise ApiError(str(out.get("error") or "file operation failed")[:200])
+    return out.get("result") or {}
+
+
 OPS = {
     "ping": (op_ping, False),
     "create_site": (op_create_site, True),
@@ -230,6 +301,10 @@ OPS = {
     "unsuspend": (op_unsuspend, True),
     "delete": (op_delete, True),
     "usage": (op_usage, False),
+    "db_list": (op_db_list, False),
+    "db_create": (op_db_create, True),
+    "db_delete": (op_db_delete, True),
+    "fs": (op_fs, False),
 }
 
 
@@ -271,7 +346,19 @@ class Handler(BaseHTTPRequestHandler):
             length = -1
         if length <= 0 or length > MAX_BODY:
             return self.reply(413, {"ok": False, "error": "bad body size"})
-        body = self.rfile.read(length)
+        big = length > 65536
+        if big:
+            # Large bodies only with fresh signed-request headers, and only a few at a time.
+            pre_ts = self.headers.get("X-FHH-Ts", "")
+            if not pre_ts.isdigit() or abs(int(time.time() * 1000) - int(pre_ts)) > MAX_SKEW_MS:
+                return self.reply(401, {"ok": False, "error": "unauthorized"})
+            if not BIG_BODY.acquire(blocking=False):
+                return self.reply(503, {"ok": False, "error": "busy, try again"})
+        try:
+            body = self.rfile.read(length)
+        finally:
+            if big:
+                BIG_BODY.release()
         ts = self.headers.get("X-FHH-Ts", "")
         nonce = self.headers.get("X-FHH-Nonce", "")
         sig = self.headers.get("X-FHH-Sig", "")
@@ -311,6 +398,231 @@ if __name__ == "__main__":
     httpd.serve_forever()
 PYEOF
 chmod 700 /usr/local/sbin/fhh-node-api.py
+
+# File manager helper: started by the Node API as the website's own user (must be readable by that user).
+cat > /usr/local/sbin/fhh-fs-helper.py <<'FHHFSEOF'
+#!/usr/bin/env python3
+"""Free Hosting Hub file manager helper.
+
+Runs as the website's own Linux user (started by the Node API with setpriv), so it can only touch what
+that user may touch. All paths are relative to the site's public_html and are opened one component at a
+time with O_NOFOLLOW, so "..", absolute paths and symlinks can never lead outside public_html.
+Input: one JSON object on stdin. Output: one JSON object on stdout.
+"""
+import base64
+import json
+import os
+import shutil
+import stat
+import sys
+
+MAX_FILE = 10 * 1024 * 1024
+MAX_ENTRIES = 5000
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+class Fail(Exception):
+    pass
+
+
+def parts_of(path):
+    if not isinstance(path, str) or len(path) > 1024 or "\x00" in path or "\\" in path:
+        raise Fail("invalid path")
+    parts = [p for p in path.strip("/").split("/") if p != ""]
+    for p in parts:
+        if p in (".", "..") or len(p.encode()) > 255:
+            raise Fail("invalid path")
+    return parts
+
+
+def open_dir(root_fd, parts):
+    """Opens the directory parts (relative to root_fd) without following any symlink."""
+    fd = os.dup(root_fd)
+    try:
+        for p in parts:
+            nxt = os.open(p, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except FileNotFoundError:
+        os.close(fd)
+        raise Fail("folder not found")
+    except (NotADirectoryError, OSError) as e:
+        os.close(fd)
+        if isinstance(e, Fail):
+            raise
+        raise Fail("folder not found")
+
+
+def split_target(path):
+    parts = parts_of(path)
+    if not parts:
+        raise Fail("invalid path")
+    return parts[:-1], parts[-1]
+
+
+def kind(st):
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if stat.S_ISDIR(st.st_mode):
+        return "dir"
+    return "file"
+
+
+def op_list(root_fd, a):
+    fd = open_dir(root_fd, parts_of(a.get("path", "")))
+    try:
+        entries = []
+        for name in os.listdir(fd):
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                continue
+            entries.append({"name": name, "type": kind(st), "size": st.st_size, "mtime": int(st.st_mtime)})
+            if len(entries) >= MAX_ENTRIES:
+                break
+        entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+        return {"entries": entries, "truncated": len(entries) >= MAX_ENTRIES}
+    finally:
+        os.close(fd)
+
+
+def op_read(root_fd, a):
+    dirs, name = split_target(a.get("path", ""))
+    fd = open_dir(root_fd, dirs)
+    try:
+        try:
+            ffd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        except OSError:
+            raise Fail("file not found")
+        with os.fdopen(ffd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise Fail("not a file")
+            if st.st_size > MAX_FILE:
+                raise Fail("file is larger than 10 MB; use FTP")
+            data = f.read(MAX_FILE + 1)
+        return {"content": base64.b64encode(data).decode(), "size": len(data)}
+    finally:
+        os.close(fd)
+
+
+def op_write(root_fd, a):
+    dirs, name = split_target(a.get("path", ""))
+    try:
+        data = base64.b64decode(a.get("content", ""), validate=True)
+    except (ValueError, TypeError):
+        raise Fail("invalid content")
+    if len(data) > MAX_FILE:
+        raise Fail("file is larger than 10 MB; use FTP")
+    fd = open_dir(root_fd, dirs)
+    tmp = f".fhh-upload-{os.getpid()}.tmp"
+    try:
+        try:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode):
+                raise Fail("a folder or link with this name already exists")
+        except FileNotFoundError:
+            pass
+        tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=fd)
+        try:
+            with os.fdopen(tfd, "wb") as f:
+                f.write(data)
+            os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        except OSError as e:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except OSError:
+                pass
+            raise Fail("disk quota exceeded" if e.errno == 122 else "could not save the file")
+        return {"size": len(data)}
+    finally:
+        os.close(fd)
+
+
+def op_mkdir(root_fd, a):
+    dirs, name = split_target(a.get("path", ""))
+    fd = open_dir(root_fd, dirs)
+    try:
+        os.mkdir(name, 0o755, dir_fd=fd)
+    except FileExistsError:
+        raise Fail("already exists")
+    finally:
+        os.close(fd)
+    return {}
+
+
+def op_delete(root_fd, a):
+    dirs, name = split_target(a.get("path", ""))
+    fd = open_dir(root_fd, dirs)
+    try:
+        try:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise Fail("not found")
+        if stat.S_ISDIR(st.st_mode):
+            shutil.rmtree(name, dir_fd=fd)  # symlink-safe (never follows links)
+        else:
+            os.unlink(name, dir_fd=fd)
+    finally:
+        os.close(fd)
+    return {}
+
+
+def op_rename(root_fd, a):
+    sdirs, sname = split_target(a.get("from", ""))
+    ddirs, dname = split_target(a.get("to", ""))
+    sfd = open_dir(root_fd, sdirs)
+    try:
+        dfd = open_dir(root_fd, ddirs)
+        try:
+            try:
+                os.stat(dname, dir_fd=dfd, follow_symlinks=False)
+                raise Fail("a file or folder with the new name already exists")
+            except FileNotFoundError:
+                pass
+            try:
+                os.rename(sname, dname, src_dir_fd=sfd, dst_dir_fd=dfd)
+            except FileNotFoundError:
+                raise Fail("not found")
+            except OSError:
+                raise Fail("could not rename")
+        finally:
+            os.close(dfd)
+    finally:
+        os.close(sfd)
+    return {}
+
+
+OPS = {"list": op_list, "read": op_read, "write": op_write, "mkdir": op_mkdir, "delete": op_delete, "rename": op_rename}
+
+
+def main():
+    try:
+        req = json.loads(sys.stdin.read())
+        root = req["root"]
+        op = OPS[req["op"]]
+        args = req.get("args") or {}
+        root_fd = os.open(root, DIR_FLAGS)
+        try:
+            result = op(root_fd, args)
+        finally:
+            os.close(root_fd)
+        out = {"ok": True, "result": result}
+    except Fail as e:
+        out = {"ok": False, "error": str(e)}
+    except (KeyError, ValueError, TypeError):
+        out = {"ok": False, "error": "invalid request"}
+    except OSError as e:
+        out = {"ok": False, "error": "disk quota exceeded" if e.errno == 122 else "file operation failed"}
+    sys.stdout.write(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()
+FHHFSEOF
+chown root:root /usr/local/sbin/fhh-fs-helper.py
+chmod 755 /usr/local/sbin/fhh-fs-helper.py
 
 cat > /etc/systemd/system/fhh-node-api.service <<'EOF'
 [Unit]

@@ -65,6 +65,8 @@ import HostingAccountsPanel from '@/components/client/HostingAccountsPanel';
 import StaticSitesPanel, { StaticSitesIcon } from '@/components/client/StaticSitesPanel';
 import HostingCenterPanel from '@/components/client/HostingCenterPanel';
 import DomainsManagerPanel from '@/components/client/DomainsManagerPanel';
+import MySQLDatabasesPanel from '@/components/client/MySQLDatabasesPanel';
+import FileManagerPanel from '@/components/client/FileManagerPanel';
 import { useTheme } from '@/components/ThemeProvider';
 import type { AdminTicket } from '@/components/admin/adminData';
 
@@ -235,6 +237,14 @@ const DASHBOARD_TAB_FROM_SLUG: Record<string, DashboardTab> = {
  * switched off here for reference.
  */
 const SHOW_LEGACY_DOMAINS_UI = false;
+
+/**
+ * The original "Databases & PHP" and "File Manager" sections only stored data in the dashboard workspace and never
+ * touched a real database or website file. They are replaced by MySQLDatabasesPanel (real MySQL + phpMyAdmin) and
+ * FileManagerPanel (real website files) and kept switched off here for reference.
+ */
+const SHOW_LEGACY_DATABASES_UI = false;
+const SHOW_LEGACY_FILE_MANAGER_UI = false;
 
 interface ClientDashboardProps {
   session: ClientSession;
@@ -1413,12 +1423,11 @@ export default function ClientDashboard({
       badge: workspace.domains.length > 0 ? String(workspace.domains.length) : undefined,
     },
     { id: 'apps', label: '1-Click Apps', icon: AppWindow, badge: String(workspace.apps.length) },
-    { id: 'databases', label: 'Databases & PHP', icon: Database, badge: `PHP ${workspace.phpVersion}` },
+    { id: 'databases', label: 'MySQL Databases', icon: Database },
     {
       id: 'files',
       label: 'File Manager',
       icon: FolderOpen,
-      badge: String(workspace.files.filter((f) => !f.isFolder).length),
     },
     {
       id: 'emails',
@@ -1930,7 +1939,7 @@ export default function ClientDashboard({
                           {[
                             { label: 'Domains & SSL', sub: 'Create subdomain or DNS', tab: 'domains' as DashboardTab, icon: Globe },
                             { label: '1-Click Apps', sub: 'Deploy WordPress & CMS', tab: 'apps' as DashboardTab, icon: Rocket },
-                            { label: 'Databases & PHP', sub: `PHP ${workspace.phpVersion} + MySQL`, tab: 'databases' as DashboardTab, icon: Database },
+                            { label: 'MySQL Databases', sub: 'MySQL + phpMyAdmin', tab: 'databases' as DashboardTab, icon: Database },
                             { label: 'File Manager', sub: 'Browse & edit htdocs', tab: 'files' as DashboardTab, icon: FolderOpen },
                             { label: 'Email & Forwarders', sub: 'Custom @domain mail', tab: 'emails' as DashboardTab, icon: Mail },
                             { label: 'Cron Jobs', sub: 'Automated scheduler', tab: 'cron' as DashboardTab, icon: Clock },
@@ -2375,7 +2384,8 @@ export default function ClientDashboard({
               )}
 
               {/* DATABASES & PHP TAB */}
-              {activeTab === 'databases' && (
+              {activeTab === 'databases' && <MySQLDatabasesPanel />}
+              {activeTab === 'databases' && SHOW_LEGACY_DATABASES_UI && (
                 <div className="space-y-6">
                   <div>
                     <h1 className="text-2xl font-extrabold">Databases &amp; PHP Runtime</h1>
@@ -2514,7 +2524,8 @@ export default function ClientDashboard({
               )}
 
               {/* PROPER FILE MANAGER TAB */}
-              {activeTab === 'files' && (
+              {activeTab === 'files' && <FileManagerPanel />}
+              {activeTab === 'files' && SHOW_LEGACY_FILE_MANAGER_UI && (
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div>
