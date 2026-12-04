@@ -4,8 +4,8 @@
  * set on the Cloudflare Worker (see STATIC_HOSTING_SETUP.md).
  */
 export const staticHosting = {
-  /** Domain users get free subdomains on, e.g. yourname.fhhubs.com */
-  freeSiteDomain: 'fhhubs.com',
+  /** Domain users get free subdomains on, e.g. yourname.sitelive365.com */
+  freeSiteDomain: 'sitelive365.com',
   limits: {
     websites: 3,
     storageMb: 100,

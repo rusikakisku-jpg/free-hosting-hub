@@ -19,6 +19,12 @@
       "database_id": "887e2884-6ccc-4026-a728-386fb7c93ee1"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "SITES_BUCKET",
+      "bucket_name": "freehostinghub-sites"
+    }
+  ],
   "assets": {
     "directory": "./out",
     "binding": "ASSETS",
