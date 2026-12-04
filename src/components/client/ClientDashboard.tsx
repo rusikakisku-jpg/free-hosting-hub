@@ -195,6 +195,39 @@ type DashboardTab =
   | 'profile'
   | 'account';
 
+/** Readable URL for each dashboard section: /dashboard/?tab=<slug> (Overview = plain /dashboard/). */
+const DASHBOARD_TAB_SLUGS: Record<DashboardTab, string> = {
+  overview: '',
+  hosting: 'hosting',
+  sites: 'hosting',
+  domains: 'domains',
+  apps: 'apps',
+  databases: 'databases',
+  files: 'file-manager',
+  emails: 'email',
+  cron: 'cron-jobs',
+  backups: 'backups',
+  support: 'support',
+  plans: 'plans',
+  profile: 'profile',
+  account: 'security',
+};
+
+const DASHBOARD_TAB_FROM_SLUG: Record<string, DashboardTab> = {
+  hosting: 'hosting',
+  domains: 'domains',
+  apps: 'apps',
+  databases: 'databases',
+  'file-manager': 'files',
+  email: 'emails',
+  'cron-jobs': 'cron',
+  backups: 'backups',
+  support: 'support',
+  plans: 'plans',
+  profile: 'profile',
+  security: 'account',
+};
+
 interface ClientDashboardProps {
   session: ClientSession;
   onSignOut: () => Promise<void> | void;
@@ -473,6 +506,31 @@ export default function ClientDashboard({
   );
 
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  // Keep the address bar in sync with the open section (refresh, share and Back/Forward all work).
+  const tabUrlSkipFirst = useRef(true);
+  useEffect(() => {
+    const applyTabFromUrl = () => {
+      const slug = new URLSearchParams(window.location.search).get('tab') || '';
+      setActiveTab(DASHBOARD_TAB_FROM_SLUG[slug] || 'overview');
+    };
+    applyTabFromUrl();
+    window.addEventListener('popstate', applyTabFromUrl);
+    return () => window.removeEventListener('popstate', applyTabFromUrl);
+  }, []);
+  useEffect(() => {
+    if (tabUrlSkipFirst.current) {
+      tabUrlSkipFirst.current = false;
+      return;
+    }
+    const url = new URL(window.location.href);
+    const slug = DASHBOARD_TAB_SLUGS[activeTab];
+    if (slug) url.searchParams.set('tab', slug);
+    else url.searchParams.delete('tab');
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      window.history.pushState(window.history.state, '', next);
+    }
+  }, [activeTab]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [workspace, setWorkspace] = useState<ClientWorkspace>(defaultWorkspace);
