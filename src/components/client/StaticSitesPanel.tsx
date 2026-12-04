@@ -178,8 +178,9 @@ async function readZip(file: File, maxFileBytes: number): Promise<UploadItem[]> 
 /**
  * Static website hosting (HTML/CSS/JS). Files are stored on Cloudflare R2 and served at
  * <name>.<hosting domain> or the user's own connected domain.
+ * compact: hide the page header, storage card and create form (creation happens in Websites & Domains).
  */
-export default function StaticSitesPanel() {
+export default function StaticSitesPanel({ compact = false }: { compact?: boolean } = {}) {
   const [loading, setLoading] = useState(true);
   const [info, setInfo] = useState<SitesResponse>({});
   const [subdomain, setSubdomain] = useState('');
@@ -422,6 +423,7 @@ export default function StaticSitesPanel() {
 
   return (
     <div className="space-y-6">
+      {!compact && (
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold">Static Websites</h1>
@@ -437,6 +439,7 @@ export default function StaticSitesPanel() {
           <RefreshCw className="w-3.5 h-3.5" /> Refresh
         </button>
       </div>
+      )}
 
       {info.enabled === false && (
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">
@@ -458,7 +461,7 @@ export default function StaticSitesPanel() {
         </div>
       )}
 
-      {info.enabled && limits && (
+      {!compact && info.enabled && limits && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-2">
           <div className="flex justify-between text-sm font-bold">
             <span>Storage used</span>
@@ -475,7 +478,7 @@ export default function StaticSitesPanel() {
         </div>
       )}
 
-      {info.enabled && limits && sites.length < limits.maxSites && (
+      {!compact && info.enabled && limits && sites.length < limits.maxSites && (
         <form
           onSubmit={handleCreate}
           className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
@@ -809,7 +812,7 @@ export default function StaticSitesPanel() {
       ))}
 
       {info.enabled && sites.length === 0 && (
-        <p className="text-sm text-slate-500 text-center py-6">You have no websites yet. Create your first one above!</p>
+        <p className="text-sm text-slate-500 text-center py-6">{compact ? 'You have no static websites yet. Click Create Website to make one.' : 'You have no websites yet. Create your first one above!'}</p>
       )}
     </div>
   );

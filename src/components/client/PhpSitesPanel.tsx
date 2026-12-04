@@ -89,8 +89,9 @@ function CopyValue({ label, value, secret }: { label: string; value: string; sec
 
 /**
  * PHP & WordPress hosting (HestiaCP nodes managed by the controller).
+ * compact: hide the page header and create form (creation happens in Websites & Domains).
  */
-export default function PhpSitesPanel() {
+export default function PhpSitesPanel({ compact = false }: { compact?: boolean } = {}) {
   const [loading, setLoading] = useState(true);
   const [info, setInfo] = useState<PhpListResponse>({});
   const [subdomain, setSubdomain] = useState('');
@@ -238,6 +239,7 @@ export default function PhpSitesPanel() {
 
   return (
     <div className="space-y-6">
+      {!compact && (
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold">PHP & WordPress</h1>
@@ -253,6 +255,7 @@ export default function PhpSitesPanel() {
           <RefreshCw className="w-3.5 h-3.5" /> Refresh
         </button>
       </div>
+      )}
 
       {info.enabled === false && (
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">
@@ -274,7 +277,7 @@ export default function PhpSitesPanel() {
         </div>
       )}
 
-      {info.enabled && sites.length < maxSites && (
+      {!compact && info.enabled && sites.length < maxSites && (
         <form onSubmit={create} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
           <p className="font-bold text-sm">Create a PHP website</p>
           <div className="flex flex-col sm:flex-row gap-2">
@@ -474,7 +477,7 @@ export default function PhpSitesPanel() {
       })}
 
       {info.enabled && sites.length === 0 && (
-        <p className="text-sm text-slate-500 text-center py-6">You have no PHP website yet. Create one above, then install WordPress in one click.</p>
+        <p className="text-sm text-slate-500 text-center py-6">{compact ? 'You have no PHP website yet. Click Create Website, choose PHP & WordPress, then install WordPress here in one click.' : 'You have no PHP website yet. Create one above, then install WordPress in one click.'}</p>
       )}
     </div>
   );

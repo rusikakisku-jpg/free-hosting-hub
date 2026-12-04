@@ -64,6 +64,7 @@ import { useSiteStore } from '@/lib/siteStore';
 import HostingAccountsPanel from '@/components/client/HostingAccountsPanel';
 import StaticSitesPanel, { StaticSitesIcon } from '@/components/client/StaticSitesPanel';
 import HostingCenterPanel from '@/components/client/HostingCenterPanel';
+import DomainsManagerPanel from '@/components/client/DomainsManagerPanel';
 import { useTheme } from '@/components/ThemeProvider';
 import type { AdminTicket } from '@/components/admin/adminData';
 
@@ -227,6 +228,13 @@ const DASHBOARD_TAB_FROM_SLUG: Record<string, DashboardTab> = {
   profile: 'profile',
   security: 'account',
 };
+
+/**
+ * The original "Websites & Domains" section only stored names in the dashboard workspace and never
+ * created a real website. It is replaced by DomainsManagerPanel (real static / PHP hosting) and kept
+ * switched off here for reference.
+ */
+const SHOW_LEGACY_DOMAINS_UI = false;
 
 interface ClientDashboardProps {
   session: ClientSession;
@@ -2025,7 +2033,8 @@ export default function ClientDashboard({
               )}
 
               {/* WEBSITES & DOMAINS TAB */}
-              {activeTab === 'domains' && (
+              {activeTab === 'domains' && <DomainsManagerPanel />}
+              {activeTab === 'domains' && SHOW_LEGACY_DOMAINS_UI && (
                 <div className="space-y-6">
                   {workspace.domains.length === 0 || showDomainCreatePage ? (
                     <>
