@@ -134,6 +134,27 @@ const ADMIN_STATIC_SITES_TAB = 'staticSites' as string as AdminTab;
 const ADMIN_SERVERS_TAB = 'servers' as string as AdminTab;
 const ADMIN_PHP_TAB = 'phpSites' as string as AdminTab;
 
+/** Readable URL for each admin section: setup host /?tab=<slug> (Overview = plain /). The path must stay "/". */
+const ADMIN_TAB_SLUGS: Record<string, string> = {
+  overview: '',
+  users: 'users',
+  hosting: 'hosting-accounts',
+  staticSites: 'static-websites',
+  servers: 'servers',
+  phpSites: 'php-websites',
+  domains: 'domains',
+  plans: 'plans',
+  tickets: 'support',
+  blogs: 'blogs',
+  settings: 'settings',
+};
+
+const ADMIN_TAB_FROM_SLUG: Record<string, AdminTab> = Object.fromEntries(
+  Object.entries(ADMIN_TAB_SLUGS)
+    .filter(([, slug]) => slug)
+    .map(([id, slug]) => [slug, id as string as AdminTab]),
+);
+
 const GRADIENT_OPTIONS = [
   { label: 'Indigo → Cyan', value: 'from-indigo-600 via-blue-600 to-cyan-500' },
   { label: 'Emerald → Teal', value: 'from-emerald-600 via-teal-600 to-cyan-500' },
@@ -155,6 +176,31 @@ export function AdminDashboard() {
   const [adminEmailInput, setAdminEmailInput] = useState('admin@freehostinghub.com');
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  // Keep the address bar in sync with the open admin section (refresh, share and Back/Forward all work).
+  const adminTabUrlSkipFirst = React.useRef(true);
+  useEffect(() => {
+    const applyTabFromUrl = () => {
+      const slug = new URLSearchParams(window.location.search).get('tab') || '';
+      setTab(ADMIN_TAB_FROM_SLUG[slug] || 'overview');
+    };
+    applyTabFromUrl();
+    window.addEventListener('popstate', applyTabFromUrl);
+    return () => window.removeEventListener('popstate', applyTabFromUrl);
+  }, []);
+  useEffect(() => {
+    if (adminTabUrlSkipFirst.current) {
+      adminTabUrlSkipFirst.current = false;
+      return;
+    }
+    const url = new URL(window.location.href);
+    const slug = ADMIN_TAB_SLUGS[tab] || '';
+    if (slug) url.searchParams.set('tab', slug);
+    else url.searchParams.delete('tab');
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      window.history.pushState(window.history.state, '', next);
+    }
+  }, [tab]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
