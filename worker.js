@@ -3105,6 +3105,100 @@ function staticWelcomeHtml(host) {
 `;
 }
 
+/**
+ * Premium one-screen (no scroll) welcome page placed as index.html in every NEW static site.
+ * Self-contained: no external fonts, scripts or images. Marked noindex so placeholder pages never hurt SEO.
+ */
+function staticWelcomePremiumHtml(host, env) {
+  const safe = escapeHtml(host);
+  // Domain shown in the heading: line breaks only after dots (short labels never split in the middle).
+  const hostHtml = String(host).split('.').map((part) => (part.length <= 20 ? `<span class="nw">${escapeHtml(part)}</span>` : escapeHtml(part))).join('.<wbr>');
+  const dashboard = escapeHtml(`${String(env?.MAIN_SITE_URL || `https://${STATIC_MAIN_ROOT}/`).replace(/\/+$/, '')}/dashboard/`);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#070b1a">
+<title>${safe} is live</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:#e2e8f0;background:#070b1a;display:flex;align-items:center;justify-content:center;height:100dvh;padding:clamp(10px,2.5vh,28px);-webkit-font-smoothing:antialiased}
+.bg{position:fixed;inset:0;z-index:0;pointer-events:none;background:radial-gradient(60vw 45vh at 50% -5%,rgba(99,102,241,.38),transparent 70%),radial-gradient(40vw 40vh at 100% 100%,rgba(34,211,238,.18),transparent 70%),radial-gradient(35vw 35vh at 0% 90%,rgba(168,85,247,.14),transparent 70%)}
+.grid{position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.35;background-image:linear-gradient(rgba(148,163,184,.08) 1px,transparent 1px),linear-gradient(90deg,rgba(148,163,184,.08) 1px,transparent 1px);background-size:52px 52px;-webkit-mask-image:radial-gradient(ellipse 70% 60% at 50% 30%,#000,transparent);mask-image:radial-gradient(ellipse 70% 60% at 50% 30%,#000,transparent)}
+.card{position:relative;z-index:1;width:min(920px,100%);max-height:100%;display:flex;flex-direction:column;gap:clamp(10px,2.2vh,22px);padding:clamp(16px,3.6vh,40px) clamp(16px,4vw,44px);border-radius:28px;background:linear-gradient(180deg,rgba(15,23,42,.78),rgba(15,23,42,.62));border:1px solid rgba(148,163,184,.16);box-shadow:0 30px 90px -30px rgba(79,70,229,.55),inset 0 1px 0 rgba(255,255,255,.05);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.02em;border:1px solid rgba(52,211,153,.3);background:rgba(16,185,129,.1);color:#6ee7b7;white-space:nowrap}
+.pill i{width:7px;height:7px;border-radius:50%;background:#34d399;box-shadow:0 0 0 0 rgba(52,211,153,.6);animation:ping 1.8s infinite}
+.lock{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#94a3b8;white-space:nowrap}
+.hero{display:flex;align-items:center;gap:clamp(12px,2.5vw,22px)}
+.hero>div{min-width:0}
+.check{flex:none;width:clamp(48px,8vh,72px);height:clamp(48px,8vh,72px);border-radius:22px;display:grid;place-items:center;background:linear-gradient(135deg,#6366f1,#22d3ee);box-shadow:0 12px 40px -8px rgba(99,102,241,.8);animation:pop .6s cubic-bezier(.2,1.4,.4,1) both}
+.check svg{width:52%;height:52%}
+.check path{stroke-dasharray:30;stroke-dashoffset:30;animation:draw .6s .35s ease-out forwards}
+h1{font-size:clamp(20px,min(4.2vh,6.4vw),40px);line-height:1.1;font-weight:800;letter-spacing:-.02em;color:#fff}
+h1 b{background:linear-gradient(90deg,#a5b4fc,#67e8f9);-webkit-background-clip:text;background-clip:text;color:transparent;display:block;overflow-wrap:anywhere;word-break:normal}
+.sub{margin-top:6px;font-size:clamp(13px,1.9vh,16px);color:#94a3b8;line-height:1.5}
+.label{font-size:11px;font-weight:800;letter-spacing:.16em;text-transform:uppercase;color:#818cf8}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(8px,1.4vh,14px);list-style:none;counter-reset:s}
+.steps li{counter-increment:s;position:relative;padding:clamp(10px,1.8vh,16px);border-radius:18px;background:rgba(2,6,23,.55);border:1px solid rgba(148,163,184,.14)}
+.steps li:before{content:counter(s);display:grid;place-items:center;width:26px;height:26px;border-radius:9px;margin-bottom:clamp(6px,1.2vh,12px);font-size:13px;font-weight:800;color:#fff;background:linear-gradient(135deg,#6366f1,#8b5cf6)}
+.steps b{display:block;font-size:clamp(13px,1.8vh,15px);color:#fff;margin-bottom:3px}
+.steps span{font-size:clamp(11.5px,1.55vh,13px);color:#94a3b8;line-height:1.45}
+.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips span{font-size:11.5px;font-weight:600;padding:5px 10px;border-radius:10px;color:#cbd5e1;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.14)}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 20px;border-radius:14px;background:#fff;color:#0f172a;font-weight:800;font-size:14px;text-decoration:none;white-space:nowrap;box-shadow:0 10px 30px -10px rgba(255,255,255,.45);transition:transform .2s}
+.btn:hover{transform:translateY(-2px)}
+.foot{font-size:11.5px;color:#64748b;text-align:center}
+.nw{white-space:nowrap}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.95em;color:#c7d2fe}
+@keyframes ping{0%{box-shadow:0 0 0 0 rgba(52,211,153,.55)}80%,100%{box-shadow:0 0 0 8px rgba(52,211,153,0)}}
+@keyframes pop{from{transform:scale(.4);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes draw{to{stroke-dashoffset:0}}
+@media (max-width:820px){.steps{grid-template-columns:1fr 1fr}}
+@media (max-width:560px){.card{border-radius:22px}h1 b{font-size:.86em}.foot{display:none}.sub{font-size:13px}.check{width:52px;height:52px;border-radius:16px}.hero{align-items:flex-start}.lock{display:none}.steps{grid-template-columns:1fr;gap:7px}.steps li{display:flex;align-items:flex-start;gap:10px;padding:10px 12px}.steps li:before{flex:none;margin:0}.chips{display:none}.btn{width:100%;justify-content:center}}
+@media (max-height:640px){.sub{display:none}.chips{display:none}.foot{display:none}.steps span{font-size:11px}}
+@media (max-height:560px){.steps span{display:none}.label{display:none}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}.check path{stroke-dashoffset:0}}
+</style>
+</head>
+<body>
+<div class="bg"></div><div class="grid"></div>
+<main class="card" role="main">
+  <div class="top">
+    <span class="pill"><i></i>Website is live</span>
+    <span class="lock"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Free SSL active · HTTPS</span>
+  </div>
+  <section class="hero">
+    <div class="check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    <div>
+      <h1>Congratulations! <b>${hostHtml}</b> is ready.</h1>
+      <p class="sub">Your free website was created successfully. This is a placeholder page — replace it with your own files in a few clicks.</p>
+    </div>
+  </section>
+  <div>
+    <p class="label" style="margin-bottom:clamp(8px,1.4vh,12px)">What to do next</p>
+    <ol class="steps">
+      <li><div><b>Open your dashboard</b><span>Sign in and go to <code>Hosting Accounts</code>.</span></div></li>
+      <li><div><b>Click “Files”</b><span>Next to your website in <code>Static Websites</code>.</span></div></li>
+      <li><div><b>Upload your site</b><span>Files, a folder or one ZIP. Home page must be <code>index.html</code>.</span></div></li>
+      <li><div><b>Refresh this page</b><span>Your website appears here instantly, with HTTPS.</span></div></li>
+    </ol>
+  </div>
+  <div class="row">
+    <div class="chips"><span>HTML</span><span>CSS</span><span>JavaScript</span><span>React / Vue builds</span><span>Images &amp; PDFs</span></div>
+    <a class="btn" href="${dashboard}" rel="nofollow noopener">Go to dashboard <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+  </div>
+  <p class="foot">Only you can change this website. Visitors will see your content as soon as you upload it.</p>
+</main>
+</body>
+</html>
+`;
+}
+
 /** Finds the user site for a hostname, or null when this request is not for a user site. */
 async function findStaticSiteForHost(env, host) {
   const domains = staticSiteDomains(env);
@@ -3497,7 +3591,7 @@ async function handleStaticSitesApi(request, env, url) {
     if (!result?.meta?.changes) {
       return jsonResponse({ ok: false, error: `You can create up to ${limits.maxSites} websites.` }, 400);
     }
-    const welcome = encoder.encode(staticWelcomeHtml(host));
+    const welcome = encoder.encode(staticWelcomePremiumHtml(host, env));
     await env.SITES_BUCKET.put(`sites/${id}/index.html`, welcome, { httpMetadata: { contentType: STATIC_CONTENT_TYPES.html } });
     await db.prepare('UPDATE static_sites SET bytes_used = ?, files_count = 1 WHERE id = ?').bind(welcome.byteLength, id).run();
     const row = await db.prepare('SELECT * FROM static_sites WHERE id = ?').bind(id).first();
