@@ -27,6 +27,7 @@ import { RevealOnScroll } from '@/components/RevealOnScroll';
 import { faqs, oneClickApps } from '@/data/hosting';
 import type { Metadata } from 'next';
 import StaticHomePage from '@/components/home/StaticHomePage';
+import PremiumHomePage from '@/components/home/PremiumHomePage';
 
 // Current offer: free STATIC website hosting. The previous PHP/MySQL homepage is kept below as
 // LegacyHomePage — to show it again, put `export default` back in front of it and remove the export at the end.
@@ -537,4 +538,7 @@ function LegacyHomePage() {
 
 void LegacyHomePage;
 
-export default StaticHomePage;
+// Previous simple static homepage, kept for easy rollback.
+void StaticHomePage;
+
+export default PremiumHomePage;
