@@ -3,13 +3,13 @@
 import React, { useState } from 'react';
 import { Code2, Globe } from 'lucide-react';
 import StaticSitesPanel from '@/components/client/StaticSitesPanel';
-import HostingAccountsPanel from '@/components/client/HostingAccountsPanel';
+import PhpSitesPanel from '@/components/client/PhpSitesPanel';
 
 type HostingView = 'static' | 'php';
 
 /**
  * Single "Hosting Accounts" area for the client dashboard.
- * Switches between Static Websites (live) and PHP & WordPress hosting, reusing both existing panels unchanged.
+ * Switches between Static Websites and PHP & WordPress hosting.
  */
 export default function HostingCenterPanel() {
   const [view, setView] = useState<HostingView>('static');
@@ -27,8 +27,8 @@ export default function HostingCenterPanel() {
       id: 'php',
       label: 'PHP & WordPress',
       sub: 'PHP, MySQL, WordPress',
-      badge: 'Coming soon',
-      badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+      badge: 'New',
+      badgeClass: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400',
       icon: Code2,
     },
   ];
@@ -70,7 +70,7 @@ export default function HostingCenterPanel() {
         })}
       </div>
 
-      {view === 'static' ? <StaticSitesPanel /> : <HostingAccountsPanel />}
+      {view === 'static' ? <StaticSitesPanel /> : <PhpSitesPanel />}
     </div>
   );
 }

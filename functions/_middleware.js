@@ -3241,6 +3241,16 @@ async function maybeServeStaticSite(request, env, url, host) {
     return Response.redirect(String(env.MAIN_SITE_URL || `https://${STATIC_MAIN_ROOT}/`), 302);
   }
   if (found.notFound) {
+    // Not a static site: it may be a PHP site hosted on a node.
+    let phpResponse = null;
+    try {
+      phpResponse = await maybeServePhpSite(request, env, host);
+    } catch {
+      phpResponse = null;
+    }
+    if (phpResponse) return phpResponse;
+  }
+  if (found.notFound) {
     return staticHtmlPage('Site not found', 'There is no website at this address yet.', 404);
   }
   return serveStaticSiteFile(request, env, found.site, url);
@@ -3567,6 +3577,10 @@ async function handleStaticSitesApi(request, env, url) {
       return jsonResponse({ ok: false, error: 'Please choose one of the available domains.' }, 400);
     }
     const host = `${label}.${extension}`;
+    await ensurePhpSchema(db);
+    if (await db.prepare('SELECT id FROM php_sites WHERE host = ?').bind(host).first()) {
+      return jsonResponse({ ok: false, error: `${host} is already taken. Please choose another name.` }, 409);
+    }
     const nowIso = new Date().toISOString();
     const id = newId('site');
     let result;
@@ -4078,6 +4092,476 @@ async function runNodeHealthChecks(env) {
   await db.prepare('DELETE FROM node_metrics WHERE ts < ?').bind(now - NODE_METRICS_KEEP_MS).run();
 }
 
+// ---------------------------------------------------------------------------
+// PHP & WordPress hosting on HestiaCP nodes (controller side).
+// A node must have the Node API installed (public/agent/node-api-install.sh) and be "enabled" in the
+// admin console (stores its API URL + shared secret, AES-GCM encrypted). Visitors of PHP sites reach the
+// node through Cloudflare: the controller creates a proxied DNS record <name>.<domain> → node IP and the
+// Worker passes those requests straight to the origin.
+// Needs (Cloudflare Variables & Secrets):
+//   CF_DNS_API_TOKEN  - API token with Zone → DNS → Edit for the user-sites zone (e.g. sitelive365.com)
+//   CF_DNS_ZONE_ID    - Zone ID of that zone
+//   PHP_MAX_SITES     - optional, PHP sites per user (default 1)
+//   Zone SSL/TLS mode for the user-sites zone: "Full" (nodes use their own certificates).
+// ---------------------------------------------------------------------------
+
+let phpSchemaReady = false;
+const PHP_PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+const PHP_PASSWORD_SYMBOLS = '!@#%*_+=.-';
+
+async function ensurePhpSchema(db) {
+  if (phpSchemaReady) return;
+  await ensureNodesSchema(db);
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS php_sites (id TEXT PRIMARY KEY, email TEXT NOT NULL, node_id TEXT NOT NULL, hestia_user TEXT NOT NULL UNIQUE, host TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'creating', status_reason TEXT NOT NULL DEFAULT '', ftp_user TEXT NOT NULL DEFAULT '', ftp_pass_enc TEXT NOT NULL DEFAULT '', wp_installed INTEGER NOT NULL DEFAULT 0, wp_admin_user TEXT NOT NULL DEFAULT '', wp_admin_pass_enc TEXT NOT NULL DEFAULT '', db_name TEXT NOT NULL DEFAULT '', cf_record_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_php_sites_email ON php_sites (email)'),
+  ]);
+  for (const col of ["api_url TEXT NOT NULL DEFAULT ''", "api_secret_enc TEXT NOT NULL DEFAULT ''"]) {
+    try {
+      await db.prepare(`ALTER TABLE nodes ADD COLUMN ${col}`).run();
+    } catch {
+      // Column already exists
+    }
+  }
+  phpSchemaReady = true;
+}
+
+function phpHostingConfigured(env) {
+  return Boolean(
+    env.DB &&
+      staticSiteDomains(env).length > 0 &&
+      String(env.CF_DNS_API_TOKEN || '').trim() &&
+      String(env.CF_DNS_ZONE_ID || '').trim(),
+  );
+}
+
+function phpMaxSites(env) {
+  return Math.floor(staticNumberEnv(env, 'PHP_MAX_SITES', 1));
+}
+
+function randomPhpPassword(len = 18) {
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  let out = '';
+  for (let i = 0; i < len - 2; i += 1) out += PHP_PASSWORD_CHARS[bytes[i] % PHP_PASSWORD_CHARS.length];
+  out += PHP_PASSWORD_SYMBOLS[bytes[len - 2] % PHP_PASSWORD_SYMBOLS.length];
+  out += String(bytes[len - 1] % 10);
+  return out;
+}
+
+function randomHestiaUser() {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(9));
+  return `u${Array.from(bytes, (b) => chars[b % chars.length]).join('')}`;
+}
+
+/** Signed call to a node's API. Retries once if the connection drops before any response. */
+async function nodeApiCall(env, node, op, args = {}) {
+  const secret = await decryptSecretValue(env, node.api_secret_enc);
+  if (!node.api_url || !secret) throw new Error('This server is not connected for PHP hosting yet.');
+  const body = JSON.stringify({ op, args });
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const ts = String(Date.now());
+    const nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
+    const sig = toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`${ts}.${nonce}.${body}`))));
+    let res;
+    try {
+      res = await fetch(node.api_url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-fhh-ts': ts, 'x-fhh-nonce': nonce, 'x-fhh-sig': sig },
+        body,
+      });
+    } catch (err) {
+      lastError = err;
+      await new Promise((r) => setTimeout(r, 1500));
+      continue;
+    }
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data.ok !== 'boolean') {
+      // Not an answer from the Node API itself (dropped connection / proxy error page): retry once.
+      lastError = new Error(`HTTP ${res.status}`);
+      await new Promise((r) => setTimeout(r, 1500));
+      continue;
+    }
+    if (!res.ok || !data.ok) throw new Error(String(data.error || `Server error (HTTP ${res.status})`).slice(0, 300));
+    return data.result || {};
+  }
+  throw new Error(`Hosting server unreachable: ${String(lastError?.message || lastError || 'network error').slice(0, 120)}`);
+}
+
+async function cfDnsRequest(env, method, path, body) {
+  const zone = encodeURIComponent(String(env.CF_DNS_ZONE_ID || '').trim());
+  const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${zone}/dns_records${path}`, {
+    method,
+    headers: { authorization: `Bearer ${String(env.CF_DNS_API_TOKEN || '').trim()}`, 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) {
+    const msg = Array.isArray(data.errors) && data.errors[0] && data.errors[0].message;
+    throw new Error(msg ? `Cloudflare DNS: ${msg}` : `Cloudflare DNS error (HTTP ${res.status}).`);
+  }
+  return data.result || {};
+}
+
+/** Picks the open, online, API-enabled free node with the most free room. */
+async function pickPhpNode(env) {
+  const rows = await env.DB
+    .prepare(
+      "SELECT n.*, (SELECT COUNT(*) FROM php_sites p WHERE p.node_id = n.id AND p.status != 'failed') AS used FROM nodes n WHERE n.status = 'open' AND n.plan_type = 'free' AND n.api_url != '' AND n.api_secret_enc != '' AND n.ip != '' AND n.last_seen_at > ?",
+    )
+    .bind(Date.now() - NODE_DOWN_AFTER_MS)
+    .all();
+  const candidates = (rows.results || [])
+    .filter((n) => Number(n.used || 0) < Number(n.capacity || 0))
+    .sort((a, b) => Number(a.used) / Number(a.capacity) - Number(b.used) / Number(b.capacity));
+  return candidates[0] || null;
+}
+
+function phpFtpHost(node) {
+  try {
+    return new URL(node.api_url).hostname;
+  } catch {
+    return node.ip || '';
+  }
+}
+
+function publicPhpSite(row, node) {
+  return {
+    id: row.id,
+    host: row.host,
+    url: `https://${row.host}/`,
+    status: row.status,
+    statusReason: row.status_reason || '',
+    wpInstalled: Number(row.wp_installed) === 1,
+    wpAdminUser: row.wp_admin_user || '',
+    ftpUser: row.ftp_user || '',
+    ftpHost: node ? phpFtpHost(node) : '',
+    server: node ? node.name : '',
+    createdAt: row.created_at,
+  };
+}
+
+/** Visitors of a PHP site are passed straight to the node (DNS record → node IP, proxied). */
+async function maybeServePhpSite(request, env, host) {
+  await ensurePhpSchema(env.DB);
+  const row = await env.DB.prepare('SELECT status FROM php_sites WHERE host = ?').bind(host).first();
+  if (!row) return null;
+  if (row.status === 'active') return fetch(request);
+  if (row.status === 'suspended') return staticHtmlPage('Site suspended', 'This website has been suspended.', 403);
+  if (row.status === 'creating') return staticHtmlPage('Setting up…', 'This website is being created. Please try again in a minute.', 503);
+  return null;
+}
+
+async function deletePhpSiteCompletely(env, row) {
+  const node = await env.DB.prepare('SELECT * FROM nodes WHERE id = ?').bind(row.node_id).first();
+  if (node && row.hestia_user) {
+    await nodeApiCall(env, node, 'delete', { user: row.hestia_user });
+  }
+  if (row.cf_record_id && phpHostingConfigured(env)) {
+    try {
+      await cfDnsRequest(env, 'DELETE', `/${encodeURIComponent(row.cf_record_id)}`);
+    } catch {
+      // Already removed: ignore
+    }
+  }
+  await env.DB.prepare('DELETE FROM php_sites WHERE id = ?').bind(row.id).run();
+}
+
+async function handlePhpSitesApi(request, env, url) {
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
+  await ensureD1Schema(env.DB);
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  await ensurePhpSchema(db);
+  const enabled = phpHostingConfigured(env);
+  const maxSites = phpMaxSites(env);
+
+  const loadOwn = async (id) => db.prepare('SELECT * FROM php_sites WHERE id = ? AND email = ?').bind(String(id || ''), email).first();
+  const loadNode = async (id) => db.prepare('SELECT * FROM nodes WHERE id = ?').bind(String(id || '')).first();
+
+  if (url.pathname === '/api/php' && request.method === 'GET') {
+    const rows = await db.prepare("SELECT * FROM php_sites WHERE email = ? AND status != 'failed' ORDER BY created_at ASC").bind(email).all();
+    const sites = [];
+    for (const r of rows.results || []) sites.push(publicPhpSite(r, await loadNode(r.node_id)));
+    return jsonResponse({ ok: true, enabled, domains: enabled ? staticSiteDomains(env) : [], limits: { maxSites }, sites });
+  }
+
+  if (url.pathname === '/api/php/usage' && request.method === 'GET') {
+    const row = await loadOwn(url.searchParams.get('siteId'));
+    if (!row || row.status === 'failed') return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    const node = await loadNode(row.node_id);
+    try {
+      const usage = await nodeApiCall(env, node, 'usage', { user: row.hestia_user });
+      return jsonResponse({ ok: true, usage: { diskUsedMb: Number(usage.diskUsedMb || 0), diskQuotaMb: Number(usage.diskQuotaMb || 0), databases: usage.databases || [] } });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+  if (!enabled) return jsonResponse({ ok: false, error: 'PHP hosting is being set up and will be available soon.' }, 503);
+  const nowIso = () => new Date().toISOString();
+
+  if (url.pathname === '/api/php/create') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:create:${email}`, limit: 5, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const label = String(body.subdomain || '').trim().toLowerCase();
+    const extension = String(body.extension || '').trim().toLowerCase();
+    if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/.test(label) || label.includes('--')) {
+      return jsonResponse({ ok: false, error: 'Name must be 3–32 characters: letters, numbers and single hyphens.' }, 400);
+    }
+    if (STATIC_RESERVED_LABELS.has(label)) return jsonResponse({ ok: false, error: 'This name is reserved. Please choose another one.' }, 400);
+    if (!staticSiteDomains(env).includes(extension)) return jsonResponse({ ok: false, error: 'Please choose one of the available domains.' }, 400);
+    const host = `${label}.${extension}`;
+    await ensureStaticSchema(db);
+    if (await db.prepare('SELECT id FROM static_sites WHERE host = ?').bind(host).first()) {
+      return jsonResponse({ ok: false, error: `${host} is already taken. Please choose another name.` }, 409);
+    }
+    const node = await pickPhpNode(env);
+    if (!node) return jsonResponse({ ok: false, error: 'No hosting server has free space right now. Please try again later.' }, 503);
+
+    const id = newId('php');
+    let hestiaUser = randomHestiaUser();
+    let reserved;
+    for (let i = 0; i < 3; i += 1) {
+      try {
+        reserved = await db
+          .prepare(
+            "INSERT INTO php_sites (id, email, node_id, hestia_user, host, status, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 'creating', ?, ? WHERE (SELECT COUNT(*) FROM php_sites WHERE email = ? AND status != 'failed') < ?",
+          )
+          .bind(id, email, node.id, hestiaUser, host, nowIso(), nowIso(), email, maxSites)
+          .run();
+        break;
+      } catch (err) {
+        const msg = String(err?.message || err);
+        if (/php_sites\.host|UNIQUE constraint failed: php_sites.host/i.test(msg)) {
+          return jsonResponse({ ok: false, error: `${host} is already taken. Please choose another name.` }, 409);
+        }
+        if (/hestia_user/i.test(msg)) {
+          hestiaUser = randomHestiaUser();
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!reserved?.meta?.changes) {
+      return jsonResponse({ ok: false, error: `You can create up to ${maxSites} PHP website${maxSites > 1 ? 's' : ''} on the free plan.` }, 400);
+    }
+
+    const ftpPassword = randomPhpPassword();
+    let created;
+    try {
+      created = await nodeApiCall(env, node, 'create_site', {
+        user: hestiaUser,
+        password: randomPhpPassword(24),
+        ftpPassword,
+        domain: host,
+        package: 'free',
+      });
+    } catch (err) {
+      await db.prepare('DELETE FROM php_sites WHERE id = ?').bind(id).run();
+      return jsonResponse({ ok: false, error: `Could not create the website: ${String(err?.message || err)}` }, 502);
+    }
+    let record;
+    try {
+      record = await cfDnsRequest(env, 'POST', '', { type: 'A', name: host, content: node.ip, proxied: true, ttl: 1, comment: 'fhh php site' });
+    } catch (err) {
+      try {
+        await nodeApiCall(env, node, 'delete', { user: hestiaUser });
+      } catch {
+        // best effort
+      }
+      await db.prepare('DELETE FROM php_sites WHERE id = ?').bind(id).run();
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    await db
+      .prepare("UPDATE php_sites SET status = 'active', ftp_user = ?, ftp_pass_enc = ?, cf_record_id = ?, updated_at = ? WHERE id = ?")
+      .bind(String(created.ftpUser || `${hestiaUser}_ftp`), await encryptSecretValue(env, ftpPassword), String(record.id || ''), nowIso(), id)
+      .run();
+    const row = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(id).first();
+    return jsonResponse({ ok: true, message: `${host} is ready! Install WordPress or upload your PHP files by FTP.`, site: publicPhpSite(row, node), ftpPassword });
+  }
+
+  const row = await loadOwn(body.siteId);
+  if (!row || row.status === 'failed') return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+  const node = await loadNode(row.node_id);
+  if (!node) return jsonResponse({ ok: false, error: 'Hosting server not found.' }, 503);
+
+  if (url.pathname === '/api/php/delete') {
+    try {
+      await deletePhpSiteCompletely(env, row);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: `Could not delete: ${String(err?.message || err)}` }, 502);
+    }
+    return jsonResponse({ ok: true, message: `${row.host} was deleted.` });
+  }
+
+  if (row.status !== 'active') return jsonResponse({ ok: false, error: 'This website is not active.' }, 403);
+
+  if (url.pathname === '/api/php/wordpress') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:wp:${email}`, limit: 5, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    if (Number(row.wp_installed) === 1) return jsonResponse({ ok: false, error: 'WordPress is already installed on this website.' }, 400);
+    const title = String(body.title || '').trim();
+    const adminUser = String(body.adminUser || '').trim().toLowerCase();
+    const adminEmail = String(body.adminEmail || '').trim();
+    if (!/^[A-Za-z0-9 .,!?&()_+-]{1,80}$/.test(title)) return jsonResponse({ ok: false, error: 'Site title: up to 80 letters, numbers and simple punctuation.' }, 400);
+    if (!/^[a-z][a-z0-9_]{2,30}$/.test(adminUser) || adminUser === 'admin') {
+      return jsonResponse({ ok: false, error: 'Admin username: 3–31 lowercase letters, numbers or _ (not "admin").' }, 400);
+    }
+    if (!/^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/.test(adminEmail)) {
+      return jsonResponse({ ok: false, error: 'Please enter a valid admin email.' }, 400);
+    }
+    const adminPassword = randomPhpPassword(20);
+    let result;
+    try {
+      result = await nodeApiCall(env, node, 'install_wordpress', { user: row.hestia_user, domain: row.host, title, adminUser, adminPassword, adminEmail });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: `WordPress install failed: ${String(err?.message || err)}` }, 502);
+    }
+    await db
+      .prepare('UPDATE php_sites SET wp_installed = 1, wp_admin_user = ?, wp_admin_pass_enc = ?, db_name = ?, updated_at = ? WHERE id = ?')
+      .bind(adminUser, await encryptSecretValue(env, adminPassword), String((result.databases || [])[0] || ''), nowIso(), row.id)
+      .run();
+    return jsonResponse({ ok: true, message: 'WordPress is installed!', adminUser, adminPassword, adminUrl: `https://${row.host}/wp-admin/` });
+  }
+
+  if (url.pathname === '/api/php/credentials') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:cred:${email}`, limit: 30, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    return jsonResponse({
+      ok: true,
+      ftp: { host: phpFtpHost(node), port: 21, encryption: 'Explicit FTP over TLS (required)', user: row.ftp_user, password: await decryptSecretValue(env, row.ftp_pass_enc), path: `/home/${row.hestia_user}/web/${row.host}/public_html` },
+      wordpress: Number(row.wp_installed) === 1
+        ? { adminUrl: `https://${row.host}/wp-admin/`, user: row.wp_admin_user, password: await decryptSecretValue(env, row.wp_admin_pass_enc) }
+        : null,
+      database: row.db_name ? { name: row.db_name, phpMyAdmin: `https://${row.host}/phpmyadmin/` } : null,
+    });
+  }
+
+  if (url.pathname === '/api/php/reset-ftp') {
+    const limited = await enforceRateLimits(db, [{ bucket: `php:ftpreset:${email}`, limit: 5, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const ftpPassword = randomPhpPassword();
+    try {
+      await nodeApiCall(env, node, 'set_ftp_password', { user: row.hestia_user, domain: row.host, password: ftpPassword });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    await db.prepare('UPDATE php_sites SET ftp_pass_enc = ?, updated_at = ? WHERE id = ?').bind(await encryptSecretValue(env, ftpPassword), nowIso(), row.id).run();
+    return jsonResponse({ ok: true, ftpPassword });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** Admin console: PHP sites and node API connection (setup host + admin cookie only). */
+async function handleAdminPhpApi(request, env, url) {
+  const adminPayload = await verifyAdminCookie(request, env);
+  if (!adminPayload) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'D1 database binding (DB) not attached yet.' }, 503);
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensurePhpSchema(db);
+
+  if (url.pathname === '/api/admin/php' && request.method === 'GET') {
+    const rows = await db
+      .prepare('SELECT p.*, n.name AS node_name FROM php_sites p LEFT JOIN nodes n ON n.id = p.node_id ORDER BY p.created_at DESC LIMIT 2000')
+      .all();
+    const nodes = await db.prepare("SELECT id, name, api_url, CASE WHEN api_secret_enc != '' THEN 1 ELSE 0 END AS has_secret FROM nodes").all();
+    return jsonResponse({
+      ok: true,
+      configured: phpHostingConfigured(env),
+      nodes: (nodes.results || []).map((n) => ({ id: n.id, name: n.name, apiUrl: n.api_url, connected: Boolean(n.api_url && n.has_secret) })),
+      sites: (rows.results || []).map((r) => ({
+        id: r.id,
+        email: r.email,
+        host: r.host,
+        url: `https://${r.host}/`,
+        status: r.status,
+        statusReason: r.status_reason || '',
+        server: r.node_name || '',
+        wpInstalled: Number(r.wp_installed) === 1,
+        createdAt: r.created_at,
+      })),
+    });
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+
+  if (url.pathname === '/api/admin/php/node-api') {
+    const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(String(body.id || '')).first();
+    if (!node) return jsonResponse({ ok: false, error: 'Server not found.' }, 404);
+    const apiUrl = String(body.apiUrl || '').trim();
+    if (!/^https:\/\/[a-z0-9.-]+(:\d{2,5})?\/_fhh\/api$/i.test(apiUrl)) {
+      return jsonResponse({ ok: false, error: 'API URL must look like https://node1.example.com:8443/_fhh/api' }, 400);
+    }
+    const secret = toHex(crypto.getRandomValues(new Uint8Array(32)));
+    await db
+      .prepare('UPDATE nodes SET api_url = ?, api_secret_enc = ?, updated_at = ? WHERE id = ?')
+      .bind(apiUrl, await encryptSecretValue(env, secret), new Date().toISOString(), node.id)
+      .run();
+    return jsonResponse({ ok: true, secret, apiUrl });
+  }
+
+  if (url.pathname === '/api/admin/php/node-test') {
+    const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(String(body.id || '')).first();
+    if (!node) return jsonResponse({ ok: false, error: 'Server not found.' }, 404);
+    try {
+      const pong = await nodeApiCall(env, node, 'ping');
+      return jsonResponse({ ok: true, hostname: pong.hostname, version: pong.version });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+  }
+
+  if (url.pathname === '/api/admin/php/action') {
+    const row = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(String(body.siteId || '')).first();
+    if (!row) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(row.node_id).first();
+    const action = String(body.action || '');
+    const nowIso = new Date().toISOString();
+    try {
+      if (action === 'suspend') {
+        if (node) await nodeApiCall(env, node, 'suspend', { user: row.hestia_user });
+        await db
+          .prepare("UPDATE php_sites SET status = 'suspended', status_reason = ?, updated_at = ? WHERE id = ?")
+          .bind(String(body.reason || 'Suspended by administrator').slice(0, 200), nowIso, row.id)
+          .run();
+      } else if (action === 'unsuspend') {
+        if (node) await nodeApiCall(env, node, 'unsuspend', { user: row.hestia_user });
+        await db.prepare("UPDATE php_sites SET status = 'active', status_reason = '', updated_at = ? WHERE id = ?").bind(nowIso, row.id).run();
+      } else if (action === 'delete') {
+        await deletePhpSiteCompletely(env, row);
+      } else {
+        return jsonResponse({ ok: false, error: 'Unknown action' }, 400);
+      }
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    return jsonResponse({ ok: true });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
 export async function onRequest(context) {
   const { request, env, next } = context;
   const url = new URL(request.url);
@@ -4142,6 +4626,17 @@ export async function onRequest(context) {
       return jsonResponse({ ok: false, error: 'Not found' }, 404);
     }
     return handleAdminNodesApi(request, env, url);
+  }
+
+  if (url.pathname === '/api/php' || url.pathname.startsWith('/api/php/')) {
+    return handlePhpSitesApi(request, env, url);
+  }
+
+  if (url.pathname === '/api/admin/php' || url.pathname.startsWith('/api/admin/php/')) {
+    if (host !== ADMIN_HOST) {
+      return jsonResponse({ ok: false, error: 'Not found' }, 404);
+    }
+    return handleAdminPhpApi(request, env, url);
   }
 
   if (url.pathname.startsWith('/api/admin/')) {
