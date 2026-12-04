@@ -41,6 +41,7 @@ import { AdminLoginScreen } from './AdminLoginScreen';
 import { TinyMceEditor } from './TinyMceEditor';
 import AdminHostingPanel from './AdminHostingPanel';
 import AdminStaticSitesPanel, { AdminStaticSitesIcon } from './AdminStaticSitesPanel';
+import AdminServersPanel, { AdminServersIcon } from './AdminServersPanel';
 import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -129,6 +130,7 @@ function UserAvatar({ user }: { user: AdminUser }) {
 
 type AdminTab = 'overview' | 'users' | 'hosting' | 'domains' | 'plans' | 'tickets' | 'blogs' | 'settings';
 const ADMIN_STATIC_SITES_TAB = 'staticSites' as string as AdminTab;
+const ADMIN_SERVERS_TAB = 'servers' as string as AdminTab;
 
 const GRADIENT_OPTIONS = [
   { label: 'Indigo → Cyan', value: 'from-indigo-600 via-blue-600 to-cyan-500' },
@@ -518,6 +520,7 @@ export function AdminDashboard() {
         { id: 'users', label: 'Users & Accounts', icon: Users, badge: users.length },
         { id: 'hosting', label: 'Hosting Accounts', icon: Server },
         { id: ADMIN_STATIC_SITES_TAB, label: 'Static Websites', icon: AdminStaticSitesIcon },
+        { id: ADMIN_SERVERS_TAB, label: 'Servers', icon: AdminServersIcon },
         { id: 'domains', label: 'Domains & SSL', icon: Globe, badge: domains.length },
       ],
     },
@@ -1523,6 +1526,7 @@ export function AdminDashboard() {
           {/* TAB 5: SUPPORT TICKETS */}
           {tab === 'hosting' && <AdminHostingPanel onNotify={notify} />}
           {tab === ADMIN_STATIC_SITES_TAB && <AdminStaticSitesPanel onNotify={notify} />}
+          {tab === ADMIN_SERVERS_TAB && <AdminServersPanel onNotify={notify} />}
 
           {tab === 'tickets' && (
             <SupportDeskPanel tickets={tickets} setTickets={updateTickets} search={search} onNotify={notify} />

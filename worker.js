@@ -3696,6 +3696,298 @@ async function handleAdminStaticSitesApi(request, env, url) {
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
+// ---------------------------------------------------------------------------
+// Hosting server (node) health monitoring.
+// Each node runs a small agent that POSTs metrics to /api/node/report every ~2 minutes using its own
+// token (only the SHA-256 hash is stored). The admin console (setup host) lists nodes, their health and
+// 24h history. A cron trigger (every 5 min) marks silent nodes as DOWN and emails the admin.
+// Optional: ALERT_EMAIL (defaults to ADMIN_EMAIL) for alert emails.
+// ---------------------------------------------------------------------------
+
+const NODE_DOWN_AFTER_MS = 5 * 60 * 1000;
+const NODE_METRICS_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const NODE_STATUSES = ['open', 'draining', 'maintenance'];
+let nodesSchemaReady = false;
+
+async function ensureNodesSchema(db) {
+  if (nodesSchemaReady) return;
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, name TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'hestia', plan_type TEXT NOT NULL DEFAULT 'free', status TEXT NOT NULL DEFAULT 'open', capacity INTEGER NOT NULL DEFAULT 300, token_hash TEXT NOT NULL, last_seen_at INTEGER NOT NULL DEFAULT 0, last_metrics_json TEXT NOT NULL DEFAULT '{}', alert_state_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ),
+    db.prepare(
+      'CREATE TABLE IF NOT EXISTS node_metrics (node_id TEXT NOT NULL, ts INTEGER NOT NULL, cpu REAL, mem REAL, disk REAL, load1 REAL, users INTEGER, sites INTEGER)',
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_node_metrics_node_ts ON node_metrics (node_id, ts)'),
+  ]);
+  nodesSchemaReady = true;
+}
+
+async function sha256Hex(value) {
+  return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(String(value)))));
+}
+
+function newNodeToken() {
+  return `fhn_${toHex(crypto.getRandomValues(new Uint8Array(24)))}`;
+}
+
+function clampNumber(value, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(max, Math.max(min, Math.round(n * 100) / 100));
+}
+
+/** Keeps only known, well-formed metric fields from an agent report. */
+function sanitizeNodeMetrics(raw) {
+  const m = raw && typeof raw === 'object' ? raw : {};
+  const services = {};
+  if (m.services && typeof m.services === 'object') {
+    for (const [name, state] of Object.entries(m.services).slice(0, 25)) {
+      if (/^[a-z0-9@._-]{1,40}$/i.test(name)) services[name] = String(state || '').slice(0, 16);
+    }
+  }
+  const text = (v, n) => String(v ?? '').replace(/[^\x20-\x7e]/g, '').slice(0, n);
+  return {
+    cpu: clampNumber(m.cpu, 0, 100),
+    mem: clampNumber(m.mem, 0, 100),
+    memTotalMb: clampNumber(m.memTotalMb, 0, 10_000_000),
+    swap: clampNumber(m.swap, 0, 100),
+    disk: clampNumber(m.disk, 0, 100),
+    diskTotalGb: clampNumber(m.diskTotalGb, 0, 1_000_000),
+    load1: clampNumber(m.load1, 0, 10_000),
+    load5: clampNumber(m.load5, 0, 10_000),
+    load15: clampNumber(m.load15, 0, 10_000),
+    cores: clampNumber(m.cores, 0, 4096),
+    uptimeSec: clampNumber(m.uptimeSec, 0, 1e10),
+    users: clampNumber(m.users, 0, 1e7),
+    sites: clampNumber(m.sites, 0, 1e7),
+    services,
+    os: text(m.os, 60),
+    kernel: text(m.kernel, 60),
+    panel: text(m.panel, 40),
+    php: text(m.php, 20),
+    agentVersion: text(m.agentVersion, 20),
+  };
+}
+
+/** Health summary used by both the admin API and the cron alerts. */
+function nodeHealth(row, now = Date.now()) {
+  let metrics = {};
+  try {
+    metrics = JSON.parse(row.last_metrics_json || '{}') || {};
+  } catch {
+    metrics = {};
+  }
+  const lastSeen = Number(row.last_seen_at || 0);
+  const online = lastSeen > 0 && now - lastSeen <= NODE_DOWN_AFTER_MS;
+  const warnings = [];
+  if (online) {
+    if (metrics.disk != null && metrics.disk >= 75) warnings.push(`Disk ${metrics.disk}% full`);
+    if (metrics.mem != null && metrics.mem >= 90) warnings.push(`RAM ${metrics.mem}% used`);
+    if (metrics.cpu != null && metrics.cpu >= 90) warnings.push(`CPU ${metrics.cpu}% busy`);
+    for (const [name, state] of Object.entries(metrics.services || {})) {
+      if (state !== 'active') warnings.push(`${name} is ${state || 'not running'}`);
+    }
+  }
+  const health = lastSeen === 0 ? 'new' : !online ? 'down' : warnings.length ? 'warning' : 'healthy';
+  return { metrics, online, lastSeen, warnings, health };
+}
+
+function publicNode(row, now = Date.now()) {
+  const h = nodeHealth(row, now);
+  return {
+    id: row.id,
+    name: row.name,
+    ip: row.ip,
+    kind: row.kind,
+    planType: row.plan_type,
+    status: row.status,
+    capacity: Number(row.capacity || 0),
+    lastSeenAt: h.lastSeen ? new Date(h.lastSeen).toISOString() : '',
+    online: h.online,
+    health: h.health,
+    warnings: h.warnings,
+    metrics: h.metrics,
+    createdAt: row.created_at,
+  };
+}
+
+/** POST /api/node/report — called by the agent on each hosting server. */
+async function handleNodeReportApi(request, env) {
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable' }, 503);
+  const nodeId = String(request.headers.get('x-fhh-node') || '').trim();
+  const auth = String(request.headers.get('authorization') || '');
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!/^node-[a-z0-9]{6,32}$/.test(nodeId) || !/^fhn_[a-f0-9]{48}$/.test(token)) {
+    return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  }
+  if (Number(request.headers.get('content-length') || 0) > 16384) {
+    return jsonResponse({ ok: false, error: 'Report too large' }, 413);
+  }
+  await ensureD1Schema(env.DB);
+  await ensureNodesSchema(env.DB);
+  const limited = await enforceRateLimits(env.DB, [{ bucket: `node:report:${nodeId}`, limit: 60, windowSeconds: 600 }]);
+  if (limited) return limited;
+  const row = await env.DB.prepare('SELECT * FROM nodes WHERE id = ?').bind(nodeId).first();
+  if (!row || !(await safeEqual(await sha256Hex(token), String(row.token_hash || '')))) {
+    return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  }
+  let body = {};
+  try {
+    const text = await request.text();
+    if (text.length > 16384) return jsonResponse({ ok: false, error: 'Report too large' }, 413);
+    body = JSON.parse(text);
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON' }, 400);
+  }
+  const metrics = sanitizeNodeMetrics(body.metrics);
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB
+      .prepare('UPDATE nodes SET last_seen_at = ?, last_metrics_json = ?, updated_at = ? WHERE id = ?')
+      .bind(now, JSON.stringify(metrics), new Date(now).toISOString(), nodeId),
+    env.DB
+      .prepare('INSERT INTO node_metrics (node_id, ts, cpu, mem, disk, load1, users, sites) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(nodeId, now, metrics.cpu, metrics.mem, metrics.disk, metrics.load1, metrics.users, metrics.sites),
+  ]);
+  return jsonResponse({ ok: true, status: row.status });
+}
+
+/** Admin console: /api/admin/nodes* (setup host + admin cookie only). */
+async function handleAdminNodesApi(request, env, url) {
+  const adminPayload = await verifyAdminCookie(request, env);
+  if (!adminPayload) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'D1 database binding (DB) not attached yet.' }, 503);
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensureNodesSchema(db);
+  const now = Date.now();
+
+  if (url.pathname === '/api/admin/nodes' && request.method === 'GET') {
+    const rows = await db.prepare('SELECT * FROM nodes ORDER BY created_at ASC').all();
+    return jsonResponse({ ok: true, nodes: (rows.results || []).map((r) => publicNode(r, now)), downAfterMinutes: NODE_DOWN_AFTER_MS / 60000 });
+  }
+
+  if (url.pathname === '/api/admin/nodes/metrics' && request.method === 'GET') {
+    const id = String(url.searchParams.get('id') || '');
+    const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours')) || 24));
+    const rows = await db
+      .prepare('SELECT ts, cpu, mem, disk, load1, users, sites FROM node_metrics WHERE node_id = ? AND ts >= ? ORDER BY ts ASC LIMIT 6000')
+      .bind(id, now - hours * 3600 * 1000)
+      .all();
+    return jsonResponse({ ok: true, points: rows.results || [] });
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+  const nowIso = new Date(now).toISOString();
+
+  if (url.pathname === '/api/admin/nodes/create') {
+    const name = String(body.name || '').trim();
+    const ip = String(body.ip || '').trim();
+    const planType = body.planType === 'paid' ? 'paid' : 'free';
+    const capacity = Math.max(1, Math.min(100000, Math.floor(Number(body.capacity) || 300)));
+    if (!/^[a-z0-9][a-z0-9-]{0,30}$/i.test(name)) {
+      return jsonResponse({ ok: false, error: 'Name: letters, numbers and hyphens (max 31).' }, 400);
+    }
+    if (ip && !/^[0-9a-f:.]{3,45}$/i.test(ip)) return jsonResponse({ ok: false, error: 'Invalid IP address.' }, 400);
+    const id = `node-${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+    const token = newNodeToken();
+    await db
+      .prepare(
+        "INSERT INTO nodes (id, name, ip, kind, plan_type, status, capacity, token_hash, last_seen_at, last_metrics_json, alert_state_json, created_at, updated_at) VALUES (?, ?, ?, 'hestia', ?, 'open', ?, ?, 0, '{}', '{}', ?, ?)",
+      )
+      .bind(id, name, ip, planType, capacity, await sha256Hex(token), nowIso, nowIso)
+      .run();
+    return jsonResponse({ ok: true, node: { id, name }, token, reportUrl: `${url.origin.replace(/\/\/setup\./, '//')}/api/node/report` });
+  }
+
+  const row = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(String(body.id || '')).first();
+  if (!row) return jsonResponse({ ok: false, error: 'Server not found.' }, 404);
+
+  if (url.pathname === '/api/admin/nodes/update') {
+    const status = NODE_STATUSES.includes(body.status) ? body.status : row.status;
+    const capacity = body.capacity != null ? Math.max(1, Math.min(100000, Math.floor(Number(body.capacity) || row.capacity))) : row.capacity;
+    await db.prepare('UPDATE nodes SET status = ?, capacity = ?, updated_at = ? WHERE id = ?').bind(status, capacity, nowIso, row.id).run();
+    return jsonResponse({ ok: true });
+  }
+
+  if (url.pathname === '/api/admin/nodes/rotate-token') {
+    const token = newNodeToken();
+    await db.prepare('UPDATE nodes SET token_hash = ?, updated_at = ? WHERE id = ?').bind(await sha256Hex(token), nowIso, row.id).run();
+    return jsonResponse({ ok: true, token });
+  }
+
+  if (url.pathname === '/api/admin/nodes/delete') {
+    await db.batch([
+      db.prepare('DELETE FROM node_metrics WHERE node_id = ?').bind(row.id),
+      db.prepare('DELETE FROM nodes WHERE id = ?').bind(row.id),
+    ]);
+    return jsonResponse({ ok: true });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** Cron (every 5 min): email the admin when a node goes down/recovers or gets new warnings; trim old metrics. */
+async function runNodeHealthChecks(env) {
+  if (!env.DB) return;
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensureNodesSchema(db);
+  const now = Date.now();
+  const rows = await db.prepare('SELECT * FROM nodes').all();
+  const alertTo = String(env.ALERT_EMAIL || env.ADMIN_EMAIL || '').trim();
+  const settings = (await getKvJson(db, 'site_settings')) || {};
+  const brand = String(settings.brandName || 'Free Hosting Hub');
+  for (const row of rows.results || []) {
+    const h = nodeHealth(row, now);
+    let prev = {};
+    try {
+      prev = JSON.parse(row.alert_state_json || '{}') || {};
+    } catch {
+      prev = {};
+    }
+    const sig = h.health === 'warning' ? `warning:${h.warnings.slice().sort().join('|')}` : h.health;
+    if (sig === prev.sig || h.health === 'new') continue;
+    const wasBad = prev.sig && prev.sig !== 'healthy' && prev.sig !== 'new';
+    let subject = '';
+    if (h.health === 'down') subject = `🔴 Server ${row.name} is DOWN`;
+    else if (h.health === 'warning') subject = `🟡 Server ${row.name}: ${h.warnings[0]}`;
+    else if (h.health === 'healthy' && wasBad) subject = `🟢 Server ${row.name} is healthy again`;
+    if (subject && alertTo && hasEmailProvider(env)) {
+      const lines = [
+        `Server: ${row.name} (${row.ip || 'no IP set'})`,
+        `Status: ${h.health.toUpperCase()}`,
+        h.lastSeen ? `Last report: ${new Date(h.lastSeen).toISOString()}` : 'No report yet',
+        ...h.warnings.map((w) => `• ${w}`),
+      ];
+      try {
+        await sendTransactionalEmail(env, settings, {
+          to: alertTo,
+          toName: 'Admin',
+          subject: `[${brand}] ${subject}`,
+          text: lines.join('\n'),
+          html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6">${lines.map((l) => escapeHtml(l)).join('<br>')}</div>`,
+        });
+      } catch {
+        // Alerts must never break the cron job
+      }
+    }
+    await db
+      .prepare('UPDATE nodes SET alert_state_json = ? WHERE id = ?')
+      .bind(JSON.stringify({ sig, at: now }), row.id)
+      .run();
+  }
+  await db.prepare('DELETE FROM node_metrics WHERE ts < ?').bind(now - NODE_METRICS_KEEP_MS).run();
+}
+
 const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -3752,6 +4044,17 @@ const worker = {
       return handleAdminStaticSitesApi(request, env, url);
     }
 
+    if (url.pathname === '/api/node/report') {
+      return handleNodeReportApi(request, env);
+    }
+
+    if (url.pathname === '/api/admin/nodes' || url.pathname.startsWith('/api/admin/nodes/')) {
+      if (host !== ADMIN_HOST) {
+        return jsonResponse({ ok: false, error: 'Not found' }, 404);
+      }
+      return handleAdminNodesApi(request, env, url);
+    }
+
     if (url.pathname.startsWith('/api/admin/')) {
       if (host !== ADMIN_HOST) {
         return jsonResponse({ ok: false, error: 'Not found' }, 404);
@@ -3798,6 +4101,10 @@ const worker = {
       return res;
     }
     return assetResponse;
+  },
+  // Cron trigger (wrangler.jsonc "triggers.crons"): server health alerts.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runNodeHealthChecks(env).catch(() => undefined));
   },
 };
 
