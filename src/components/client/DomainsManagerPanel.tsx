@@ -54,11 +54,22 @@ async function getJson<T>(url: string): Promise<T> {
   return (await res.json().catch(() => ({}))) as T;
 }
 
+interface DomainsManagerPanelProps {
+  /** Where "Manage" goes. Default: the dashboard's Hosting Accounts section. */
+  onManage?: (type: SiteType) => void;
+  /** Names of the places users manage each website type, used in messages. */
+  areaNames?: Record<SiteType, string>;
+}
+
 /**
  * "Websites & Domains": create a free subdomain website (static or PHP & WordPress)
  * and see every website / domain the user has, using the real hosting APIs.
+ * Used by the client dashboard and by the control panel (panel.<domain>).
  */
-export default function DomainsManagerPanel() {
+export default function DomainsManagerPanel({
+  onManage = () => goToDashboardSection('hosting'),
+  areaNames = { static: 'Hosting Accounts', php: 'Hosting Accounts' },
+}: DomainsManagerPanelProps = {}) {
   const [loading, setLoading] = useState(true);
   const [staticInfo, setStaticInfo] = useState<StaticInfo>({});
   const [phpInfo, setPhpInfo] = useState<PhpInfo>({});
@@ -112,8 +123,8 @@ export default function DomainsManagerPanel() {
         type: 'ok',
         text:
           type === 'static'
-            ? `${data.site.host} is live! Upload your files from Hosting Accounts.`
-            : `${data.site.host} is ready! Install WordPress or get your FTP login in Hosting Accounts.`,
+            ? `${data.site.host} is live! Upload your files from ${areaNames.static}.`
+            : `${data.site.host} is ready! Install WordPress or get your FTP login in ${areaNames.php}.`,
         link: data.site.url,
       });
       setName('');
@@ -235,7 +246,7 @@ export default function DomainsManagerPanel() {
         ) : typeFull ? (
           <p className="text-sm rounded-xl border border-slate-200 dark:border-slate-700 p-3 text-slate-600 dark:text-slate-300">
             You have used all {type === 'static' ? staticMax : phpMax} free {type === 'static' ? 'static' : 'PHP'} website
-            {(type === 'static' ? staticMax : phpMax) > 1 ? 's' : ''}. Delete one in Hosting Accounts to create a new one.
+            {(type === 'static' ? staticMax : phpMax) > 1 ? 's' : ''}. Delete one in {areaNames[type]} to create a new one.
           </p>
         ) : (
           <div className="flex flex-col sm:flex-row gap-2">
@@ -307,7 +318,7 @@ export default function DomainsManagerPanel() {
                   <span className={`text-[11px] font-bold px-2 py-1 rounded-full capitalize ${statusStyle(r.status)}`}>{r.status}</span>
                   <button
                     type="button"
-                    onClick={() => goToDashboardSection('hosting')}
+                    onClick={() => onManage(r.type)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
                   >
                     <Settings2 className="w-3.5 h-3.5" /> Manage
