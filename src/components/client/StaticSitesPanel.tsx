@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 import {
   CheckCircle2,
   ExternalLink,
@@ -182,6 +183,7 @@ async function readZip(file: File, maxFileBytes: number): Promise<UploadItem[]> 
  */
 export default function StaticSitesPanel({ compact = false }: { compact?: boolean } = {}) {
   const [loading, setLoading] = useState(true);
+  const slowLoading = useSlowFlag(loading);
   const [info, setInfo] = useState<SitesResponse>({});
   const [subdomain, setSubdomain] = useState('');
   const [extension, setExtension] = useState('');
@@ -201,14 +203,21 @@ export default function StaticSitesPanel({ compact = false }: { compact?: boolea
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch('/api/sites', { credentials: 'include', cache: 'no-store' });
-      const data = (await res.json().catch(() => ({}))) as SitesResponse;
+  const load = useCallback(async (share = false) => {
+    const apply = (data: SitesResponse) => {
       setInfo(data);
       if (data.domains && data.domains.length > 0) {
         setExtension((prev) => (prev && data.domains!.includes(prev) ? prev : data.domains![0]));
       }
+    };
+    try {
+      // Last answer first (instant), then the fresh one; the first load shares a request already in progress.
+      const { cached, fresh } = getJsonFast<SitesResponse>('/api/sites', { share });
+      if (cached) {
+        apply(cached);
+        setLoading(false);
+      }
+      apply((await fresh) || {});
     } catch {
       setInfo({ ok: false, error: 'Could not load your websites.' });
     } finally {
@@ -217,7 +226,7 @@ export default function StaticSitesPanel({ compact = false }: { compact?: boolea
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(true);
   }, [load]);
 
   const loadFiles = useCallback(async (siteId: string, cursor = '') => {
@@ -409,6 +418,8 @@ export default function StaticSitesPanel({ compact = false }: { compact?: boolea
   };
 
   if (loading) {
+    // Spinner only when loading is slow (slow network); otherwise the list simply appears.
+    if (!slowLoading) return null;
     return (
       <div className="flex items-center gap-2 text-sm text-slate-500 py-10 justify-center">
         <Loader2 className="w-4 h-4 animate-spin" /> Loading your websites…

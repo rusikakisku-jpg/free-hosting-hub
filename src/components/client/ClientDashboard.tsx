@@ -67,6 +67,7 @@ import HostingCenterPanel from '@/components/client/HostingCenterPanel';
 import DomainsManagerPanel from '@/components/client/DomainsManagerPanel';
 import MySQLDatabasesPanel from '@/components/client/MySQLDatabasesPanel';
 import FileManagerPanel from '@/components/client/FileManagerPanel';
+import { useSlowFlag } from '@/lib/fastData';
 import { useTheme } from '@/components/ThemeProvider';
 import type { AdminTicket } from '@/components/admin/adminData';
 
@@ -245,6 +246,12 @@ const SHOW_LEGACY_DOMAINS_UI = false;
  */
 const SHOW_LEGACY_DATABASES_UI = false;
 const SHOW_LEGACY_FILE_MANAGER_UI = false;
+
+/**
+ * These sections load their own real hosting data and do not use the dashboard workspace, so they open right away
+ * instead of waiting for /api/client/workspace.
+ */
+const WORKSPACE_FREE_TABS = new Set<string>(['hosting', 'domains', 'databases', 'files']);
 
 interface ClientDashboardProps {
   session: ClientSession;
@@ -563,6 +570,7 @@ export default function ClientDashboard({
   const [workspace, setWorkspace] = useState<ClientWorkspace>(defaultWorkspace);
   const [tickets, setTickets] = useState<AdminTicket[]>([]);
   const [loadingWorkspace, setLoadingWorkspace] = useState(true);
+  const slowWorkspaceLoading = useSlowFlag(loadingWorkspace);
   const [syncState, setSyncState] = useState<'synced' | 'saving' | 'local'>('synced');
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -1848,7 +1856,9 @@ export default function ClientDashboard({
 
         {/* Scrollable Workspace Content */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 space-y-6">
-          {loadingWorkspace ? (
+          {loadingWorkspace && !WORKSPACE_FREE_TABS.has(activeTab) ? (
+            // Placeholder only when loading is slow (slow network); otherwise the section simply appears.
+            slowWorkspaceLoading ? (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 animate-pulse">
               {[1, 2, 3].map((idx) => (
                 <div
@@ -1857,6 +1867,7 @@ export default function ClientDashboard({
                 />
               ))}
             </div>
+            ) : null
           ) : (
             <>
               {/* OVERVIEW TAB (Clean Resource Quotas, Hosting Tools, Infrastructure Health, Server Details) */}

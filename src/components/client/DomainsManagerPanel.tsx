@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Code2, ExternalLink, Globe, Loader2, Plus, RefreshCw, Settings2, XCircle } from 'lucide-react';
 import { goToDashboardSection } from '@/lib/dashboardNav';
+import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 
 type SiteType = 'static' | 'php';
 
@@ -49,17 +50,13 @@ interface Row {
   extraDomains: string[];
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { credentials: 'include', cache: 'no-store' });
-  return (await res.json().catch(() => ({}))) as T;
-}
-
 /**
  * "Websites & Domains": create a free subdomain website (static or PHP & WordPress)
  * and see every website / domain the user has, using the real hosting APIs.
  */
 export default function DomainsManagerPanel() {
   const [loading, setLoading] = useState(true);
+  const slowLoading = useSlowFlag(loading);
   const [staticInfo, setStaticInfo] = useState<StaticInfo>({});
   const [phpInfo, setPhpInfo] = useState<PhpInfo>({});
   const [type, setType] = useState<SiteType>('static');
@@ -68,18 +65,23 @@ export default function DomainsManagerPanel() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string; link?: string } | null>(null);
 
-  const load = useCallback(async () => {
-    const [s, p] = await Promise.all([
-      getJson<StaticInfo>('/api/sites').catch(() => ({} as StaticInfo)),
-      getJson<PhpInfo>('/api/php').catch(() => ({} as PhpInfo)),
-    ]);
-    setStaticInfo(s);
-    setPhpInfo(p);
+  const load = useCallback(async (share = false) => {
+    // Last answers first (instant), then the fresh ones; the first load shares requests already in progress.
+    const s = getJsonFast<StaticInfo>('/api/sites', { share });
+    const p = getJsonFast<PhpInfo>('/api/php', { share });
+    if (s.cached && p.cached) {
+      setStaticInfo(s.cached);
+      setPhpInfo(p.cached);
+      setLoading(false);
+    }
+    const [sf, pf] = await Promise.all([s.fresh.catch(() => ({} as StaticInfo)), p.fresh.catch(() => ({} as PhpInfo))]);
+    setStaticInfo(sf || {});
+    setPhpInfo(pf || {});
     setLoading(false);
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(true);
   }, [load]);
 
   const staticSites = staticInfo.sites || [];
@@ -225,9 +227,11 @@ export default function DomainsManagerPanel() {
         </div>
 
         {loading ? (
+          !slowLoading ? null : (
           <p className="text-sm text-slate-500 flex items-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" /> Loading…
           </p>
+          )
         ) : !typeEnabled ? (
           <p className="text-sm rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 p-3">
             {type === 'static' ? 'Static' : 'PHP & WordPress'} hosting is being set up and will be available soon.
@@ -281,9 +285,11 @@ export default function DomainsManagerPanel() {
           <span className="text-xs text-slate-500">{rows.length} total</span>
         </div>
         {loading ? (
+          !slowLoading ? null : (
           <p className="p-6 text-sm text-slate-500 flex items-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" /> Loading…
           </p>
+          )
         ) : rows.length === 0 ? (
           <p className="p-6 text-sm text-slate-500 text-center">No websites yet. Create your first one above.</p>
         ) : (

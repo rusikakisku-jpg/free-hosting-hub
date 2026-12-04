@@ -320,6 +320,12 @@ async function getOrCreateStoredUserSecret(db) {
 
 async function ensureD1Schema(db) {
   if (!db || schemaReady) return;
+  // Cold-start fast path: when every step below has already run on this database, one read replaces ~7 sequential
+  // database round trips. Bump SCHEMA_FAST_PATH_KEY whenever a new table or migration is added below.
+  if (await schemaFastPathReady(db, SCHEMA_FAST_PATH_KEY)) {
+    schemaReady = true;
+    return;
+  }
   await db.batch([
     db.prepare(
       'CREATE TABLE IF NOT EXISTS site_kv (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)',
@@ -388,6 +394,7 @@ async function ensureD1Schema(db) {
     legacyCleanupDone = false;
   }
   if (legacyCleanupDone) {
+    await markSchemaFastPath(db, SCHEMA_FAST_PATH_KEY);
     schemaReady = true;
     return;
   }
@@ -441,10 +448,32 @@ async function ensureD1Schema(db) {
       }
     }
     await setKvJson(db, 'migration_legacy_cleanup_v1', { doneAt: new Date().toISOString() });
+    await markSchemaFastPath(db, SCHEMA_FAST_PATH_KEY);
   } catch {
     // Ignore if optional cleanup rows do not exist
   }
   schemaReady = true;
+}
+
+// Database setup markers (site_kv). A marker is written only after a schema function has fully run, so later cold
+// starts can skip the repeated CREATE TABLE / ALTER TABLE round trips. A new key (e.g. _v2) re-runs the full setup once.
+const SCHEMA_FAST_PATH_KEY = 'schema_fast_path_v1';
+const PHP_SCHEMA_FAST_PATH_KEY = 'php_schema_fast_path_v1';
+
+async function schemaFastPathReady(db, key) {
+  try {
+    return Boolean(await getKvJson(db, key));
+  } catch {
+    return false; // site_kv does not exist yet: run the full setup
+  }
+}
+
+async function markSchemaFastPath(db, key) {
+  try {
+    await setKvJson(db, key, { doneAt: new Date().toISOString() });
+  } catch {
+    // Not critical: the full setup simply runs again on the next cold start
+  }
 }
 
 function hasEmailProvider(env) {
@@ -4115,6 +4144,11 @@ const PHP_PASSWORD_SYMBOLS = '!@#%*_+=.-';
 
 async function ensurePhpSchema(db) {
   if (phpSchemaReady) return;
+  // Cold-start fast path (see SCHEMA_FAST_PATH_KEY). Bump PHP_SCHEMA_FAST_PATH_KEY when changing the setup below.
+  if (await schemaFastPathReady(db, PHP_SCHEMA_FAST_PATH_KEY)) {
+    phpSchemaReady = true;
+    return;
+  }
   await ensureNodesSchema(db);
   await db.batch([
     db.prepare(
@@ -4129,6 +4163,7 @@ async function ensurePhpSchema(db) {
       // Column already exists
     }
   }
+  await markSchemaFastPath(db, PHP_SCHEMA_FAST_PATH_KEY);
   phpSchemaReady = true;
 }
 
@@ -4595,6 +4630,7 @@ async function serveCleanSectionPage(request, env, url, host) {
 // Every request needs the signed-in user's session; a website is only reachable by its owner.
 // ---------------------------------------------------------------------------
 
+let phpToolsSchemaReady = false;
 const PHP_FREE_DATABASES_PER_SITE = 1; // matches the Hestia "free" package (DATABASES=1)
 const PHP_FILE_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -4632,11 +4668,12 @@ async function handlePhpToolsApi(request, env, url) {
   if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
   const db = env.DB;
   await ensurePhpSchema(db);
-  await db
+  if (!phpToolsSchemaReady) await db
     .prepare(
       'CREATE TABLE IF NOT EXISTS php_db_passwords (site_id TEXT NOT NULL, database_name TEXT NOT NULL, pass_enc TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (site_id, database_name))',
     )
     .run();
+  phpToolsSchemaReady = true;
 
   const loadOwn = async (id) => db.prepare("SELECT * FROM php_sites WHERE id = ? AND email = ? AND status != 'failed'").bind(String(id || ''), email).first();
   const loadNode = async (id) => db.prepare('SELECT * FROM nodes WHERE id = ?').bind(String(id || '')).first();

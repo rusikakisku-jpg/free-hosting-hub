@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Copy, Database, ExternalLink, KeyRound, Loader2, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import { goToDashboardSection } from '@/lib/dashboardNav';
+import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 
 interface DbItem {
   name: string;
@@ -73,22 +74,28 @@ function CopyField({ label, value }: { label: string; value: string }) {
  */
 export default function MySQLDatabasesPanel() {
   const [loading, setLoading] = useState(true);
+  const slowLoading = useSlowFlag(loading);
   const [sites, setSites] = useState<DbSite[]>([]);
   const [names, setNames] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
   const [logins, setLogins] = useState<Record<string, DbLogin>>({});
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await fetch('/api/php/databases', { credentials: 'include', cache: 'no-store' }).catch(() => null);
-    const data = (await res?.json().catch(() => null)) as { ok?: boolean; sites?: DbSite[]; error?: string } | null;
+  const load = useCallback(async (share = false) => {
+    // Last answer first (instant), then the fresh one.
+    const { cached, fresh } = getJsonFast<{ ok?: boolean; sites?: DbSite[]; error?: string }>('/api/php/databases', { share });
+    if (cached?.ok) {
+      setSites(cached.sites || []);
+      setLoading(false);
+    }
+    const data = await fresh.catch(() => null);
     if (data?.ok) setSites(data.sites || []);
     else setMessage({ type: 'err', text: data?.error || 'Could not load your databases.' });
     setLoading(false);
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(true);
   }, [load]);
 
   const create = async (site: DbSite, e: React.FormEvent) => {
@@ -186,9 +193,11 @@ export default function MySQLDatabasesPanel() {
       )}
 
       {loading ? (
+        !slowLoading ? null : (
         <p className="text-sm text-slate-500 flex items-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading…
         </p>
+        )
       ) : sites.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">
           <Database className="w-10 h-10 mx-auto text-slate-300" />

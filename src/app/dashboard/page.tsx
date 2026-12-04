@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import ClientDashboard, { ClientSession } from '@/components/client/ClientDashboard';
+import { clearFastData, prefetchJson, useSlowFlag } from '@/lib/fastData';
 
 const SESSION_KEY = 'fhh_auth_session';
 
@@ -11,9 +12,23 @@ export default function DashboardPage() {
   const router = useRouter();
   const [session, setSession] = useState<ClientSession | null>(null);
   const [checking, setChecking] = useState(true);
+  const slowCheck = useSlowFlag(checking || !session);
 
   useEffect(() => {
     let active = true;
+    // Speed: open the dashboard right away with the saved sign-in (the server check below still runs and wins:
+    // it updates the session or sends the visitor to /login/), and start loading website data in the background.
+    try {
+      const saved = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+      const parsed = saved ? (JSON.parse(saved) as ClientSession) : null;
+      if (parsed && parsed.email && parsed.email.toLowerCase() !== 'demo@freehostinghub.com') {
+        setSession(parsed);
+        setChecking(false);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    prefetchJson(['/api/sites', '/api/php']);
     (async () => {
       try {
         const res = await fetch('/api/auth/session', { cache: 'no-store', credentials: 'same-origin' });
@@ -65,6 +80,7 @@ export default function DashboardPage() {
 
   const handleSignOut = async () => {
     setSession(null);
+    clearFastData();
     try {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     } catch {
@@ -118,6 +134,8 @@ export default function DashboardPage() {
   };
 
   if (checking || !session) {
+    // Spinner only when the sign-in check is slow (slow network).
+    if (!slowCheck) return <div className="min-h-[calc(100vh-68px)] bg-grid-pattern" />;
     return (
       <div className="min-h-[calc(100vh-68px)] bg-grid-pattern flex items-center justify-center px-4">
         <div className="flex flex-col items-center gap-3 text-slate-600 dark:text-slate-300">

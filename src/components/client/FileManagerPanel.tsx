@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { goToDashboardSection } from '@/lib/dashboardNav';
+import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 
 /**
  * File Manager: one place for the files of every website the user has.
@@ -99,12 +100,14 @@ function postJson(url: string, body: unknown) {
 export default function FileManagerPanel() {
   const [sites, setSites] = useState<SiteOption[]>([]);
   const [sitesLoading, setSitesLoading] = useState(true);
+  const slowSitesLoading = useSlowFlag(sitesLoading);
   const [siteKey, setSiteKey] = useState('');
   const [path, setPath] = useState('');
   const [entries, setEntries] = useState<Entry[]>([]);
   const [staticAll, setStaticAll] = useState<{ path: string; size: number; uploadedAt: string }[]>([]);
   const [virtualDirs, setVirtualDirs] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const slowLoading = useSlowFlag(loading);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [editor, setEditor] = useState<{ path: string; content: string; original: string } | null>(null);
@@ -114,8 +117,8 @@ export default function FileManagerPanel() {
   // Websites (static + PHP)
   useEffect(() => {
     void (async () => {
-      const get = (u: string) => fetch(u, { credentials: 'include', cache: 'no-store' }).then((r) => r.json()).catch(() => ({}));
-      const [s, p] = await Promise.all([get('/api/sites'), get('/api/php')]);
+      const get = (u: string) => getJsonFast<{ sites?: unknown[] }>(u, { share: true }).fresh.catch(() => ({}));
+      const [s, p] = (await Promise.all([get('/api/sites'), get('/api/php')])) as { sites?: { id: string; host: string; url: string; status: string }[] }[];
       const list: SiteOption[] = [
         ...((s.sites || []) as { id: string; host: string; url: string; status: string }[])
           .filter((x) => x.status === 'active')
@@ -135,9 +138,15 @@ export default function FileManagerPanel() {
     if (!site) return;
     setLoading(true);
     if (site.kind === 'php') {
-      const data = await jsonOf<{ entries?: Entry[] }>(
-        await fetch(`/api/php/files?siteId=${encodeURIComponent(site.id)}&path=${encodeURIComponent(path)}`, { credentials: 'include', cache: 'no-store' }).catch(() => null),
+      // Last listing of this folder first (instant), then the fresh one.
+      const listing = getJsonFast<{ ok?: boolean; error?: string; entries?: Entry[] }>(
+        `/api/php/files?siteId=${encodeURIComponent(site.id)}&path=${encodeURIComponent(path)}`,
       );
+      if (listing.cached?.ok) {
+        setEntries(listing.cached.entries || []);
+        setLoading(false);
+      }
+      const data = (await listing.fresh.catch(() => null)) || { ok: false, error: 'Network error. Please try again.' };
       if (data.ok) setEntries(data.entries || []);
       else {
         setEntries([]);
@@ -384,9 +393,11 @@ export default function FileManagerPanel() {
       </div>
 
       {sitesLoading ? (
+        !slowSitesLoading ? null : (
         <p className="text-sm text-slate-500 flex items-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading…
         </p>
+        )
       ) : sites.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">
           <Folder className="w-10 h-10 mx-auto text-slate-300" />
@@ -494,9 +505,11 @@ export default function FileManagerPanel() {
             </nav>
 
             {loading ? (
+              !slowLoading ? null : (
               <p className="p-6 text-sm text-slate-500 flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" /> Loading files…
               </p>
+              )
             ) : shownEntries.length === 0 ? (
               <p className="p-8 text-sm text-slate-500 text-center">This folder is empty. Upload files or create a new file.</p>
             ) : (

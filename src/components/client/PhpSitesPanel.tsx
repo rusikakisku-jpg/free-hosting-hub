@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 import {
   CheckCircle2,
   Copy,
@@ -93,6 +94,7 @@ function CopyValue({ label, value, secret }: { label: string; value: string; sec
  */
 export default function PhpSitesPanel({ compact = false }: { compact?: boolean } = {}) {
   const [loading, setLoading] = useState(true);
+  const slowLoading = useSlowFlag(loading);
   const [info, setInfo] = useState<PhpListResponse>({});
   const [subdomain, setSubdomain] = useState('');
   const [extension, setExtension] = useState('');
@@ -103,14 +105,21 @@ export default function PhpSitesPanel({ compact = false }: { compact?: boolean }
   const [wpForm, setWpForm] = useState<{ siteId: string; title: string; adminUser: string; adminEmail: string } | null>(null);
   const [userEmail, setUserEmail] = useState('');
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch('/api/php', { credentials: 'include', cache: 'no-store' });
-      const data = (await res.json().catch(() => ({}))) as PhpListResponse;
+  const load = useCallback(async (share = false) => {
+    const apply = (data: PhpListResponse) => {
       setInfo(data);
       if (data.domains && data.domains.length > 0) {
         setExtension((prev) => (prev && data.domains!.includes(prev) ? prev : data.domains![0]));
       }
+    };
+    try {
+      // Last answer first (instant), then the fresh one; the first load shares a request already in progress.
+      const { cached, fresh } = getJsonFast<PhpListResponse>('/api/php', { share });
+      if (cached) {
+        apply(cached);
+        setLoading(false);
+      }
+      apply((await fresh) || {});
     } catch {
       setInfo({ ok: false, error: 'Could not load your PHP websites.' });
     } finally {
@@ -119,10 +128,9 @@ export default function PhpSitesPanel({ compact = false }: { compact?: boolean }
   }, []);
 
   useEffect(() => {
-    void load();
-    fetch('/api/auth/session', { credentials: 'include', cache: 'no-store' })
-      .then((r) => r.json())
-      .then((d: { user?: { email?: string } }) => setUserEmail(d?.user?.email || ''))
+    void load(true);
+    getJsonFast<{ user?: { email?: string } }>('/api/auth/session', { share: true })
+      .fresh.then((d) => setUserEmail(d?.user?.email || ''))
       .catch(() => undefined);
   }, [load]);
 
@@ -227,6 +235,8 @@ export default function PhpSitesPanel({ compact = false }: { compact?: boolean }
   };
 
   if (loading) {
+    // Spinner only when loading is slow (slow network); otherwise the list simply appears.
+    if (!slowLoading) return null;
     return (
       <div className="flex items-center gap-2 text-sm text-slate-500 py-10 justify-center">
         <Loader2 className="w-4 h-4 animate-spin" /> Loading PHP websites…
