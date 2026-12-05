@@ -43,6 +43,7 @@ import AdminHostingPanel from './AdminHostingPanel';
 import AdminStaticSitesPanel, { AdminStaticSitesIcon } from './AdminStaticSitesPanel';
 import AdminServersPanel, { AdminServersIcon } from './AdminServersPanel';
 import AdminPhpSitesPanel, { AdminPhpSitesIcon } from './AdminPhpSitesPanel';
+import AdminBlogSeoPanel from './AdminBlogSeoPanel';
 import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -1895,6 +1896,9 @@ export function AdminDashboard() {
               )}
             </div>
           )}
+
+          {/* Blogs CMS add-on: SEO fields per post, AdSense settings and approval checklist */}
+          {tab === 'blogs' && <AdminBlogSeoPanel editingPostId={editingBlog ? editingBlog.id : null} />}
 
           {/* TAB 7: PROFESSIONAL PLATFORM SETTINGS (SYNCED TO MAIN SITE) */}
           {tab === 'settings' && (

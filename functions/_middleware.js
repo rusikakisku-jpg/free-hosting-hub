@@ -4934,6 +4934,838 @@ async function handleStaticFileReadApi(request, env, url) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Blog: server-rendered pages for search engines and AdSense (main site only).
+//   /blogs/                      all posts (search ?q=, pages ?page=)
+//   /blogs/<slug>/               one post (old links /blogs/?post=<slug> redirect here)
+//   /blogs/category/<category>/  posts of one category
+//   /blogs/rss.xml               RSS feed
+//   /sitemap.xml                 the site's sitemap plus every published post
+//   /ads.txt                     from the AdSense publisher ID set in the admin console
+// Posts are written in the admin console (Blogs CMS, saved in blog_posts). SEO fields (meta title, description,
+// keywords, cover image) live in blog_seo, keyed by post id, so saving posts never erases them.
+// While no post is published in the database, /blogs/ keeps showing the original page.
+// ---------------------------------------------------------------------------
+
+const BLOG_SSR_ENABLED = true;
+const BLOG_SITE_NAME = 'Free Hosting Hub';
+const BLOG_PER_PAGE = 12;
+const BLOG_CACHE_MS = 30 * 1000;
+// Public pages that get the AdSense code (never login, dashboard or admin pages).
+const ADSENSE_PAGES = new Set(['/', '/free-hosting/', '/premium-hosting/', '/domain-checker/', '/about/', '/contact/', '/privacy/', '/terms/']);
+let blogSchemaReady = false;
+let blogCache = { at: 0, data: null };
+let adsenseCache = { at: 0, data: null };
+
+const BLOG_TW_COLORS = {
+  'indigo-500': '#6366f1', 'indigo-600': '#4f46e5', 'indigo-700': '#4338ca', 'blue-500': '#3b82f6', 'blue-600': '#2563eb', 'blue-700': '#1d4ed8',
+  'cyan-400': '#22d3ee', 'cyan-500': '#06b6d4', 'cyan-600': '#0891b2', 'sky-500': '#0ea5e9', 'sky-600': '#0284c7', 'teal-500': '#14b8a6',
+  'teal-600': '#0d9488', 'emerald-500': '#10b981', 'emerald-600': '#059669', 'green-500': '#22c55e', 'green-600': '#16a34a', 'lime-500': '#84cc16',
+  'yellow-500': '#eab308', 'amber-500': '#f59e0b', 'amber-600': '#d97706', 'orange-500': '#f97316', 'orange-600': '#ea580c', 'red-500': '#ef4444',
+  'red-600': '#dc2626', 'rose-500': '#f43f5e', 'rose-600': '#e11d48', 'pink-500': '#ec4899', 'pink-600': '#db2777', 'fuchsia-500': '#d946ef',
+  'fuchsia-600': '#c026d3', 'purple-500': '#a855f7', 'purple-600': '#9333ea', 'violet-500': '#8b5cf6', 'violet-600': '#7c3aed', 'slate-700': '#334155',
+  'slate-800': '#1e293b', 'slate-900': '#0f172a',
+};
+
+async function ensureBlogSeoSchema(db) {
+  if (blogSchemaReady) return;
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS blog_seo (post_id TEXT PRIMARY KEY, meta_title TEXT NOT NULL DEFAULT '', meta_description TEXT NOT NULL DEFAULT '', keywords TEXT NOT NULL DEFAULT '', cover_image TEXT NOT NULL DEFAULT '', cover_alt TEXT NOT NULL DEFAULT '', noindex INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
+    ),
+    db.prepare(
+      'CREATE TABLE IF NOT EXISTS blog_meta (post_id TEXT PRIMARY KEY, content_hash TEXT NOT NULL, first_published_at TEXT NOT NULL, modified_at TEXT NOT NULL)',
+    ),
+  ]);
+  blogSchemaReady = true;
+}
+
+function blogIsMainHost(host) {
+  return host === STATIC_MAIN_ROOT || host === `www.${STATIC_MAIN_ROOT}` || host.endsWith('.workers.dev') || host === 'localhost';
+}
+
+function blogSlugify(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+function blogPlainText(html) {
+  return String(html || '')
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function blogTrim(text, max) {
+  const t = String(text || '').trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max - 1);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20))}…`;
+}
+
+function blogGradientCss(gradient) {
+  const tokens = String(gradient || '').split(/\s+/);
+  const pick = (prefix) => {
+    const t = tokens.find((x) => x.startsWith(prefix));
+    return t ? BLOG_TW_COLORS[t.slice(prefix.length)] : undefined;
+  };
+  const from = pick('from-') || '#4f46e5';
+  const via = pick('via-') || '#2563eb';
+  const to = pick('to-') || '#06b6d4';
+  return `linear-gradient(135deg, ${from}, ${via}, ${to})`;
+}
+
+function blogDisplayDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+function blogSafeUrl(url) {
+  const u = String(url || '').trim();
+  return /^https:\/\/[^\s"'<>]+$/i.test(u) ? u : '';
+}
+
+async function blogHash(text) {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(text));
+  return toHex(new Uint8Array(digest));
+}
+
+/** Published posts with SEO fields and real dates (cached for a few seconds per isolate). */
+async function loadBlogData(env) {
+  if (blogCache.data && Date.now() - blogCache.at < BLOG_CACHE_MS) return blogCache.data;
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensureBlogSeoSchema(db);
+  const [rows, seoRows, metaRows] = await Promise.all([
+    db.prepare("SELECT * FROM blog_posts WHERE status = 'published' ORDER BY sort_order ASC, updated_at DESC").all(),
+    db.prepare('SELECT * FROM blog_seo').all(),
+    db.prepare('SELECT * FROM blog_meta').all(),
+  ]);
+  const seoById = new Map((seoRows.results || []).map((r) => [r.post_id, r]));
+  const metaById = new Map((metaRows.results || []).map((r) => [r.post_id, r]));
+  const now = new Date().toISOString();
+  const writes = [];
+  const posts = [];
+  const seenSlugs = new Set();
+  for (const r of rows.results || []) {
+    const slug = blogSlugify(r.slug) || blogSlugify(r.title);
+    if (!slug || seenSlugs.has(slug)) continue;
+    seenSlugs.add(slug);
+    const hash = await blogHash(`${r.title}\n${r.summary}\n${r.content_html}`);
+    let meta = metaById.get(r.id);
+    const parsed = Date.parse(String(r.published_at || ''));
+    const firstPublished = Number.isNaN(parsed) ? now : new Date(parsed).toISOString();
+    if (!meta) {
+      meta = { post_id: r.id, content_hash: hash, first_published_at: firstPublished, modified_at: firstPublished };
+      writes.push(db.prepare('INSERT OR IGNORE INTO blog_meta (post_id, content_hash, first_published_at, modified_at) VALUES (?, ?, ?, ?)').bind(r.id, hash, firstPublished, firstPublished));
+    } else if (meta.content_hash !== hash) {
+      meta = { ...meta, content_hash: hash, modified_at: now };
+      writes.push(db.prepare('UPDATE blog_meta SET content_hash = ?, modified_at = ? WHERE post_id = ?').bind(hash, now, r.id));
+    }
+    const seo = seoById.get(r.id) || {};
+    let steps = [];
+    try {
+      steps = r.steps_json ? JSON.parse(r.steps_json) : [];
+    } catch {
+      steps = [];
+    }
+    const text = blogPlainText(r.content_html);
+    const words = text ? text.split(' ').length : 0;
+    posts.push({
+      id: r.id,
+      slug,
+      title: String(r.title || 'Untitled'),
+      category: String(r.category || 'Guides'),
+      categorySlug: blogSlugify(r.category || 'Guides') || 'guides',
+      author: String(r.author || BLOG_SITE_NAME),
+      summary: String(r.summary || ''),
+      contentHtml: String(r.content_html || ''),
+      steps: Array.isArray(steps) ? steps.map(String) : [],
+      gradient: blogGradientCss(r.gradient),
+      words,
+      readTime: `${Math.max(1, Math.round(words / 200))} min read`,
+      publishedIso: meta.first_published_at,
+      modifiedIso: meta.modified_at,
+      metaTitle: String(seo.meta_title || ''),
+      metaDescription: String(seo.meta_description || ''),
+      keywords: String(seo.keywords || ''),
+      coverImage: blogSafeUrl(seo.cover_image),
+      coverAlt: String(seo.cover_alt || ''),
+      noindex: Number(seo.noindex || 0) === 1,
+    });
+  }
+  if (writes.length) {
+    try {
+      await db.batch(writes);
+    } catch {
+      // Dates are refreshed on the next load
+    }
+  }
+  posts.sort((a, b) => String(b.publishedIso).localeCompare(String(a.publishedIso)));
+  const data = { posts, bySlug: new Map(posts.map((p) => [p.slug, p])) };
+  blogCache = { at: Date.now(), data };
+  return data;
+}
+
+async function loadAdsenseSettings(env) {
+  if (adsenseCache.data && Date.now() - adsenseCache.at < BLOG_CACHE_MS) return adsenseCache.data;
+  let data = { publisherId: '', enabled: false };
+  try {
+    await ensureD1Schema(env.DB);
+    const saved = (await getKvJson(env.DB, 'adsense_settings')) || {};
+    const id = String(saved.publisherId || '').trim();
+    data = { publisherId: /^pub-\d{10,20}$/.test(id) ? id : '', enabled: Boolean(saved.enabled) };
+  } catch {
+    // No settings yet
+  }
+  adsenseCache = { at: Date.now(), data };
+  return data;
+}
+
+function adsenseScriptTag(adsense) {
+  if (!adsense || !adsense.enabled || !adsense.publisherId) return '';
+  return `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-${adsense.publisherId}" crossorigin="anonymous"></script>`;
+}
+
+/** Adds ids to h2/h3 headings (for the table of contents) and returns the list of headings. */
+function blogPrepareContent(html) {
+  const toc = [];
+  const used = new Set();
+  const out = String(html || '').replace(/<(h2|h3)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, (match, tag, attrs = '', inner) => {
+    const text = blogPlainText(inner);
+    if (!text) return match;
+    let id = blogSlugify(text) || `section-${toc.length + 1}`;
+    while (used.has(id)) id = `${id}-${toc.length + 1}`;
+    used.add(id);
+    toc.push({ id, text, level: tag.toLowerCase() === 'h2' ? 2 : 3 });
+    const cleanAttrs = String(attrs).replace(/\sid\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    return `<${tag}${cleanAttrs} id="${id}">${inner}</${tag}>`;
+  });
+  return { html: out, toc };
+}
+
+function blogJsonLd(obj) {
+  return `<script type="application/ld+json">${JSON.stringify(obj).replace(/</g, '\\u003c')}</script>`;
+}
+
+const BLOG_CSS = `
+:root{--bg:#f8fafc;--card:#fff;--text:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:#4f46e5;--brand2:#2563eb;--accent:#10b981;--soft:#eef2ff;--code:#0f172a}
+html.dark{--bg:#020617;--card:#0f172a;--text:#e2e8f0;--muted:#94a3b8;--line:#1e293b;--brand:#818cf8;--brand2:#60a5fa;--soft:#1e1b4b;--code:#020617}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.6;-webkit-font-smoothing:antialiased}
+a{color:var(--brand);text-decoration:none}a:hover{text-decoration:underline}
+img{max-width:100%;height:auto}
+.wrap{max-width:1180px;margin:0 auto;padding:0 20px}
+.skip{position:absolute;left:-999px}.skip:focus{left:12px;top:12px;background:#fff;padding:8px;z-index:9}
+header.site{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--card) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+header.site .wrap{display:flex;align-items:center;gap:16px;height:64px}
+.logo{display:flex;align-items:center;gap:10px;color:var(--text);font-weight:800;font-size:18px;letter-spacing:-.02em}.logo:hover{text-decoration:none}
+.logo small{display:block;font-size:10px;font-weight:700;letter-spacing:.12em;color:var(--accent);text-transform:uppercase}
+nav.main{display:flex;gap:4px;margin-left:auto;align-items:center}
+nav.main a{color:var(--muted);font-weight:600;font-size:14px;padding:8px 12px;border-radius:10px}nav.main a:hover,nav.main a.on{color:var(--text);background:var(--soft);text-decoration:none}
+.btn{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff!important;font-weight:700;font-size:14px;padding:10px 16px;border-radius:12px;border:0;cursor:pointer}.btn:hover{text-decoration:none;filter:brightness(1.08)}
+.ghost{background:transparent;border:1px solid var(--line);color:var(--text)!important}
+.theme{background:transparent;border:1px solid var(--line);color:var(--text);border-radius:10px;width:38px;height:38px;cursor:pointer;font-size:16px}
+@media(max-width:860px){nav.main a:not(.keep){display:none}}
+.logo span{white-space:nowrap}
+@media(max-width:520px){header.site .wrap{gap:8px}.logo{font-size:16px}.logo small{display:none}.logo svg{width:30px;height:30px}nav.main{gap:6px}nav.main a.on{display:none}.btn.keep{padding:8px 12px;font-size:13px}}
+.hero{background:radial-gradient(1200px 400px at 10% -10%,rgba(79,70,229,.18),transparent),radial-gradient(900px 300px at 90% 0,rgba(6,182,212,.16),transparent);border-bottom:1px solid var(--line)}
+.hero .wrap{padding:56px 20px 36px}
+.eyebrow{display:inline-flex;gap:8px;align-items:center;font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}
+h1.title{font-size:clamp(30px,4.6vw,50px);line-height:1.1;letter-spacing:-.03em;margin:12px 0 12px;font-weight:850}
+.lead{font-size:18px;color:var(--muted);max-width:720px;margin:0}
+.search{display:flex;gap:8px;margin-top:24px;max-width:560px}
+.search input{flex:1;min-width:0;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:12px;padding:12px 14px;font-size:15px;outline:none}.search input:focus{border-color:var(--brand)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{border:1px solid var(--line);background:var(--card);color:var(--muted);font-size:13px;font-weight:700;padding:7px 12px;border-radius:999px}.chip:hover,.chip.on{color:#fff;background:var(--brand);border-color:var(--brand);text-decoration:none}
+main{padding:36px 0 64px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}@media(max-width:980px){.grid{grid-template-columns:repeat(2,1fr)}}@media(max-width:640px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden;display:flex;flex-direction:column;transition:transform .18s,box-shadow .18s}
+.card:hover{transform:translateY(-3px);box-shadow:0 18px 40px -22px rgba(15,23,42,.35)}
+.cover{aspect-ratio:16/9;display:flex;align-items:flex-end;padding:16px;color:#fff;position:relative;background-size:cover;background-position:center}
+.cover .cat{background:rgba(15,23,42,.55);backdrop-filter:blur(6px);font-size:12px;font-weight:800;padding:5px 10px;border-radius:999px;position:relative}
+.cover .thumb{position:absolute;inset:0;display:flex;align-items:flex-end;padding:20px 22px;font-size:clamp(22px,2.4vw,30px);font-weight:850;line-height:1.1;letter-spacing:-.02em;text-shadow:0 2px 12px rgba(0,0,0,.18)}
+.cover .thumb small{display:block;margin-top:6px;font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;opacity:.85}
+.cover .thumb:before{content:'';position:absolute;right:-40px;top:-40px;width:180px;height:180px;border-radius:50%;background:rgba(255,255,255,.12)}
+.featured .cover .thumb{font-size:clamp(28px,3.4vw,42px);padding:30px 32px}
+.cover:hover{text-decoration:none}
+.card .body{padding:18px 18px 20px;display:flex;flex-direction:column;gap:8px;flex:1}
+.card h2,.card h3{font-size:19px;line-height:1.3;margin:0;letter-spacing:-.01em}.card h2 a,.card h3 a{color:var(--text)}
+.card p{margin:0;color:var(--muted);font-size:15px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted);margin-top:auto}
+.featured{display:grid;grid-template-columns:1.1fr 1fr;margin-bottom:28px}.featured .cover{aspect-ratio:auto;min-height:280px}
+.featured h2{font-size:clamp(22px,3vw,30px)}@media(max-width:820px){.featured{grid-template-columns:1fr}.featured .cover{min-height:200px}}
+.section-title{font-size:22px;margin:0 0 16px;letter-spacing:-.02em}
+.pager{display:flex;justify-content:center;gap:10px;margin-top:34px}
+.empty{background:var(--card);border:1px dashed var(--line);border-radius:20px;padding:40px;text-align:center;color:var(--muted)}
+.crumbs{font-size:14px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px}.crumbs a{color:var(--muted)}
+.post-head{max-width:820px}
+.post-cover{border-radius:24px;overflow:hidden;margin:26px 0 0;aspect-ratio:21/9;background-size:cover;background-position:center}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:40px;align-items:start}@media(max-width:1000px){.layout{grid-template-columns:1fr}}
+.aside{position:sticky;top:84px;display:flex;flex-direction:column;gap:18px}@media(max-width:1000px){.aside{position:static}}
+.box{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px}
+.box h2,.box h3{font-size:15px;margin:0 0 10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.toc ol{list-style:none;margin:0;padding:0;font-size:14px}.toc li{margin:6px 0}.toc li.l3{padding-left:14px}.toc a{color:var(--text)}
+.prose{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:clamp(20px,4vw,44px);font-size:18px;line-height:1.8}
+.prose>:first-child{margin-top:0}
+.prose h2{font-size:28px;line-height:1.25;margin:2em 0 .6em;letter-spacing:-.02em;scroll-margin-top:90px}
+.prose h3{font-size:22px;margin:1.6em 0 .5em;scroll-margin-top:90px}
+.prose p{margin:0 0 1.15em}.prose ul,.prose ol{padding-left:1.4em;margin:0 0 1.2em}.prose li{margin:.35em 0}
+.prose blockquote{margin:1.4em 0;padding:14px 20px;border-left:4px solid var(--brand);background:var(--soft);border-radius:0 14px 14px 0}
+.prose code{background:var(--soft);padding:2px 6px;border-radius:6px;font-size:.9em}
+.prose pre{background:var(--code);color:#e2e8f0;padding:18px;border-radius:14px;overflow:auto;font-size:14px;line-height:1.6}.prose pre code{background:none;padding:0;color:inherit}
+.prose table{width:100%;border-collapse:collapse;margin:1.2em 0;font-size:16px;display:block;overflow:auto}.prose th,.prose td{border:1px solid var(--line);padding:10px 12px;text-align:left}.prose th{background:var(--soft)}
+.prose img{border-radius:14px}.prose iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:14px}
+.steps{margin-top:28px}.steps ol{counter-reset:s;list-style:none;padding:0}.steps li{counter-increment:s;position:relative;padding:12px 14px 12px 54px;border:1px solid var(--line);border-radius:14px;margin:10px 0;background:var(--bg)}
+.steps li:before{content:counter(s);position:absolute;left:14px;top:11px;width:28px;height:28px;border-radius:50%;background:var(--brand);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:14px}
+.share{display:flex;flex-wrap:wrap;gap:8px}.share a,.share button{font-size:13px;font-weight:700;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+.cta{margin-top:30px;border-radius:24px;padding:28px;color:#fff;background:linear-gradient(135deg,#4f46e5,#2563eb 55%,#06b6d4)}
+.cta h2{margin:0 0 8px;font-size:24px}.cta p{margin:0 0 16px;opacity:.92}.cta .btn{background:#fff;color:#1e1b4b!important}
+.author{display:flex;gap:14px;align-items:center}.avatar{width:46px;height:46px;border-radius:50%;background:linear-gradient(135deg,#4f46e5,#06b6d4);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.navpn{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:26px}@media(max-width:640px){.navpn{grid-template-columns:1fr}}
+.navpn a{display:block;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;color:var(--text)}.navpn small{display:block;color:var(--muted);font-weight:700}
+footer.site{border-top:1px solid var(--line);background:var(--card);padding:36px 0;color:var(--muted);font-size:14px}
+footer.site .cols{display:flex;flex-wrap:wrap;gap:16px 28px;justify-content:space-between;align-items:center}footer.site nav{display:flex;flex-wrap:wrap;gap:10px 18px}footer.site a{color:var(--muted)}
+`;
+
+const BLOG_LOGO_SVG =
+  '<svg width="36" height="36" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4F46E5"/><stop offset="55%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#lg)"/><path d="M20 22C20 18.7 22.7 16 26 16H44C45.7 16 47 17.3 47 19C47 20.7 45.7 22 44 22H26V29H40C41.7 29 43 30.3 43 32C43 33.7 41.7 35 40 35H26V45C26 46.7 24.7 48 23 48C21.3 48 20 46.7 20 45V22Z" fill="#fff"/><circle cx="44" cy="43" r="5" fill="#10B981" stroke="#fff" stroke-width="2.5"/></svg>';
+
+function blogPage({ origin, title, description, keywords = '', canonical, robots = 'index, follow, max-image-preview:large', ogType = 'website', image = '', jsonLd = [], body, adsense, extraHead = '' }) {
+  const fullTitle = escapeHtml(title);
+  const desc = escapeHtml(description);
+  const ogImage = image ? `<meta property="og:image" content="${escapeHtml(image)}"><meta name="twitter:image" content="${escapeHtml(image)}">` : '';
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${fullTitle}</title>
+<meta name="description" content="${desc}">
+${keywords ? `<meta name="keywords" content="${escapeHtml(keywords)}">` : ''}
+<meta name="robots" content="${escapeHtml(robots)}">
+<link rel="canonical" href="${escapeHtml(canonical)}">
+<link rel="alternate" type="application/rss+xml" title="${BLOG_SITE_NAME} Blog" href="${origin}/blogs/rss.xml">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:site_name" content="${BLOG_SITE_NAME}">
+<meta property="og:type" content="${ogType}">
+<meta property="og:title" content="${fullTitle}">
+<meta property="og:description" content="${desc}">
+<meta property="og:url" content="${escapeHtml(canonical)}">
+<meta name="twitter:card" content="${image ? 'summary_large_image' : 'summary'}">
+<meta name="twitter:title" content="${fullTitle}">
+<meta name="twitter:description" content="${desc}">
+${ogImage}
+${extraHead}
+<script>try{var t=localStorage.getItem('fhh-theme');if(t==='dark'||(!t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}catch(e){}</script>
+<style>${BLOG_CSS}</style>
+${jsonLd.map(blogJsonLd).join('\n')}
+${adsenseScriptTag(adsense)}
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="site"><div class="wrap">
+<a class="logo" href="/" aria-label="${BLOG_SITE_NAME} home">${BLOG_LOGO_SVG}<span>${BLOG_SITE_NAME}<small>Free Web Hosting</small></span></a>
+<nav class="main" aria-label="Main">
+<a href="/">Home</a><a href="/free-hosting/">Free Hosting</a><a href="/premium-hosting/">Premium</a><a class="on keep" href="/blogs/">Blog</a><a href="/about/">About</a><a href="/contact/">Contact</a>
+<button class="theme" type="button" aria-label="Switch light or dark mode" onclick="var d=document.documentElement.classList.toggle('dark');try{localStorage.setItem('fhh-theme',d?'dark':'light')}catch(e){}">◐</button>
+<a class="btn keep" href="/login/">Get Started</a>
+</nav>
+</div></header>
+${body}
+<footer class="site"><div class="wrap cols">
+<div>© ${new Date().getUTCFullYear()} ${BLOG_SITE_NAME}. Free hosting for everyone.</div>
+<nav aria-label="Footer"><a href="/about/">About Us</a><a href="/contact/">Contact</a><a href="/privacy/">Privacy Policy</a><a href="/terms/">Terms of Service</a><a href="/abuse/">Report Abuse</a><a href="/blogs/rss.xml">RSS</a></nav>
+</div></footer>
+</body>
+</html>`;
+}
+
+function blogHtmlResponse(html, status = 200, { noStore = false } = {}) {
+  return new Response(html, {
+    status,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': noStore ? 'no-store' : 'public, max-age=60',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
+/** Removes anything unsafe from the post content (admin-written HTML) while the page is sent. */
+function blogSanitizeResponse(response) {
+  const scope = '[data-fhh-user-content]';
+  const dropAttr = (el) => {
+    for (const [name, value] of [...el.attributes]) {
+      const n = name.toLowerCase();
+      const v = String(value || '').trim().toLowerCase();
+      if (n.startsWith('on') || n === 'srcdoc' || n === 'formaction') el.removeAttribute(name);
+      else if ((n === 'href' || n === 'src' || n === 'xlink:href' || n === 'action') && (v.startsWith('javascript:') || v.startsWith('vbscript:') || (v.startsWith('data:') && !v.startsWith('data:image/')))) {
+        el.removeAttribute(name);
+      }
+    }
+  };
+  return new HTMLRewriter()
+    .on(`${scope} script, ${scope} style, ${scope} object, ${scope} embed, ${scope} form, ${scope} input, ${scope} button, ${scope} textarea, ${scope} select, ${scope} link, ${scope} meta, ${scope} base, ${scope} frame, ${scope} frameset, ${scope} svg`, {
+      element(el) {
+        el.remove();
+      },
+    })
+    .on(`${scope} iframe`, {
+      element(el) {
+        const src = String(el.getAttribute('src') || '');
+        if (!/^https:\/\/(www\.)?(youtube\.com|youtube-nocookie\.com)\/embed\/[\w-]+/i.test(src)) {
+          el.remove();
+          return;
+        }
+        el.setAttribute('loading', 'lazy');
+        el.setAttribute('allowfullscreen', '');
+        el.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      },
+    })
+    .on(`${scope} *`, { element: dropAttr })
+    .on(`${scope} a`, {
+      element(el) {
+        const href = String(el.getAttribute('href') || '');
+        if (/^https?:\/\//i.test(href) && !href.includes(STATIC_MAIN_ROOT)) el.setAttribute('rel', 'noopener noreferrer nofollow');
+      },
+    })
+    .on(`${scope} img`, {
+      element(el) {
+        if (!el.getAttribute('loading')) el.setAttribute('loading', 'lazy');
+        if (!el.getAttribute('alt')) el.setAttribute('alt', '');
+      },
+    })
+    .transform(response);
+}
+
+function blogCard(p, { headingTag = 'h3', featured = false } = {}) {
+  const cover = p.coverImage
+    ? `background-image:linear-gradient(180deg,transparent 40%,rgba(2,6,23,.55)),url('${escapeHtml(p.coverImage)}')`
+    : `background:${p.gradient}`;
+  return `<article class="card${featured ? ' featured' : ''}">
+<a class="cover" href="/blogs/${p.slug}/" style="${cover}" aria-label="${escapeHtml(p.title)}" tabindex="-1">${p.coverImage ? `<span class="cat">${escapeHtml(p.category)}</span>` : `<span class="thumb" aria-hidden="true"><span>${escapeHtml(p.category)}<small>${BLOG_SITE_NAME} Guide</small></span></span>`}</a>
+<div class="body">
+<${headingTag}><a href="/blogs/${p.slug}/">${escapeHtml(p.title)}</a></${headingTag}>
+<p>${escapeHtml(blogTrim(p.metaDescription || p.summary || blogPlainText(p.contentHtml), featured ? 220 : 140))}</p>
+<div class="meta"><span>${escapeHtml(p.author)}</span><span>${escapeHtml(blogDisplayDate(p.publishedIso))}</span><span>${escapeHtml(p.readTime)}</span></div>
+</div></article>`;
+}
+
+function renderBlogIndex({ origin, posts, allPosts, page, query, category, adsense }) {
+  const categories = [...new Map(allPosts.map((p) => [p.categorySlug, p.category])).entries()];
+  const totalPages = Math.max(1, Math.ceil(posts.length / BLOG_PER_PAGE));
+  const current = Math.min(Math.max(1, page), totalPages);
+  const slice = posts.slice((current - 1) * BLOG_PER_PAGE, current * BLOG_PER_PAGE);
+  const showFeatured = current === 1 && !query && slice.length > 0;
+  const featured = showFeatured ? slice[0] : null;
+  const rest = showFeatured ? slice.slice(1) : slice;
+  const base = category ? `/blogs/category/${category.slug}/` : '/blogs/';
+  const canonical = `${origin}${base}${current > 1 ? `?page=${current}` : ''}`;
+  const title = query
+    ? `Search results for "${query}" | ${BLOG_SITE_NAME} Blog`
+    : category
+      ? `${category.name} Articles & Guides | ${BLOG_SITE_NAME} Blog`
+      : `Web Hosting Guides, Tutorials & Tips | ${BLOG_SITE_NAME} Blog`;
+  const description = category
+    ? `Read ${category.name} guides and tutorials from ${BLOG_SITE_NAME}: practical, step-by-step help for building and hosting your website.`
+    : `Free web hosting guides, WordPress tutorials, domain and SSL help, and website tips from ${BLOG_SITE_NAME}. Learn to build and host your website for free.`;
+  const pageLink = (n) => `${base}?page=${n}${query ? `&q=${encodeURIComponent(query)}` : ''}`;
+  const body = `<section class="hero"><div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><span>›</span>${category ? `<a href="/blogs/">Blog</a><span>›</span><span>${escapeHtml(category.name)}</span>` : '<span>Blog</span>'}</nav>
+<span class="eyebrow">● ${BLOG_SITE_NAME} Blog</span>
+<h1 class="title">${escapeHtml(query ? `Search: ${query}` : category ? category.name : 'Guides to build & host your website')}</h1>
+<p class="lead">${escapeHtml(category ? `All ${category.name} articles, newest first.` : 'Step-by-step tutorials on free hosting, WordPress, domains, SSL, speed and security. Written for beginners, useful for pros.')}</p>
+<form class="search" action="/blogs/" method="get" role="search"><input type="search" name="q" value="${escapeHtml(query)}" placeholder="Search articles…" aria-label="Search articles"><button class="btn" type="submit">Search</button></form>
+<div class="chips"><a class="chip${!category && !query ? ' on' : ''}" href="/blogs/">All</a>${categories
+    .map(([slug, name]) => `<a class="chip${category && category.slug === slug ? ' on' : ''}" href="/blogs/category/${slug}/">${escapeHtml(name)}</a>`)
+    .join('')}</div>
+</div></section>
+<main id="content"><div class="wrap">
+${posts.length === 0 ? `<div class="empty"><h2>No articles found</h2><p>Try another search or <a href="/blogs/">see all articles</a>.</p></div>` : ''}
+${featured ? blogCard(featured, { headingTag: 'h2', featured: true }) : ''}
+${rest.length ? `${featured ? '<h2 class="section-title">Latest articles</h2>' : ''}<div class="grid">${rest.map((p) => blogCard(p)).join('')}</div>` : ''}
+${totalPages > 1 ? `<nav class="pager" aria-label="Pages">${current > 1 ? `<a class="btn ghost" rel="prev" href="${pageLink(current - 1)}">← Newer</a>` : ''}<span class="chip">Page ${current} of ${totalPages}</span>${current < totalPages ? `<a class="btn ghost" rel="next" href="${pageLink(current + 1)}">Older →</a>` : ''}</nav>` : ''}
+</div></main>`;
+  const jsonLd = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'Blog',
+      name: `${BLOG_SITE_NAME} Blog`,
+      url: `${origin}/blogs/`,
+      description,
+      publisher: { '@type': 'Organization', name: BLOG_SITE_NAME, url: `${origin}/`, logo: { '@type': 'ImageObject', url: `${origin}/favicon.svg` } },
+      blogPost: slice.map((p) => ({ '@type': 'BlogPosting', headline: p.title, url: `${origin}/blogs/${p.slug}/`, datePublished: p.publishedIso, dateModified: p.modifiedIso })),
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+        { '@type': 'ListItem', position: 2, name: 'Blog', item: `${origin}/blogs/` },
+        ...(category ? [{ '@type': 'ListItem', position: 3, name: category.name, item: `${origin}/blogs/category/${category.slug}/` }] : []),
+      ],
+    },
+  ];
+  return blogPage({
+    origin,
+    title,
+    description,
+    keywords: category ? `${category.name}, web hosting, free hosting, ${BLOG_SITE_NAME}` : 'free web hosting, wordpress hosting, free website, domain, ssl, hosting tutorials',
+    canonical,
+    robots: query ? 'noindex, follow' : 'index, follow, max-image-preview:large',
+    jsonLd,
+    body,
+    adsense,
+  });
+}
+
+function renderBlogPost({ origin, post, allPosts, adsense }) {
+  const { html: contentHtml, toc } = blogPrepareContent(post.contentHtml);
+  const url = `${origin}/blogs/${post.slug}/`;
+  const title = post.metaTitle || `${post.title} | ${BLOG_SITE_NAME}`;
+  const description = blogTrim(post.metaDescription || post.summary || blogPlainText(post.contentHtml), 160);
+  const plainContent = blogPlainText(post.contentHtml);
+  const showSteps = post.steps.length > 0 && !plainContent.includes(blogPlainText(post.steps[0]).slice(0, 40));
+  const idx = allPosts.findIndex((p) => p.slug === post.slug);
+  const newer = idx > 0 ? allPosts[idx - 1] : null;
+  const older = idx >= 0 && idx < allPosts.length - 1 ? allPosts[idx + 1] : null;
+  const related = [
+    ...allPosts.filter((p) => p.slug !== post.slug && p.categorySlug === post.categorySlug),
+    ...allPosts.filter((p) => p.slug !== post.slug && p.categorySlug !== post.categorySlug),
+  ].slice(0, 3);
+  const shareText = encodeURIComponent(post.title);
+  const shareUrl = encodeURIComponent(url);
+  const initials = post.author.split(/\s+/).map((w) => w[0] || '').join('').slice(0, 2).toUpperCase() || 'FH';
+  const coverStyle = post.coverImage ? `background-image:url('${escapeHtml(post.coverImage)}')` : `background:${post.gradient}`;
+  const body = `<section class="hero"><div class="wrap"><div class="post-head">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><span>›</span><a href="/blogs/">Blog</a><span>›</span><a href="/blogs/category/${post.categorySlug}/">${escapeHtml(post.category)}</a></nav>
+<span class="eyebrow" style="margin-top:14px">● ${escapeHtml(post.category)}</span>
+<h1 class="title">${escapeHtml(post.title)}</h1>
+${post.summary ? `<p class="lead">${escapeHtml(post.summary)}</p>` : ''}
+<div class="meta" style="margin-top:18px"><span>By <strong>${escapeHtml(post.author)}</strong></span><span>Published <time datetime="${escapeHtml(post.publishedIso)}">${escapeHtml(blogDisplayDate(post.publishedIso))}</time></span>${
+    post.modifiedIso && blogDisplayDate(post.modifiedIso) !== blogDisplayDate(post.publishedIso)
+      ? `<span>Updated <time datetime="${escapeHtml(post.modifiedIso)}">${escapeHtml(blogDisplayDate(post.modifiedIso))}</time></span>`
+      : ''
+  }<span>${escapeHtml(post.readTime)}</span></div>
+</div>
+${post.coverImage ? `<div class="post-cover" style="${coverStyle}" role="img" aria-label="${escapeHtml(post.coverAlt || post.title)}"></div>` : ''}
+</div></section>
+<main id="content"><div class="wrap layout">
+<article>
+<div class="prose" data-fhh-user-content>${contentHtml}${
+    showSteps ? `<div class="steps"><h2 id="steps">Step-by-step</h2><ol>${post.steps.map((s) => `<li>${escapeHtml(blogPlainText(s))}</li>`).join('')}</ol></div>` : ''
+  }</div>
+<section class="cta" aria-label="Start hosting"><h2>Host your website free on ${BLOG_SITE_NAME}</h2><p>Free subdomain, free SSL, 1-click WordPress and a fast global network. No credit card needed.</p><a class="btn" href="/login/">Create your free website →</a></section>
+<div class="box" style="margin-top:26px"><div class="author"><span class="avatar" aria-hidden="true">${escapeHtml(initials)}</span><div><strong>${escapeHtml(post.author)}</strong><div style="color:var(--muted);font-size:14px">Writes guides for ${BLOG_SITE_NAME} on hosting, WordPress and building websites.</div></div></div></div>
+${newer || older ? `<nav class="navpn" aria-label="More articles">${older ? `<a href="/blogs/${older.slug}/" rel="prev"><small>← Previous</small>${escapeHtml(older.title)}</a>` : '<span></span>'}${newer ? `<a href="/blogs/${newer.slug}/" rel="next" style="text-align:right"><small>Next →</small>${escapeHtml(newer.title)}</a>` : ''}</nav>` : ''}
+</article>
+<aside class="aside">
+${toc.length >= 2 ? `<nav class="box toc" aria-label="Table of contents"><h2>On this page</h2><ol>${toc.map((t) => `<li class="l${t.level}"><a href="#${t.id}">${escapeHtml(t.text)}</a></li>`).join('')}</ol></nav>` : ''}
+<div class="box"><h2>Share</h2><div class="share">
+<a href="https://wa.me/?text=${shareText}%20${shareUrl}" target="_blank" rel="noopener nofollow">WhatsApp</a>
+<a href="https://twitter.com/intent/tweet?text=${shareText}&url=${shareUrl}" target="_blank" rel="noopener nofollow">X</a>
+<a href="https://www.facebook.com/sharer/sharer.php?u=${shareUrl}" target="_blank" rel="noopener nofollow">Facebook</a>
+<a href="https://www.linkedin.com/sharing/share-offsite/?url=${shareUrl}" target="_blank" rel="noopener nofollow">LinkedIn</a>
+<button type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText(location.href);this.textContent='Copied!'">Copy link</button>
+</div></div>
+${related.length ? `<div class="box"><h2>Related articles</h2>${related.map((p) => `<p style="margin:0 0 12px"><a href="/blogs/${p.slug}/" style="color:var(--text);font-weight:700">${escapeHtml(p.title)}</a><br><span style="font-size:13px;color:var(--muted)">${escapeHtml(p.readTime)}</span></p>`).join('')}</div>` : ''}
+</aside>
+</div></main>`;
+  const jsonLd = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'BlogPosting',
+      mainEntityOfPage: { '@type': 'WebPage', '@id': url },
+      headline: blogTrim(post.title, 110),
+      description,
+      ...(post.coverImage ? { image: [post.coverImage] } : {}),
+      datePublished: post.publishedIso,
+      dateModified: post.modifiedIso || post.publishedIso,
+      author: { '@type': 'Person', name: post.author },
+      publisher: { '@type': 'Organization', name: BLOG_SITE_NAME, url: `${origin}/`, logo: { '@type': 'ImageObject', url: `${origin}/favicon.svg` } },
+      articleSection: post.category,
+      ...(post.keywords ? { keywords: post.keywords } : {}),
+      wordCount: post.words,
+      url,
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+        { '@type': 'ListItem', position: 2, name: 'Blog', item: `${origin}/blogs/` },
+        { '@type': 'ListItem', position: 3, name: post.category, item: `${origin}/blogs/category/${post.categorySlug}/` },
+        { '@type': 'ListItem', position: 4, name: post.title, item: url },
+      ],
+    },
+  ];
+  const extraHead = `<meta property="article:published_time" content="${escapeHtml(post.publishedIso)}"><meta property="article:modified_time" content="${escapeHtml(post.modifiedIso || post.publishedIso)}"><meta property="article:section" content="${escapeHtml(post.category)}"><meta name="author" content="${escapeHtml(post.author)}">`;
+  return blogPage({
+    origin,
+    title,
+    description,
+    keywords: post.keywords,
+    canonical: url,
+    robots: post.noindex ? 'noindex, follow' : 'index, follow, max-image-preview:large',
+    ogType: 'article',
+    image: post.coverImage,
+    jsonLd,
+    body,
+    adsense,
+    extraHead,
+  });
+}
+
+function renderBlogNotFound(origin, adsense) {
+  return blogPage({
+    origin,
+    title: `Article not found | ${BLOG_SITE_NAME} Blog`,
+    description: 'This article does not exist or was moved.',
+    canonical: `${origin}/blogs/`,
+    robots: 'noindex, follow',
+    body: `<main id="content"><div class="wrap"><div class="empty" style="margin-top:40px"><h1>Article not found</h1><p>This article does not exist or was moved.</p><p><a class="btn" href="/blogs/">See all articles</a></p></div></div></main>`,
+    adsense,
+  });
+}
+
+function blogXmlEscape(value) {
+  return escapeHtml(value);
+}
+
+async function serveBlogSitemap(request, env, url) {
+  const base = await env.ASSETS.fetch(new Request(new URL('/sitemap.xml', url.origin).toString(), request));
+  let xml = base.ok ? await base.text() : '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n</urlset>';
+  try {
+    const { posts } = await loadBlogData(env);
+    const visible = posts.filter((p) => !p.noindex);
+    if (visible.length) {
+      const origin = `https://${STATIC_MAIN_ROOT}`;
+      const cats = [...new Set(visible.map((p) => p.categorySlug))];
+      const extra = [
+        ...visible.map((p) => `  <url><loc>${origin}/blogs/${p.slug}/</loc><lastmod>${blogXmlEscape((p.modifiedIso || p.publishedIso).slice(0, 10))}</lastmod><priority>0.7</priority></url>`),
+        ...cats.map((c) => `  <url><loc>${origin}/blogs/category/${c}/</loc><priority>0.5</priority></url>`),
+      ].join('\n');
+      xml = xml.replace('</urlset>', `${extra}\n</urlset>`);
+    }
+  } catch {
+    // Database not ready: the static sitemap is still served
+  }
+  return new Response(xml, { headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+}
+
+async function serveBlogRss(env, origin) {
+  const { posts } = await loadBlogData(env);
+  const items = posts
+    .filter((p) => !p.noindex)
+    .slice(0, 30)
+    .map(
+      (p) => `<item><title>${blogXmlEscape(p.title)}</title><link>${origin}/blogs/${p.slug}/</link><guid isPermaLink="true">${origin}/blogs/${p.slug}/</guid><pubDate>${new Date(p.publishedIso).toUTCString()}</pubDate><category>${blogXmlEscape(p.category)}</category><description>${blogXmlEscape(blogTrim(p.metaDescription || p.summary || blogPlainText(p.contentHtml), 300))}</description></item>`,
+    )
+    .join('');
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>${BLOG_SITE_NAME} Blog</title><link>${origin}/blogs/</link><description>Free web hosting guides and tutorials.</description><language>en</language>${items}</channel></rss>`;
+  return new Response(xml, { headers: { 'content-type': 'application/rss+xml; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+}
+
+/** Admin console: SEO fields per post and AdSense settings (setup host + admin cookie only). */
+async function handleAdminBlogSeoApi(request, env, url) {
+  const adminPayload = await verifyAdminCookie(request, env);
+  if (!adminPayload) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'D1 database binding (DB) not attached yet.' }, 503);
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensureBlogSeoSchema(db);
+
+  if (request.method === 'GET' && url.pathname === '/api/admin/blog-seo') {
+    const [rows, seoRows, adsense] = await Promise.all([
+      db.prepare('SELECT id, slug, title, status, summary, category, content_html FROM blog_posts ORDER BY sort_order ASC').all(),
+      db.prepare('SELECT * FROM blog_seo').all(),
+      getKvJson(db, 'adsense_settings').catch(() => null),
+    ]);
+    const seoById = new Map((seoRows.results || []).map((r) => [r.post_id, r]));
+    const posts = (rows.results || []).map((r) => {
+      const text = blogPlainText(r.content_html);
+      const s = seoById.get(r.id) || {};
+      return {
+        id: r.id,
+        slug: blogSlugify(r.slug),
+        title: r.title,
+        status: r.status,
+        category: r.category,
+        summary: r.summary,
+        words: text ? text.split(' ').length : 0,
+        headings: (String(r.content_html || '').match(/<h2[\s>]/gi) || []).length,
+        images: (String(r.content_html || '').match(/<img[\s>]/gi) || []).length,
+        url: `https://${STATIC_MAIN_ROOT}/blogs/${blogSlugify(r.slug)}/`,
+        seo: {
+          metaTitle: s.meta_title || '',
+          metaDescription: s.meta_description || '',
+          keywords: s.keywords || '',
+          coverImage: s.cover_image || '',
+          coverAlt: s.cover_alt || '',
+          noindex: Number(s.noindex || 0) === 1,
+        },
+      };
+    });
+    return jsonResponse({
+      ok: true,
+      posts,
+      adsense: { publisherId: String(adsense?.publisherId || ''), enabled: Boolean(adsense?.enabled) },
+      site: `https://${STATIC_MAIN_ROOT}`,
+    });
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+
+  if (url.pathname === '/api/admin/blog-seo') {
+    const postId = String(body.postId || '');
+    const exists = await db.prepare('SELECT id FROM blog_posts WHERE id = ?').bind(postId).first();
+    if (!exists) return jsonResponse({ ok: false, error: 'Save the post first, then add its SEO details.' }, 404);
+    const metaTitle = String(body.metaTitle || '').trim().slice(0, 120);
+    const metaDescription = String(body.metaDescription || '').trim().slice(0, 320);
+    const keywords = String(body.keywords || '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean)
+      .slice(0, 15)
+      .join(', ')
+      .slice(0, 400);
+    const coverImage = String(body.coverImage || '').trim();
+    if (coverImage && !blogSafeUrl(coverImage)) return jsonResponse({ ok: false, error: 'Cover image must be an https:// link.' }, 400);
+    const coverAlt = String(body.coverAlt || '').trim().slice(0, 200);
+    await db
+      .prepare(
+        'INSERT INTO blog_seo (post_id, meta_title, meta_description, keywords, cover_image, cover_alt, noindex, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(post_id) DO UPDATE SET meta_title = excluded.meta_title, meta_description = excluded.meta_description, keywords = excluded.keywords, cover_image = excluded.cover_image, cover_alt = excluded.cover_alt, noindex = excluded.noindex, updated_at = excluded.updated_at',
+      )
+      .bind(postId, metaTitle, metaDescription, keywords, coverImage, coverAlt, body.noindex ? 1 : 0, new Date().toISOString())
+      .run();
+    blogCache = { at: 0, data: null };
+    return jsonResponse({ ok: true });
+  }
+
+  if (url.pathname === '/api/admin/adsense') {
+    const raw = String(body.publisherId || '').trim().replace(/^ca-/, '');
+    if (raw && !/^pub-\d{10,20}$/.test(raw)) {
+      return jsonResponse({ ok: false, error: 'Publisher ID looks like pub-1234567890123456 (from AdSense → Account → Settings).' }, 400);
+    }
+    await setKvJson(db, 'adsense_settings', { publisherId: raw, enabled: Boolean(body.enabled && raw), updatedAt: new Date().toISOString() });
+    adsenseCache = { at: 0, data: null };
+    return jsonResponse({ ok: true });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** Blog pages, sitemap, ads.txt and the AdSense code on public pages. Returns null when not handled. */
+async function maybeServeBlog(request, env, url, host) {
+  if (!BLOG_SSR_ENABLED) return null;
+  if (url.pathname === '/api/admin/blog-seo' || url.pathname === '/api/admin/adsense') {
+    if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+    return handleAdminBlogSeoApi(request, env, url);
+  }
+  if (!blogIsMainHost(host) || !env.DB || (request.method !== 'GET' && request.method !== 'HEAD')) return null;
+  const origin = `https://${host === 'localhost' || host.endsWith('.workers.dev') ? host : STATIC_MAIN_ROOT}`;
+  const path = url.pathname;
+
+  if (path === '/ads.txt') {
+    const adsense = await loadAdsenseSettings(env);
+    if (!adsense.publisherId) return null;
+    return new Response(`google.com, ${adsense.publisherId}, DIRECT, f08c47fec0942fa0\n`, {
+      headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' },
+    });
+  }
+  if (path === '/sitemap.xml') return serveBlogSitemap(request, env, url);
+
+  // AdSense code on the public marketing pages (only when switched on in the admin console).
+  const pagePath = path.endsWith('/') ? path : `${path}/`;
+  if (ADSENSE_PAGES.has(pagePath) && !/\.[a-z0-9]+$/i.test(path)) {
+    const adsense = await loadAdsenseSettings(env);
+    if (!adsense.enabled || !adsense.publisherId) return null;
+    const page = await env.ASSETS.fetch(request);
+    if (!page.ok || !String(page.headers.get('content-type') || '').includes('text/html')) return page;
+    const tag = adsenseScriptTag(adsense);
+    return new HTMLRewriter()
+      .on('head', {
+        element(el) {
+          el.append(tag, { html: true });
+        },
+      })
+      .transform(new Response(page.body, page));
+  }
+
+  if (path !== '/blogs' && !path.startsWith('/blogs/')) return null;
+  if (path === '/blogs/rss.xml') {
+    const { posts } = await loadBlogData(env);
+    if (!posts.length) return null;
+    return serveBlogRss(env, origin);
+  }
+  if (/\.[a-z0-9]+$/i.test(path)) return null; // build files of the original page
+
+  let data;
+  try {
+    data = await loadBlogData(env);
+  } catch {
+    return null; // database problem: keep the original page
+  }
+  if (!data.posts.length) return null; // nothing published in the database yet: original page
+  const adsense = await loadAdsenseSettings(env);
+
+  if (path === '/blogs' || path === '/blogs/') {
+    const legacy = blogSlugify(url.searchParams.get('post'));
+    if (legacy) {
+      const target = data.bySlug.has(legacy) ? `/blogs/${legacy}/` : '/blogs/';
+      return Response.redirect(`${url.origin}${target}`, 301);
+    }
+    if (path === '/blogs') return Response.redirect(`${url.origin}/blogs/${url.search}`, 301);
+    const query = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+    const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+    const needle = query.toLowerCase();
+    const posts = needle
+      ? data.posts.filter((p) => `${p.title} ${p.summary} ${p.category} ${p.keywords} ${blogPlainText(p.contentHtml)}`.toLowerCase().includes(needle))
+      : data.posts;
+    return blogHtmlResponse(renderBlogIndex({ origin, posts, allPosts: data.posts, page, query, category: null, adsense }), 200, { noStore: Boolean(query) });
+  }
+
+  const catMatch = path.match(/^\/blogs\/category\/([a-z0-9-]+)\/?$/);
+  if (catMatch) {
+    if (!path.endsWith('/')) return Response.redirect(`${url.origin}${path}/${url.search}`, 301);
+    const posts = data.posts.filter((p) => p.categorySlug === catMatch[1]);
+    if (!posts.length) return blogHtmlResponse(renderBlogNotFound(origin, adsense), 404);
+    const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+    return blogHtmlResponse(
+      renderBlogIndex({ origin, posts, allPosts: data.posts, page, query: '', category: { slug: catMatch[1], name: posts[0].category }, adsense }),
+    );
+  }
+
+  const postMatch = path.match(/^\/blogs\/([a-z0-9-]+)\/?$/);
+  if (postMatch) {
+    const post = data.bySlug.get(postMatch[1]);
+    if (!post) return blogHtmlResponse(renderBlogNotFound(origin, adsense), 404);
+    if (!path.endsWith('/')) return Response.redirect(`${url.origin}${path}/`, 301);
+    return blogSanitizeResponse(blogHtmlResponse(renderBlogPost({ origin, post, allPosts: data.posts, adsense })));
+  }
+
+  return blogHtmlResponse(renderBlogNotFound(origin, adsense), 404);
+}
+
 export async function onRequest(context) {
   const { request, env, next } = context;
   const url = new URL(request.url);
@@ -4941,6 +5773,9 @@ export async function onRequest(context) {
   // Static website hosting: user sites on STATIC_SITE_DOMAINS and their connected custom domains.
   const staticSiteResponse = await maybeServeStaticSite(request, env, url, host);
   if (staticSiteResponse) return staticSiteResponse;
+  // Blog (server-rendered, SEO), sitemap.xml, ads.txt, AdSense code and the admin blog SEO API.
+  const blogResponse = await maybeServeBlog(request, env, url, host);
+  if (blogResponse) return blogResponse;
   const isAdminPath =
     url.pathname === '/admin' ||
     url.pathname.startsWith('/admin/') ||
