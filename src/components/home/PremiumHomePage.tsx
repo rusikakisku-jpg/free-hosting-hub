@@ -25,6 +25,7 @@ import {
 import { FaqAccordion } from '@/components/FaqAccordion';
 import { RevealOnScroll } from '@/components/RevealOnScroll';
 import { staticHosting } from '@/config/staticHosting';
+import { TECH_LOGOS } from '@/components/home/techLogos';
 
 /**
  * Premium homepage design for the free STATIC hosting offer.
@@ -299,9 +300,16 @@ export default function PremiumHomePage() {
                 {[...techStack, ...techStack].map((t, i) => (
                   <span
                     key={`${t}-${i}`}
-                    className="mx-1.5 shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-white/10 bg-white/[0.03] text-sm font-semibold text-slate-300"
+                    className="mx-1.5 shrink-0 inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border border-white/10 bg-white/[0.03] text-sm font-semibold text-slate-300"
                   >
-                    <FileCode2 className="w-4 h-4 text-indigo-300" /> {t}
+                    {TECH_LOGOS[t] ? (
+                      <svg role="img" aria-label={`${t} logo`} viewBox="0 0 24 24" className="w-6 h-6 shrink-0" fill={TECH_LOGOS[t].color}>
+                        <path d={TECH_LOGOS[t].path} />
+                      </svg>
+                    ) : (
+                      <FileCode2 className="w-4 h-4 text-indigo-300" />
+                    )}{' '}
+                    {t}
                   </span>
                 ))}
               </div>

@@ -27,6 +27,7 @@ const SHOW_READ_TIME = false;
 const SHOW_READ_COUNTS = false;
 const SHOW_CATEGORY_COUNTS = false;
 const SHOW_BACK_BUTTON = false;
+const SHOW_COPY_LINK = false;
 
 // Post colours are Tailwind names (e.g. "from-cyan-600 via-sky-600 to-indigo-600") that may not exist in the built CSS
 // (they are stored as data), so thumbnails and headers paint them with an inline gradient instead.
@@ -204,6 +205,7 @@ export default function BlogsPage() {
                     </button>
                     )}
 
+                    {SHOW_COPY_LINK && (
                     <button
                       type="button"
                       onClick={() => copyArticleUrl(activeArticle.slug)}
@@ -212,6 +214,7 @@ export default function BlogsPage() {
                       {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Link2 className="w-3.5 h-3.5 text-indigo-500" />}
                       {copiedLink ? 'Link Copied' : 'Copy Post Link'}
                     </button>
+                    )}
                   </div>
 
                   <article className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
@@ -321,7 +324,18 @@ export default function BlogsPage() {
                     </div>
                   )}
 
-                  {filtered.length === 0 ? (
+                  {publishedPosts.length === 0 ? (
+                    <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-3">
+                      <BookOpen className="w-10 h-10 mx-auto text-indigo-500" />
+                      <p className="text-lg font-extrabold text-slate-900 dark:text-white">New guides are on the way</p>
+                      <p className="text-sm text-slate-500 max-w-md mx-auto">
+                        We are writing step-by-step guides on free hosting, WordPress, domains and SSL. Check back soon.
+                      </p>
+                      <Link href="/free-hosting/" className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold">
+                        Start your free website <ArrowRight className="w-4 h-4" />
+                      </Link>
+                    </div>
+                  ) : filtered.length === 0 ? (
                     <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-3">
                       <p className="text-base font-bold text-slate-900 dark:text-white">No blog posts matched your search.</p>
                       <p className="text-sm text-slate-500">Try a different keyword or select another category from the sidebar.</p>
@@ -510,6 +524,7 @@ export default function BlogsPage() {
                 </div>
               </div>
 
+              {recentBlogs.length > 0 && (
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-4">
                 <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
                   <Clock className="w-4 h-4 text-cyan-500" />
@@ -548,7 +563,9 @@ export default function BlogsPage() {
                   ))}
                 </div>
               </div>
+              )}
 
+              {popularBlogs.length > 0 && (
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-4">
                 <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
                   <Flame className="w-4 h-4 text-amber-500" />
@@ -585,6 +602,7 @@ export default function BlogsPage() {
                   ))}
                 </div>
               </div>
+              )}
             </aside>
           </div>
         </div>

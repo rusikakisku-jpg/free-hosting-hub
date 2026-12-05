@@ -87,6 +87,22 @@ export interface LiveSiteStore {
 }
 
 const STORAGE_KEY = 'fhh_live_site_store_v1';
+
+/**
+ * Demo blog posts (short placeholder articles generated from kbArticles) are switched off: the blog only shows posts
+ * written in the admin Blogs CMS. Saved copies of the untouched demo posts (browser cache) are filtered out too;
+ * a demo post that the admin has edited counts as a real post and is kept.
+ */
+const INCLUDE_DEMO_BLOG_POSTS = false;
+
+function demoBlogHtml(summary: string, steps: string[]): string {
+  return `<p>${summary}</p><h3>Step-by-Step Guide</h3><ol>${steps.map((st) => `<li>${st}</li>`).join('')}</ol>`;
+}
+
+function isUntouchedDemoBlogPost(post: { slug?: unknown; title?: unknown; contentHtml?: unknown }): boolean {
+  const demo = kbArticles.find((a) => a.slug === post.slug);
+  return Boolean(demo && post.title === demo.title && post.contentHtml === demoBlogHtml(demo.summary, demo.steps));
+}
 const UPDATE_EVENT = 'fhh-store-updated';
 
 const blogGradients = [
@@ -178,7 +194,7 @@ export const defaultSiteStore: LiveSiteStore = {
     autoSsl: true,
     softaculous: true,
   })),
-  blogs: kbArticles.map((article, idx) => ({
+  blogs: (INCLUDE_DEMO_BLOG_POSTS ? kbArticles : []).map((article, idx) => ({
     id: `post-${idx + 1}`,
     slug: article.slug,
     category: article.category,
@@ -230,6 +246,7 @@ function normalizeBlogs(rawBlogs: unknown): ManagedBlogPost[] {
   if (!Array.isArray(rawBlogs) || rawBlogs.length === 0) return defaultSiteStore.blogs;
   return rawBlogs
     .filter((item): item is Partial<ManagedBlogPost> => Boolean(item && typeof item === 'object'))
+    .filter((item) => INCLUDE_DEMO_BLOG_POSTS || !isUntouchedDemoBlogPost(item))
     .map((b, idx) => ({
       id: typeof b.id === 'string' && b.id ? b.id : `post-${idx + 1}`,
       slug: typeof b.slug === 'string' && b.slug ? b.slug : `post-${idx + 1}`,
