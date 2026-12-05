@@ -67,6 +67,7 @@ import HostingCenterPanel from '@/components/client/HostingCenterPanel';
 import DomainsManagerPanel from '@/components/client/DomainsManagerPanel';
 import MySQLDatabasesPanel from '@/components/client/MySQLDatabasesPanel';
 import FileManagerPanel from '@/components/client/FileManagerPanel';
+import PlansPanel from '@/components/client/PlansPanel';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 import { useTheme } from '@/components/ThemeProvider';
 import type { AdminTicket } from '@/components/admin/adminData';
@@ -246,6 +247,13 @@ const SHOW_LEGACY_DOMAINS_UI = false;
  */
 const SHOW_LEGACY_DATABASES_UI = false;
 const SHOW_LEGACY_FILE_MANAGER_UI = false;
+
+/**
+ * Plans are chosen for each website (Create Website wizard), so the account has no subscription plan.
+ * The original Plans page (USD prices, "Current Active Plan") and the account plan chip are kept switched off.
+ */
+const SHOW_LEGACY_PLANS_UI = false;
+const SHOW_ACCOUNT_PLAN_CHIP = false;
 
 /**
  * These sections load their own real hosting data and do not use the dashboard workspace, so they open right away
@@ -1837,7 +1845,7 @@ export default function ClientDashboard({
               className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 transition-colors"
             >
               <Crown className="w-3.5 h-3.5" />
-              {session.plan}
+              {SHOW_ACCOUNT_PLAN_CHIP ? session.plan : 'Plans'}
             </button>
             {themeMounted && (
               <button
@@ -3582,7 +3590,8 @@ export default function ClientDashboard({
               )}
 
               {/* DEDICATED PLANS TAB */}
-              {activeTab === 'plans' && (
+              {activeTab === 'plans' && !SHOW_LEGACY_PLANS_UI && <PlansPanel />}
+              {activeTab === 'plans' && SHOW_LEGACY_PLANS_UI && (
                 <div className="space-y-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>

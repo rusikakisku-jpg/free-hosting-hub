@@ -29,8 +29,8 @@ export const WEBSITE_PLANS: WebsitePlan[] = [
     name: 'Starter',
     price: '₹49',
     period: 'per month',
-    tagline: 'More websites and faster NVMe storage.',
-    features: ['3 websites', '10 GB NVMe storage', '5 MySQL databases', 'Daily backups', 'Never paused for inactivity'],
+    tagline: 'More websites and more storage.',
+    features: ['3 websites', '10 GB storage', '5 MySQL databases', 'Daily backups', 'Never paused for inactivity'],
     available: false,
   },
   {
@@ -39,7 +39,7 @@ export const WEBSITE_PLANS: WebsitePlan[] = [
     price: '₹99',
     period: 'per month',
     tagline: 'For growing businesses and many projects.',
-    features: ['10 websites', '30 GB NVMe storage', 'Unlimited databases', '30-day backups', 'Priority support'],
+    features: ['10 websites', '30 GB storage', 'Unlimited databases', '30-day backups', 'Priority support'],
     available: false,
   },
 ];

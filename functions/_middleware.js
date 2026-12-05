@@ -5826,6 +5826,8 @@ const PHP_WORDPRESS_INSTALL_ENABLED = false;
 // New websites are created on the hosting server (VPS) only; existing static websites keep working and can still
 // be managed. Switch back on to allow new static websites again.
 const STATIC_NEW_SITES_ENABLED = false;
+// Paid plans in the Create Website wizard need online payment, which is not set up yet: only the free plan.
+const PAID_PLANS_ENABLED = false;
 
 /** GET /api/php/check?subdomain=&extension= : is this address free for a new website? (signed-in users) */
 async function handlePhpCheckApi(request, env, url) {
@@ -6038,6 +6040,10 @@ export async function onRequest(context) {
     return handleAdminNodesApi(request, env, url);
   }
 
+  if (url.pathname === '/api/php/create' && request.method === 'POST' && !PAID_PLANS_ENABLED) {
+    const wanted = await request.clone().json().then((b) => String(b?.plan || 'free')).catch(() => 'free');
+    if (wanted !== 'free') return jsonResponse({ ok: false, error: 'Paid plans are coming soon. Please choose the Free plan.' }, 402);
+  }
   if (url.pathname === '/api/php/check') {
     return handlePhpCheckApi(request, env, url);
   }

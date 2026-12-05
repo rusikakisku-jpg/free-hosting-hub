@@ -1,0 +1,123 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { Check, Crown, Info, Rocket, Sparkles } from 'lucide-react';
+import { goToDashboardSection } from '@/lib/dashboardNav';
+import { getJsonFast } from '@/lib/fastData';
+import { WEBSITE_PLANS } from '@/config/websitePlans';
+import { PAYMENTS_ENABLED } from '@/config/features';
+
+/**
+ * Plans page: plans are chosen for each website (no account-wide subscription). Shows how many free websites are
+ * used; each plan button opens the Create Website wizard with that plan.
+ */
+export default function PlansPanel() {
+  const [usage, setUsage] = useState<{ used: number; max: number } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const { cached, fresh } = getJsonFast<{ ok?: boolean; limits?: { maxSites: number }; sites?: { status: string }[] }>('/api/php', { share: true });
+    const apply = (d?: { ok?: boolean; limits?: { maxSites: number }; sites?: { status: string }[] }) => {
+      if (!active || !d?.ok) return;
+      setUsage({ used: (d.sites || []).filter((s) => s.status !== 'failed').length, max: d.limits?.maxSites ?? 1 });
+    };
+    apply(cached);
+    void fresh.then(apply).catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const freeUsed = usage ? usage.used >= usage.max : false;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-extrabold">Plans</h1>
+        <p className="text-sm text-slate-500 mt-1">Pick a plan when you create a website. Each website has its own plan — no account subscription.</p>
+      </div>
+
+      <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 flex items-start gap-3">
+        <Info className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+        <div className="text-sm">
+          <p className="font-bold">How plans work</p>
+          <p className="text-slate-600 dark:text-slate-300">
+            1. Choose your website address → 2. choose a plan → 3. your website is created.
+            {usage && (
+              <>
+                {' '}
+                You have used <strong>{Math.min(usage.used, usage.max)}</strong> of <strong>{usage.max}</strong> free website{usage.max > 1 ? 's' : ''}.
+              </>
+            )}
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {WEBSITE_PLANS.map((p) => {
+          const isFree = p.id === 'free';
+          const canCreate = isFree ? !freeUsed : PAYMENTS_ENABLED;
+          const label = isFree ? (freeUsed ? 'Free limit used' : 'Create free website') : PAYMENTS_ENABLED ? `Create with ${p.name}` : 'Coming soon';
+          return (
+            <div
+              key={p.id}
+              className={`relative rounded-3xl border p-6 flex flex-col gap-5 shadow-sm transition ${
+                isFree
+                  ? 'border-indigo-300 dark:border-indigo-800 bg-gradient-to-b from-indigo-50 to-white dark:from-indigo-950/40 dark:to-slate-900'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+              }`}
+            >
+              {p.id === 'starter' && (
+                <span className="absolute -top-3 left-6 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 text-white text-[10px] font-extrabold uppercase tracking-wider shadow">
+                  <Sparkles className="w-3 h-3" /> Most popular
+                </span>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 text-base font-extrabold">
+                  {isFree ? <Rocket className="w-4 h-4 text-indigo-500" /> : <Crown className="w-4 h-4 text-amber-500" />} {p.name}
+                </span>
+                {!isFree && !PAYMENTS_ENABLED && (
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-1 rounded-full bg-amber-500/15 text-amber-600">Coming soon</span>
+                )}
+                {isFree && usage && (
+                  <span className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-1 rounded-full ${freeUsed ? 'bg-slate-500/15 text-slate-500' : 'bg-emerald-500/15 text-emerald-600'}`}>
+                    {Math.min(usage.used, usage.max)}/{usage.max} used
+                  </span>
+                )}
+              </div>
+              <div>
+                <span className="text-4xl font-extrabold tracking-tight">{p.price}</span>
+                <span className="text-sm text-slate-500 ml-1.5">{p.period}</span>
+                <p className="text-sm text-slate-500 mt-1.5">{p.tagline}</p>
+              </div>
+              <ul className="space-y-2.5 flex-1">
+                {p.features.map((f) => (
+                  <li key={f} className="flex items-center gap-2.5 text-sm">
+                    <span className="w-5 h-5 rounded-full bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
+                      <Check className="w-3 h-3" />
+                    </span>
+                    {f}
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                disabled={!canCreate}
+                onClick={() => goToDashboardSection('domains', `?plan=${p.id}`)}
+                className={`w-full py-3 rounded-xl text-sm font-extrabold transition ${
+                  canCreate
+                    ? isFree
+                      ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20'
+                      : 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-lg shadow-amber-500/20'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                {label}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

@@ -10,6 +10,8 @@ import CreateWebsiteWizard from '@/components/client/CreateWebsiteWizard';
 // New websites are created with the step-by-step wizard (address → plan → create, on the hosting server).
 // The earlier one-form creator below is kept switched off for reference.
 const USE_CREATE_WIZARD = true;
+// This page is only for creating websites; the website list lives in Hosting Accounts. List kept switched off.
+const SHOW_SITE_LIST = false;
 
 type SiteType = 'static' | 'php';
 
@@ -166,8 +168,13 @@ export default function DomainsManagerPanel() {
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold">Websites &amp; Domains</h1>
-          <p className="text-sm text-slate-500">Create a free website on your own subdomain and see all your websites in one place.</p>
+          <p className="text-sm text-slate-500">
+            {SHOW_SITE_LIST
+              ? 'Create a free website on your own subdomain and see all your websites in one place.'
+              : 'Choose your website address and plan, and your website is ready in seconds.'}
+          </p>
         </div>
+        {SHOW_SITE_LIST && (
         <button
           type="button"
           onClick={() => void load()}
@@ -175,6 +182,7 @@ export default function DomainsManagerPanel() {
         >
           <RefreshCw className="w-3.5 h-3.5" /> Refresh
         </button>
+        )}
       </div>
 
       {message && (
@@ -289,6 +297,7 @@ export default function DomainsManagerPanel() {
       </form>
       )}
 
+      {SHOW_SITE_LIST && (
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
           <p className="font-bold">Your websites &amp; domains</p>
@@ -334,6 +343,7 @@ export default function DomainsManagerPanel() {
           </ul>
         )}
       </div>
+      )}
     </div>
   );
 }

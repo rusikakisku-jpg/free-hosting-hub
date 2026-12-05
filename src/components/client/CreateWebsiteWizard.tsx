@@ -24,6 +24,11 @@ import {
 import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast } from '@/lib/fastData';
 import { WEBSITE_PLANS, WebsitePlan } from '@/config/websitePlans';
+import { PAYMENTS_ENABLED } from '@/config/features';
+
+// Earlier the wizard showed a "limit reached" screen before the address step. Now the user always chooses the
+// address first; on the plan step the Free plan is disabled once its limit is used. Kept switched off.
+const SHOW_LIMIT_SCREEN_FIRST = false;
 
 /**
  * Create Website wizard: 1. choose the address (live availability check) → 2. choose a plan → 3. review & create.
@@ -84,7 +89,14 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
   const [name, setName] = useState('');
   const [extension, setExtension] = useState('');
   const [check, setCheck] = useState<{ state: 'idle' | 'checking' | 'ok' | 'bad'; text: string }>({ state: 'idle', text: '' });
-  const [plan, setPlan] = useState<WebsitePlan['id']>('free');
+  // No plan is selected by default: the user chooses one for each new website.
+  const [plan, setPlan] = useState<WebsitePlan['id'] | null>(null);
+
+  // "Create website with this plan" on the Plans page opens the wizard with ?plan=<id>.
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get('plan');
+    if (wanted && WEBSITE_PLANS.some((p) => p.id === wanted)) setPlan(wanted as WebsitePlan['id']);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [created, setCreated] = useState<Created | null>(null);
@@ -134,7 +146,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ subdomain: name, extension, plan }),
+      body: JSON.stringify({ subdomain: name, extension, plan: plan || 'free' }),
     }).catch(() => null);
     const data = (await res?.json().catch(() => null)) as {
       ok?: boolean;
@@ -211,7 +223,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
     );
   }
 
-  if (used >= max) {
+  if (SHOW_LIMIT_SCREEN_FIRST && used >= max) {
     return (
       <section className={`${card} p-6 sm:p-8 text-center space-y-3`} aria-label="Website limit reached">
         <span className="mx-auto w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-600 flex items-center justify-center">
@@ -230,7 +242,10 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
   }
 
   const host = `${name || 'yourname'}.${extension}`;
-  const chosen = WEBSITE_PLANS.find((p) => p.id === plan) || WEBSITE_PLANS[0];
+  const freeUsed = used >= max;
+  const selectable = (p: WebsitePlan) => (p.id === 'free' ? p.available && !freeUsed : PAYMENTS_ENABLED && p.available !== undefined);
+  const chosenPlan = WEBSITE_PLANS.find((p) => p.id === plan && selectable(p)) || null;
+  const chosen = chosenPlan || WEBSITE_PLANS[0];
 
   return (
     <section className={`${card} overflow-hidden`} aria-label="Create a website">
@@ -327,31 +342,37 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
           <div className="space-y-5">
             <div>
               <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">Choose your plan</h2>
-              <p className="text-sm text-slate-500 mt-1">Start free. Paid plans with more websites and NVMe storage are coming soon.</p>
+              <p className="text-sm text-slate-500 mt-1">
+                {freeUsed
+                  ? `You have used your free website${max > 1 ? 's' : ''}. ${PAYMENTS_ENABLED ? 'Choose a paid plan to create another website.' : 'Paid plans are coming soon; delete a website in Hosting Accounts to create a new free one.'}`
+                  : 'Choose a plan for this website. Paid plans add more storage and features.'}
+              </p>
             </div>
             <div role="radiogroup" aria-label="Plan" className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {WEBSITE_PLANS.map((p) => {
-                const selected = plan === p.id;
+                const canPick = selectable(p);
+                const selected = chosenPlan?.id === p.id;
+                const badge = canPick ? '' : p.id === 'free' ? 'Free limit used' : 'Coming soon';
                 return (
                   <button
                     key={p.id}
                     type="button"
                     role="radio"
                     aria-checked={selected}
-                    aria-disabled={!p.available}
-                    disabled={!p.available}
-                    onClick={() => p.available && setPlan(p.id)}
+                    aria-disabled={!canPick}
+                    disabled={!canPick}
+                    onClick={() => canPick && setPlan(p.id)}
                     className={`relative text-left rounded-2xl border-2 p-5 transition flex flex-col gap-3 ${
                       selected
                         ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/30 shadow-lg shadow-indigo-500/10'
-                        : p.available
+                        : canPick
                           ? 'border-slate-200 dark:border-slate-700 hover:border-indigo-300'
                           : 'border-slate-200 dark:border-slate-800 opacity-70 cursor-not-allowed'
                     }`}
                   >
-                    {!p.available && (
+                    {badge && (
                       <span className="absolute top-4 right-4 text-[10px] font-extrabold uppercase tracking-wider px-2 py-1 rounded-full bg-amber-500/15 text-amber-600">
-                        Coming soon
+                        {badge}
                       </span>
                     )}
                     {selected && (
@@ -368,7 +389,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
                     <ul className="space-y-1.5 pt-1">
                       {p.features.map((f) => (
                         <li key={f} className="flex items-center gap-2 text-sm">
-                          <Check className={`w-4 h-4 shrink-0 ${p.available ? 'text-emerald-500' : 'text-slate-400'}`} /> {f}
+                          <Check className={`w-4 h-4 shrink-0 ${canPick ? 'text-emerald-500' : 'text-slate-400'}`} /> {f}
                         </li>
                       ))}
                     </ul>
@@ -382,8 +403,9 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
               </button>
               <button
                 type="button"
+                disabled={!chosenPlan}
                 onClick={() => setStep(2)}
-                className="inline-flex items-center gap-1.5 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold shadow-lg shadow-indigo-600/20"
+                className="inline-flex items-center gap-1.5 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold shadow-lg shadow-indigo-600/20 disabled:opacity-50 disabled:shadow-none"
               >
                 Continue <ArrowRight className="w-4 h-4" />
               </button>
@@ -428,7 +450,8 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || !chosenPlan || chosen.id !== 'free'}
+                title={chosen.id !== 'free' ? 'Online payment is not available yet' : undefined}
                 onClick={() => void create()}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-sm font-extrabold shadow-lg shadow-indigo-600/25 disabled:opacity-60"
               >
