@@ -26,12 +26,13 @@ import { getJsonFast } from '@/lib/fastData';
 import { WEBSITE_PLANS, WebsitePlan } from '@/config/websitePlans';
 import { PAYMENTS_ENABLED } from '@/config/features';
 import TurnstileWidget from '@/components/TurnstileWidget';
+import qrcode from 'qrcode-generator';
 
 /** Paid plans and payment methods, as set in the admin console (GET /api/billing/config). */
 interface BillingConfig {
   ok?: boolean;
   enabled?: boolean;
-  gateways?: { id: string; label: string; region: string; currency: 'INR' | 'USD'; mode: string }[];
+  gateways?: { id: string; title?: string; label: string; region: string; currency: 'INR' | 'USD'; mode: string }[];
   plans?: { id: string; name: string; sites: number; diskMb: number; databases: number; prices: { INR: Record<string, number>; USD: Record<string, number> } }[];
   subscriptions?: { id: string; plan: string; planName: string; sitesAllowed: number; used: number; diskMb: number; expiresAt: string; status: string }[];
   turnstileSiteKey?: string;
@@ -57,10 +58,37 @@ const shortDate = (v: string) => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
+interface RazorpayResponse {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+}
+
 declare global {
   interface Window {
     Cashfree?: (opts: { mode: string }) => { checkout: (opts: { paymentSessionId: string; redirectTarget: string }) => Promise<unknown> };
+    Razorpay?: new (opts: Record<string, unknown>) => { open: () => void; on: (event: string, fn: (r: unknown) => void) => void };
   }
+}
+
+function loadScriptOnce(src: string, ready: () => boolean): Promise<void> {
+  if (typeof window !== 'undefined' && ready()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const tag = document.createElement('script');
+    tag.src = src;
+    tag.async = true;
+    tag.onload = () => resolve();
+    tag.onerror = () => reject(new Error('Could not load the payment page. Please try again.'));
+    document.head.appendChild(tag);
+  });
+}
+
+/** UPI QR as an image (made in the browser; nothing is sent anywhere). */
+function upiQrDataUrl(uri: string): string {
+  const qr = qrcode(0, 'M');
+  qr.addData(uri);
+  qr.make();
+  return qr.createDataURL(6, 2);
 }
 
 function loadCashfreeSdk(): Promise<void> {
@@ -156,7 +184,9 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
   const [phone, setPhone] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
   const [renewId, setRenewId] = useState('');
-  const [returnInfo, setReturnInfo] = useState<{ state: 'checking' | 'pending' | 'failed' | 'cancelled' | 'attention' | 'renewed'; text: string } | null>(null);
+  const [returnInfo, setReturnInfo] = useState<{ state: 'checking' | 'pending' | 'failed' | 'cancelled' | 'attention' | 'renewed' | 'awaiting'; text: string } | null>(null);
+  const [upiPay, setUpiPay] = useState<{ orderId: string; vpa: string; payeeName: string; note: string; amount: string; reference: string; uri: string } | null>(null);
+  const [utr, setUtr] = useState('');
 
   const loadBilling = async () => {
     const res = await fetch('/api/billing/config', { credentials: 'include', cache: 'no-store' }).catch(() => null);
@@ -211,6 +241,10 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
         onCreated?.();
         void loadInfo(false);
         void loadBilling();
+        return;
+      }
+      if (status === 'awaiting_approval') {
+        setReturnInfo({ state: 'awaiting', text: 'Your UPI payment was submitted. We will confirm it shortly and your website will be created automatically.' });
         return;
       }
       if (status === 'needs_attention') {
@@ -297,6 +331,24 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
     }
   };
 
+  const submitUtr = async () => {
+    if (!upiPay) return;
+    setBusy(true);
+    setError('');
+    const res = await fetch('/api/billing/upi-submit', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ orderId: upiPay.orderId, utr }),
+    }).catch(() => null);
+    const data = (await res?.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+    setBusy(false);
+    if (data?.ok) {
+      setUpiPay(null);
+      setReturnInfo({ state: 'awaiting', text: 'Thank you! We will confirm your UPI payment shortly and your website will be created automatically. You can follow it in Hosting Accounts.' });
+    } else setError(data?.error || 'Could not submit the payment. Please check the number and try again.');
+  };
+
   // Paid plan or renewal: start the payment with the chosen gateway (the price is decided by the server).
   const pay = async (planId: string, renewSubscriptionId = '') => {
     setBusy(true);
@@ -311,7 +363,23 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
           : { plan: planId, months, gateway, phone, turnstileToken, subdomain: name, extension },
       ),
     }).catch(() => null);
-    const data = (await res?.json().catch(() => null)) as { ok?: boolean; error?: string; gateway?: string; paymentSessionId?: string; mode?: string; approveUrl?: string } | null;
+    const data = (await res?.json().catch(() => null)) as {
+      ok?: boolean;
+      error?: string;
+      orderId?: string;
+      gateway?: string;
+      paymentSessionId?: string;
+      mode?: string;
+      approveUrl?: string;
+      keyId?: string;
+      razorpayOrderId?: string;
+      amount?: number;
+      currency?: string;
+      name?: string;
+      description?: string;
+      prefill?: { email?: string; contact?: string };
+      upi?: { vpa: string; payeeName: string; note: string; amount: string; reference: string; uri: string };
+    } | null;
     if (!data?.ok) {
       setBusy(false);
       setError(data?.error || 'Could not start the payment. Please try again.');
@@ -320,9 +388,49 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
     try {
       if (data.gateway === 'cashfree' && data.paymentSessionId) {
         await loadCashfreeSdk();
+        // (Cashfree redirects back to /dashboard/domains/?payment=return&order=…)
         const cashfree = window.Cashfree?.({ mode: data.mode === 'production' ? 'production' : 'sandbox' });
         if (!cashfree) throw new Error('Could not open the payment page.');
         await cashfree.checkout({ paymentSessionId: data.paymentSessionId, redirectTarget: '_self' });
+        return;
+      }
+      if (data.gateway === 'upi' && data.upi && data.orderId) {
+        setBusy(false);
+        setUtr('');
+        setUpiPay({ orderId: data.orderId, ...data.upi });
+        return;
+      }
+      if (data.gateway === 'razorpay' && data.keyId && data.razorpayOrderId && data.orderId) {
+        await loadScriptOnce('https://checkout.razorpay.com/v1/checkout.js', () => Boolean(window.Razorpay));
+        if (!window.Razorpay) throw new Error('Could not open the payment page.');
+        const orderId = data.orderId;
+        const rzp = new window.Razorpay({
+          key: data.keyId,
+          amount: data.amount,
+          currency: data.currency || 'INR',
+          order_id: data.razorpayOrderId,
+          name: data.name || 'Free Hosting Hub',
+          description: data.description || '',
+          prefill: data.prefill || {},
+          theme: { color: '#4f46e5' },
+          handler: async (r: RazorpayResponse) => {
+            // The server checks the signature and asks Razorpay before anything is created.
+            await fetch('/api/billing/verify', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ orderId, razorpay: { paymentId: r.razorpay_payment_id, signature: r.razorpay_signature } }),
+            }).catch(() => null);
+            window.location.href = `/dashboard/domains/?payment=return&order=${encodeURIComponent(orderId)}`;
+          },
+          modal: {
+            ondismiss: () => {
+              setBusy(false);
+              setError('The payment window was closed. You were not charged.');
+            },
+          },
+        });
+        rzp.open();
         return;
       }
       if (data.gateway === 'paypal' && data.approveUrl) {
@@ -395,9 +503,72 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
     );
   }
 
+  if (upiPay) {
+    return (
+      <section className={`${card} p-5 sm:p-8`} aria-label="Pay with UPI">
+        <div className="grid md:grid-cols-[260px_1fr] gap-6 items-start">
+          <div className="text-center space-y-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={upiQrDataUrl(upiPay.uri)} alt={`UPI QR code to pay ₹${upiPay.amount} to ${upiPay.vpa}`} className="mx-auto w-56 h-56 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white p-2" />
+            <p className="text-xs text-slate-500">Scan with any UPI app</p>
+            <a href={upiPay.uri} className="md:hidden inline-flex items-center justify-center gap-1.5 w-full px-4 py-3 rounded-xl bg-indigo-600 text-white text-sm font-bold">
+              Open UPI app to pay ₹{upiPay.amount}
+            </a>
+          </div>
+          <div className="space-y-4">
+            <div>
+              <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-indigo-600 dark:text-indigo-400">Pay with UPI</p>
+              <h2 className="text-2xl font-extrabold tracking-tight mt-1">Pay ₹{upiPay.amount}</h2>
+              <p className="text-sm text-slate-500 mt-1">Pay the exact amount, then enter the 12-digit UPI reference number (UTR) shown in your UPI app.</p>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-2">
+              <CopyRow label="UPI ID" value={upiPay.vpa} />
+              <CopyRow label="Name" value={upiPay.payeeName} />
+              <CopyRow label="Amount (₹)" value={upiPay.amount} />
+              <CopyRow label="Reference" value={upiPay.reference} />
+            </div>
+            {upiPay.note && <p className="text-xs text-slate-500">{upiPay.note}</p>}
+            <label className="block">
+              <span className="block text-sm font-bold mb-1">UPI reference number (UTR)</span>
+              <input
+                value={utr}
+                onChange={(e) => setUtr(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                inputMode="numeric"
+                placeholder="12-digit number"
+                aria-label="UPI reference number"
+                className="w-full rounded-xl border-2 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm font-semibold tracking-wider outline-none focus:border-indigo-500"
+              />
+            </label>
+            {error && (
+              <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 p-3 text-sm">
+                {error}
+              </p>
+            )}
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                disabled={busy || utr.length !== 12}
+                onClick={() => void submitUtr()}
+                className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-extrabold disabled:opacity-60"
+              >
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} I have paid — submit
+              </button>
+              <button type="button" disabled={busy} onClick={() => setUpiPay(null)} className="px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-bold">
+                Cancel
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5" /> Your website is created after the payment is confirmed. Never share your UPI PIN with anyone.
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   if (returnInfo) {
     const tone =
-      returnInfo.state === 'renewed'
+      returnInfo.state === 'renewed' || returnInfo.state === 'awaiting'
         ? 'text-emerald-600'
         : returnInfo.state === 'failed' || returnInfo.state === 'cancelled'
           ? 'text-rose-600'
@@ -409,14 +580,16 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
         <span className={`mx-auto w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center ${tone}`}>
           {returnInfo.state === 'checking' || returnInfo.state === 'pending' ? (
             <Loader2 className="w-7 h-7 animate-spin" />
-          ) : returnInfo.state === 'renewed' ? (
+          ) : returnInfo.state === 'renewed' || returnInfo.state === 'awaiting' ? (
             <CheckCircle2 className="w-7 h-7" />
           ) : (
             <XCircle className="w-7 h-7" />
           )}
         </span>
         <p className="text-lg font-extrabold">
-          {returnInfo.state === 'checking' || returnInfo.state === 'pending'
+          {returnInfo.state === 'awaiting'
+            ? 'Payment submitted'
+            : returnInfo.state === 'checking' || returnInfo.state === 'pending'
             ? 'Confirming your payment'
             : returnInfo.state === 'renewed'
               ? 'Plan renewed'
@@ -490,7 +663,10 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
                 onClick={() => setGateway(g.id)}
                 className={`rounded-xl border-2 p-3 text-left transition ${currentGateway?.id === g.id ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/30' : 'border-slate-200 dark:border-slate-700'}`}
               >
-                <span className="block text-sm font-extrabold">{g.region === 'India' ? '🇮🇳 India' : '🌍 International'}</span>
+                <span className="block text-sm font-extrabold">
+                  {g.region === 'India' ? '🇮🇳 India' : '🌍 International'}
+                  {g.title ? ` · ${g.title}` : ''}
+                </span>
                 <span className="block text-xs text-slate-500">
                   {g.label} · {g.currency}
                 </span>
@@ -522,7 +698,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
           className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-sm font-extrabold shadow-lg shadow-emerald-600/25 disabled:opacity-60"
         >
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-          {busy ? 'Opening secure payment…' : `Pay ${money(currency, price)}`}
+          {busy ? 'Opening secure payment…' : currentGateway?.id === 'upi' ? `Pay ${money(currency, price)} by UPI` : `Pay ${money(currency, price)}`}
         </button>
       </div>
     );

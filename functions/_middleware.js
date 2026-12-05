@@ -5985,7 +5985,8 @@ footer .brand{color:#fff}footer nav{display:flex;flex-wrap:wrap;gap:10px 22px}fo
 
 const BILLING_KV_KEY = 'billing_settings';
 const BILLING_PERIODS = [1, 12];
-const BILLING_GATEWAYS = ['cashfree', 'paypal'];
+const BILLING_GATEWAYS = ['cashfree', 'razorpay', 'upi', 'paypal'];
+const UPI_VPA_RE = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
 const CASHFREE_API_VERSION = '2025-01-01';
 let billingSchemaReady = false;
 
@@ -5999,6 +6000,8 @@ const BILLING_DEFAULTS = {
   gateways: {
     cashfree: { enabled: false, mode: 'sandbox', appId: '', secretEnc: '' },
     paypal: { enabled: false, mode: 'sandbox', clientId: '', secretEnc: '' },
+    razorpay: { enabled: false, keyId: '', secretEnc: '', webhookSecretEnc: '' },
+    upi: { enabled: false, vpa: '', payeeName: '', note: '' },
   },
 };
 
@@ -6020,6 +6023,11 @@ async function ensureBillingSchema(db) {
     } catch {
       // Column already exists
     }
+  }
+  try {
+    await db.prepare("ALTER TABLE billing_orders ADD COLUMN gateway_payment_id TEXT NOT NULL DEFAULT ''").run();
+  } catch {
+    // Column already exists
   }
   billingSchemaReady = true;
 }
@@ -6069,14 +6077,69 @@ async function loadBillingSettings(db) {
         clientId: String(g.paypal?.clientId || ''),
         secretEnc: String(g.paypal?.secretEnc || ''),
       },
+      razorpay: {
+        enabled: Boolean(g.razorpay?.enabled),
+        keyId: String(g.razorpay?.keyId || ''),
+        secretEnc: String(g.razorpay?.secretEnc || ''),
+        webhookSecretEnc: String(g.razorpay?.webhookSecretEnc || ''),
+      },
+      upi: {
+        enabled: Boolean(g.upi?.enabled),
+        vpa: String(g.upi?.vpa || ''),
+        payeeName: String(g.upi?.payeeName || ''),
+        note: String(g.upi?.note || ''),
+      },
     },
   };
 }
 
-function billingGatewayReady(settings, id) {
+/** Why a payment method is (not) usable — shown to the admin. */
+function billingGatewayStatus(settings, id) {
   const gw = settings.gateways[id];
-  if (!gw || !gw.enabled || !gw.secretEnc) return false;
-  return id === 'cashfree' ? Boolean(gw.appId) : Boolean(gw.clientId);
+  if (!gw || !gw.enabled) return { ready: false, reason: 'Switched off' };
+  if (id === 'cashfree') {
+    if (!gw.appId) return { ready: false, reason: 'App ID missing' };
+    if (!gw.secretEnc) return { ready: false, reason: 'Secret key missing' };
+  } else if (id === 'paypal') {
+    if (!gw.clientId) return { ready: false, reason: 'Client ID missing' };
+    if (!gw.secretEnc) return { ready: false, reason: 'Secret missing' };
+  } else if (id === 'razorpay') {
+    if (!/^rzp_(test|live)_[A-Za-z0-9]{6,40}$/.test(gw.keyId)) return { ready: false, reason: 'Key ID missing or invalid (rzp_test_… / rzp_live_…)' };
+    if (!gw.secretEnc) return { ready: false, reason: 'Key secret missing' };
+  } else if (id === 'upi') {
+    if (!UPI_VPA_RE.test(gw.vpa)) return { ready: false, reason: 'UPI ID missing or invalid' };
+    if (!gw.payeeName) return { ready: false, reason: 'Payee name missing' };
+  }
+  return { ready: true, reason: '' };
+}
+
+function billingGatewayReady(settings, id) {
+  return billingGatewayStatus(settings, id).ready;
+}
+
+function billingCurrency(gateway) {
+  return gateway === 'paypal' ? 'USD' : 'INR';
+}
+
+async function razorpayRequest(env, settings, method, path, body) {
+  const gw = settings.gateways.razorpay;
+  const secret = await decryptSecretValue(env, gw.secretEnc);
+  const res = await fetch(`https://api.razorpay.com/v1${path}`, {
+    method,
+    headers: { authorization: `Basic ${btoa(`${gw.keyId}:${secret}`)}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, ok: res.ok, data };
+}
+
+async function hmacSha256(key, message, encoding) {
+  const k = await crypto.subtle.importKey('raw', encoder.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', k, encoder.encode(message)));
+  if (encoding === 'hex') return toHex(mac);
+  let bin = '';
+  for (const b of mac) bin += String.fromCharCode(b);
+  return btoa(bin);
 }
 
 function billingPrice(settings, planId, months, currency) {
@@ -6178,6 +6241,28 @@ async function billingConfirmWithGateway(env, settings, order) {
     if (!amountOk) return { paid: false, pending: false, error: 'Paid amount does not match the order.' };
     return { paid: true, ref: String(capture.id || pid) };
   }
+  if (order.gateway === 'razorpay') {
+    const paymentId = order.gateway_payment_id;
+    if (!paymentId) return { paid: false, pending: true, error: '' };
+    let r = await razorpayRequest(env, settings, 'GET', `/payments/${encodeURIComponent(paymentId)}`);
+    if (!r.ok) return { paid: false, pending: true, error: `Razorpay status check failed (${r.status}).` };
+    let p = r.data || {};
+    const paise = Math.round(Number(order.amount) * 100);
+    if (p.order_id !== order.gateway_order_id) return { paid: false, pending: false, error: 'Payment does not belong to this order.' };
+    if (p.status === 'authorized') {
+      r = await razorpayRequest(env, settings, 'POST', `/payments/${encodeURIComponent(paymentId)}/capture`, { amount: paise, currency: 'INR' });
+      p = r.data || {};
+    }
+    if (p.status !== 'captured') return { paid: false, pending: p.status === 'created' || p.status === 'authorized', error: p.status === 'failed' ? 'Payment failed.' : '' };
+    if (Number(p.amount) !== paise || String(p.currency || '').toUpperCase() !== 'INR' || p.order_id !== order.gateway_order_id) {
+      return { paid: false, pending: false, error: 'Paid amount does not match the order.' };
+    }
+    return { paid: true, ref: String(p.id) };
+  }
+  if (order.gateway === 'upi') {
+    // Direct UPI has no gateway to ask: the admin approves it after checking the bank account.
+    return { paid: false, pending: true, error: '' };
+  }
   return { paid: false, pending: false, error: 'Unknown payment method.' };
 }
 
@@ -6273,7 +6358,7 @@ async function billingFulfill(env, settings, order, ref) {
   const db = env.DB;
   const now = new Date().toISOString();
   const won = await db
-    .prepare("UPDATE billing_orders SET status = 'paid', payment_ref = ?, paid_at = ?, updated_at = ? WHERE id = ? AND status = 'created'")
+    .prepare("UPDATE billing_orders SET status = 'paid', payment_ref = ?, paid_at = ?, updated_at = ? WHERE id = ? AND status IN ('created', 'awaiting_approval')")
     .bind(String(ref || ''), now, now, order.id)
     .run();
   if (!won.meta?.changes) {
@@ -6387,6 +6472,32 @@ async function handleBillingApi(request, env, url) {
     return jsonResponse({ ok: true });
   }
 
+  // Razorpay webhook (server to server, signed with the webhook secret set in the Razorpay dashboard).
+  if (url.pathname === '/api/billing/webhook/razorpay') {
+    if (request.method !== 'POST') return jsonResponse({ ok: false }, 405);
+    const raw = await request.text();
+    const sig = String(request.headers.get('x-razorpay-signature') || '');
+    const gw = settings.gateways.razorpay;
+    const whSecret = gw.webhookSecretEnc ? await decryptSecretValue(env, gw.webhookSecretEnc) : '';
+    if (!whSecret || !sig || raw.length > 65536) return jsonResponse({ ok: false }, 401);
+    const expected = await hmacSha256(whSecret, raw, 'hex');
+    if (!timingSafeEqualStr(expected, sig)) return jsonResponse({ ok: false }, 401);
+    let event = {};
+    try {
+      event = JSON.parse(raw);
+    } catch {
+      return jsonResponse({ ok: false }, 400);
+    }
+    const pay = event?.payload?.payment?.entity || {};
+    const rzpOrderId = String(pay.order_id || event?.payload?.order?.entity?.id || '');
+    const order = rzpOrderId ? await db.prepare("SELECT * FROM billing_orders WHERE gateway = 'razorpay' AND gateway_order_id = ?").bind(rzpOrderId).first() : null;
+    if (order && order.status === 'created' && /^pay_[A-Za-z0-9]{6,40}$/.test(String(pay.id || ''))) {
+      await db.prepare("UPDATE billing_orders SET gateway_payment_id = ?, updated_at = ? WHERE id = ? AND status = 'created'").bind(String(pay.id), new Date().toISOString(), order.id).run();
+      await billingCheckAndFulfill(env, settings, { ...order, gateway_payment_id: String(pay.id) }); // re-checked with the Razorpay API
+    }
+    return jsonResponse({ ok: true });
+  }
+
   const email = await requireStaticSiteUser(request, env);
   if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
 
@@ -6413,7 +6524,13 @@ async function handleBillingApi(request, env, url) {
   if (url.pathname === '/api/billing/config' && request.method === 'GET') {
     const gateways = [];
     if (billingGatewayReady(settings, 'cashfree')) {
-      gateways.push({ id: 'cashfree', label: 'UPI, cards, net banking & wallets', region: 'India', currency: 'INR', mode: settings.gateways.cashfree.mode });
+      gateways.push({ id: 'cashfree', title: 'Cashfree', label: 'UPI, cards, net banking & wallets', region: 'India', currency: 'INR', mode: settings.gateways.cashfree.mode });
+    }
+    if (billingGatewayReady(settings, 'razorpay')) {
+      gateways.push({ id: 'razorpay', title: 'Razorpay', label: 'UPI, cards, net banking & wallets', region: 'India', currency: 'INR', mode: settings.gateways.razorpay.keyId.startsWith('rzp_live_') ? 'live' : 'test' });
+    }
+    if (billingGatewayReady(settings, 'upi')) {
+      gateways.push({ id: 'upi', title: 'UPI (scan & pay)', label: 'Any UPI app · confirmed by our team', region: 'India', currency: 'INR', mode: 'manual' });
     }
     if (billingGatewayReady(settings, 'paypal')) {
       gateways.push({ id: 'paypal', label: 'PayPal & international cards', region: 'International', currency: 'USD', mode: settings.gateways.paypal.mode });
@@ -6451,7 +6568,10 @@ async function handleBillingApi(request, env, url) {
     const taken =
       (await db.prepare('SELECT 1 AS t FROM static_sites WHERE host = ?').bind(host).first()) ||
       (await db.prepare('SELECT 1 AS t FROM php_sites WHERE host = ?').bind(host).first()) ||
-      (await db.prepare("SELECT 1 AS t FROM billing_orders WHERE host = ? AND status IN ('created', 'paid') AND email != ? AND created_at > ?").bind(host, email, new Date(Date.now() - 3600 * 1000).toISOString()).first());
+      (await db
+        .prepare("SELECT 1 AS t FROM billing_orders WHERE host = ? AND email != ? AND (status = 'awaiting_approval' OR (status IN ('created', 'paid') AND created_at > ?))")
+        .bind(host, email, new Date(Date.now() - 3600 * 1000).toISOString())
+        .first());
     return taken ? { error: `${host} is already taken.` } : { host };
   };
 
@@ -6469,7 +6589,7 @@ async function handleBillingApi(request, env, url) {
     const gateway = String(body.gateway || '');
     if (!BILLING_GATEWAYS.includes(gateway) || !billingGatewayReady(settings, gateway)) return jsonResponse({ ok: false, error: 'Please choose a payment method.' }, 400);
     const months = Number(body.months);
-    const currency = gateway === 'cashfree' ? 'INR' : 'USD';
+    const currency = billingCurrency(gateway);
     let kind = 'new';
     let planId = String(body.plan || '');
     let host = '';
@@ -6503,6 +6623,34 @@ async function handleBillingApi(request, env, url) {
     const returnUrl = `https://${STATIC_MAIN_ROOT}/dashboard/domains/?payment=return&order=${id}`;
     const planName = settings.plans[planId]?.name || planId;
     try {
+      if (gateway === 'razorpay') {
+        const paise = Math.round(Number(amount) * 100);
+        const r = await razorpayRequest(env, settings, 'POST', '/orders', { amount: paise, currency: 'INR', receipt: id, notes: { fhh_order: id, plan: planId, months: String(months) } });
+        if (!r.ok || !r.data?.id) throw new Error(r.data?.error?.description || `Razorpay error (${r.status}).`);
+        await db.prepare('UPDATE billing_orders SET gateway_order_id = ?, updated_at = ? WHERE id = ?').bind(String(r.data.id), now, id).run();
+        return jsonResponse({
+          ok: true,
+          orderId: id,
+          gateway,
+          keyId: settings.gateways.razorpay.keyId,
+          razorpayOrderId: r.data.id,
+          amount: paise,
+          currency: 'INR',
+          name: BLOG_SITE_NAME,
+          description: `${planName} plan, ${months} month${months > 1 ? 's' : ''}`,
+          prefill: { email, contact: phone ? `+91${phone}` : '' },
+        });
+      }
+      if (gateway === 'upi') {
+        const upi = settings.gateways.upi;
+        const params = new URLSearchParams({ pa: upi.vpa, pn: upi.payeeName.slice(0, 50), am: Number(amount).toFixed(2), cu: 'INR', tn: `FHH ${id.slice(-10)}` });
+        return jsonResponse({
+          ok: true,
+          orderId: id,
+          gateway,
+          upi: { vpa: upi.vpa, payeeName: upi.payeeName, note: upi.note, amount, reference: id.slice(-10).toUpperCase(), uri: `upi://pay?${params.toString()}` },
+        });
+      }
       if (gateway === 'cashfree') {
         const customerId = `c${(await blogHash(email)).slice(0, 30)}`;
         const r = await cashfreeRequest(
@@ -6561,8 +6709,18 @@ async function handleBillingApi(request, env, url) {
   if (url.pathname === '/api/billing/verify') {
     const limited = await enforceRateLimits(db, [{ bucket: `billing:verify:${email}`, limit: 120, windowSeconds: 3600 }]);
     if (limited) return limited;
-    const order = await db.prepare('SELECT * FROM billing_orders WHERE id = ? AND email = ?').bind(String(body.orderId || ''), email).first();
+    let order = await db.prepare('SELECT * FROM billing_orders WHERE id = ? AND email = ?').bind(String(body.orderId || ''), email).first();
     if (!order) return jsonResponse({ ok: false, error: 'Order not found.' }, 404);
+    // Razorpay Checkout returns payment id + signature: the signature must match our own Razorpay order id.
+    if (order.gateway === 'razorpay' && order.status === 'created' && body.razorpay) {
+      const paymentId = String(body.razorpay.paymentId || '');
+      const signature = String(body.razorpay.signature || '');
+      const secret = await decryptSecretValue(env, settings.gateways.razorpay.secretEnc);
+      const expected = secret && /^pay_[A-Za-z0-9]{6,40}$/.test(paymentId) ? await hmacSha256(secret, `${order.gateway_order_id}|${paymentId}`, 'hex') : '';
+      if (!expected || !timingSafeEqualStr(expected, signature)) return jsonResponse({ ok: false, error: 'Payment could not be verified.' }, 400);
+      await db.prepare("UPDATE billing_orders SET gateway_payment_id = ?, updated_at = ? WHERE id = ? AND status = 'created'").bind(paymentId, new Date().toISOString(), order.id).run();
+      order = { ...order, gateway_payment_id: paymentId };
+    }
     const result = order.status === 'created' ? await billingCheckAndFulfill(env, settings, order) : { order };
     const site = result.site
       ? result.site
@@ -6570,6 +6728,23 @@ async function handleBillingApi(request, env, url) {
         ? await db.prepare('SELECT * FROM php_sites WHERE host = ? AND email = ?').bind(result.order.host, email).first().then(async (row) => (row ? { ...publicPhpSite(row, await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(row.node_id).first()), plan: row.plan } : null))
         : null;
     return jsonResponse({ ok: true, order: publicOrder(result.order), pending: Boolean(result.pending), site, ftpPassword: result.ftpPassword || '' });
+  }
+
+  if (url.pathname === '/api/billing/upi-submit') {
+    const limited = await enforceRateLimits(db, [{ bucket: `billing:upi:${email}`, limit: 10, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const order = await db.prepare("SELECT * FROM billing_orders WHERE id = ? AND email = ? AND gateway = 'upi'").bind(String(body.orderId || ''), email).first();
+    if (!order) return jsonResponse({ ok: false, error: 'Order not found.' }, 404);
+    if (order.status !== 'created') return jsonResponse({ ok: false, error: 'This payment was already submitted.' }, 400);
+    const utr = String(body.utr || '').replace(/\s/g, '');
+    if (!/^\d{12}$/.test(utr)) return jsonResponse({ ok: false, error: 'Enter the 12-digit UPI reference number (UTR) from your UPI app.' }, 400);
+    const used = await db.prepare("SELECT 1 AS t FROM billing_orders WHERE payment_ref = ? AND status != 'failed'").bind(`UTR:${utr}`).first();
+    if (used) return jsonResponse({ ok: false, error: 'This UPI reference number was already used.' }, 400);
+    await db
+      .prepare("UPDATE billing_orders SET status = 'awaiting_approval', payment_ref = ?, updated_at = ? WHERE id = ? AND status = 'created'")
+      .bind(`UTR:${utr}`, new Date().toISOString(), order.id)
+      .run();
+    return jsonResponse({ ok: true, order: publicOrder(await db.prepare('SELECT * FROM billing_orders WHERE id = ?').bind(order.id).first()) });
   }
 
   if (url.pathname === '/api/billing/use-slot') {
@@ -6629,11 +6804,20 @@ async function handleAdminBillingApi(request, env, url) {
         gateways: {
           cashfree: { enabled: settings.gateways.cashfree.enabled, mode: settings.gateways.cashfree.mode, appId: settings.gateways.cashfree.appId, secret: await maskSecret(settings.gateways.cashfree.secretEnc) },
           paypal: { enabled: settings.gateways.paypal.enabled, mode: settings.gateways.paypal.mode, clientId: settings.gateways.paypal.clientId, secret: await maskSecret(settings.gateways.paypal.secretEnc) },
+          razorpay: {
+            enabled: settings.gateways.razorpay.enabled,
+            keyId: settings.gateways.razorpay.keyId,
+            secret: await maskSecret(settings.gateways.razorpay.secretEnc),
+            webhookSecret: await maskSecret(settings.gateways.razorpay.webhookSecretEnc),
+          },
+          upi: { ...settings.gateways.upi },
         },
       },
+      readiness: Object.fromEntries(BILLING_GATEWAYS.map((id) => [id, billingGatewayStatus(settings, id)])),
+      razorpayWebhookUrl: `https://${STATIC_MAIN_ROOT}/api/billing/webhook/razorpay`,
       webhookUrl: `https://${STATIC_MAIN_ROOT}/api/billing/webhook/cashfree`,
       returnUrl: `https://${STATIC_MAIN_ROOT}/dashboard/domains/`,
-      orders: (orders.results || []).map((o) => ({ ...publicOrder(o), email: o.email, error: o.error, paymentRef: o.payment_ref, subscriptionId: o.subscription_id, paidAt: o.paid_at })),
+      orders: (orders.results || []).map((o) => ({ ...publicOrder(o), email: o.email, error: o.error, paymentRef: o.payment_ref, gatewayPaymentId: o.gateway_payment_id || '', subscriptionId: o.subscription_id, paidAt: o.paid_at })),
       subscriptions: (subs.results || []).map((s) => ({ id: s.id, email: s.email, plan: s.plan, sitesAllowed: Number(s.sites_allowed), used: Number(s.used || 0), expiresAt: s.expires_at, status: s.status, createdAt: s.created_at })),
     });
   }
@@ -6651,7 +6835,7 @@ async function handleAdminBillingApi(request, env, url) {
       enabled: Boolean(body.enabled),
       graceDays: Math.floor(billingNum(body.graceDays, 0, 60, settings.graceDays)),
       plans: {},
-      gateways: { cashfree: { ...settings.gateways.cashfree }, paypal: { ...settings.gateways.paypal } },
+      gateways: { cashfree: { ...settings.gateways.cashfree }, paypal: { ...settings.gateways.paypal }, razorpay: { ...settings.gateways.razorpay }, upi: { ...settings.gateways.upi } },
     };
     for (const id of Object.keys(BILLING_DEFAULTS.plans)) {
       const p = body.plans?.[id] || {};
@@ -6679,6 +6863,22 @@ async function handleAdminBillingApi(request, env, url) {
     if (pp.clientId !== undefined) next.gateways.paypal.clientId = String(pp.clientId).trim().slice(0, 200);
     if (pp.clearSecret) next.gateways.paypal.secretEnc = '';
     if (String(pp.secret || '').trim()) next.gateways.paypal.secretEnc = await encryptSecretValue(env, String(pp.secret).trim().slice(0, 500));
+    const rz = body.gateways?.razorpay || {};
+    next.gateways.razorpay.enabled = Boolean(rz.enabled);
+    if (rz.keyId !== undefined) next.gateways.razorpay.keyId = String(rz.keyId).trim().slice(0, 60);
+    if (rz.clearSecret) next.gateways.razorpay.secretEnc = '';
+    if (String(rz.secret || '').trim()) next.gateways.razorpay.secretEnc = await encryptSecretValue(env, String(rz.secret).trim().slice(0, 200));
+    if (rz.clearWebhookSecret) next.gateways.razorpay.webhookSecretEnc = '';
+    if (String(rz.webhookSecret || '').trim()) next.gateways.razorpay.webhookSecretEnc = await encryptSecretValue(env, String(rz.webhookSecret).trim().slice(0, 200));
+    const up = body.gateways?.upi || {};
+    next.gateways.upi.enabled = Boolean(up.enabled);
+    if (up.vpa !== undefined) {
+      const vpa = String(up.vpa).trim();
+      if (vpa && !UPI_VPA_RE.test(vpa)) return jsonResponse({ ok: false, error: 'UPI ID looks like name@bank (for example yourname@okaxis).' }, 400);
+      next.gateways.upi.vpa = vpa;
+    }
+    if (up.payeeName !== undefined) next.gateways.upi.payeeName = String(up.payeeName).replace(/[^\p{L}\p{N} .&'-]/gu, '').trim().slice(0, 60);
+    if (up.note !== undefined) next.gateways.upi.note = String(up.note).trim().slice(0, 200);
     await setKvJson(db, BILLING_KV_KEY, next);
     return jsonResponse({ ok: true });
   }
@@ -6691,6 +6891,12 @@ async function handleAdminBillingApi(request, env, url) {
         const r = await cashfreeRequest(env, settings, 'GET', '/orders/fhh_connection_test');
         if (r.status === 401 || r.status === 403) return jsonResponse({ ok: false, error: 'Cashfree rejected the keys (check App ID, Secret key and sandbox/production).' }, 400);
         return jsonResponse({ ok: true, message: `Cashfree ${settings.gateways.cashfree.mode} keys work.` });
+      }
+      if (gateway === 'razorpay') {
+        if (!settings.gateways.razorpay.keyId || !settings.gateways.razorpay.secretEnc) return jsonResponse({ ok: false, error: 'Save the Key ID and Key secret first.' }, 400);
+        const r = await razorpayRequest(env, settings, 'GET', '/orders?count=1');
+        if (!r.ok) return jsonResponse({ ok: false, error: 'Razorpay rejected the keys (check Key ID and Key secret).' }, 400);
+        return jsonResponse({ ok: true, message: `Razorpay ${settings.gateways.razorpay.keyId.startsWith('rzp_live_') ? 'live' : 'test'} keys work.` });
       }
       if (gateway === 'paypal') {
         if (!settings.gateways.paypal.clientId || !settings.gateways.paypal.secretEnc) return jsonResponse({ ok: false, error: 'Save the Client ID and Secret first.' }, 400);
@@ -6709,6 +6915,19 @@ async function handleAdminBillingApi(request, env, url) {
     if (body.action === 'recheck') {
       const r = await billingCheckAndFulfill(env, settings, order);
       return jsonResponse({ ok: true, order: publicOrder(r.order) });
+    }
+    if (body.action === 'approve') {
+      if (order.gateway !== 'upi' || order.status !== 'awaiting_approval') return jsonResponse({ ok: false, error: 'Only UPI payments waiting for approval can be approved.' }, 400);
+      const r = await billingFulfill(env, settings, order, order.payment_ref);
+      return jsonResponse({ ok: true, order: publicOrder(r.order) });
+    }
+    if (body.action === 'reject') {
+      if (order.status !== 'awaiting_approval') return jsonResponse({ ok: false, error: 'Only payments waiting for approval can be rejected.' }, 400);
+      await db
+        .prepare("UPDATE billing_orders SET status = 'failed', error = 'Payment not received (rejected by admin).', updated_at = ? WHERE id = ? AND status = 'awaiting_approval'")
+        .bind(new Date().toISOString(), order.id)
+        .run();
+      return jsonResponse({ ok: true });
     }
     if (body.action === 'retry') {
       if (order.status !== 'needs_attention' || !order.subscription_id || !order.host) return jsonResponse({ ok: false, error: 'Nothing to retry for this order.' }, 400);

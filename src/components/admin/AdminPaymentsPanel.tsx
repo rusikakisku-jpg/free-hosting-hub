@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Copy, CreditCard, Globe, Loader2, Plug, Receipt, RefreshCw, Save, ShieldCheck, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Copy, CreditCard, Globe, IndianRupee, Loader2, Plug, QrCode, Receipt, RefreshCw, Save, ShieldCheck, XCircle } from 'lucide-react';
 
 export { CreditCard as AdminPaymentsIcon, Receipt as AdminOrdersIcon };
 
@@ -28,8 +28,12 @@ interface Settings {
   gateways: {
     cashfree: { enabled: boolean; mode: string; appId: string; secret: string };
     paypal: { enabled: boolean; mode: string; clientId: string; secret: string };
+    razorpay: { enabled: boolean; keyId: string; secret: string; webhookSecret: string };
+    upi: { enabled: boolean; vpa: string; payeeName: string; note: string };
   };
 }
+type GatewayId = 'cashfree' | 'paypal' | 'razorpay' | 'upi';
+type Readiness = Record<GatewayId, { ready: boolean; reason: string }>;
 interface Order {
   id: string;
   email: string;
@@ -43,6 +47,7 @@ interface Order {
   status: string;
   error: string;
   createdAt: string;
+  paymentRef?: string;
 }
 interface Sub {
   id: string;
@@ -60,6 +65,7 @@ const statusTone: Record<string, string> = {
   created: 'bg-slate-500/15 text-slate-500',
   paid: 'bg-sky-500/15 text-sky-600',
   needs_attention: 'bg-amber-500/15 text-amber-600',
+  awaiting_approval: 'bg-violet-500/15 text-violet-600',
   failed: 'bg-rose-500/15 text-rose-600',
   expired: 'bg-slate-500/15 text-slate-500',
   suspended: 'bg-rose-500/15 text-rose-600',
@@ -82,8 +88,10 @@ async function postJson(url: string, body: unknown) {
 export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { onNotify?: (msg: string) => void; section?: 'methods' | 'orders' }) {
   const isMethods = section === 'methods';
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [secrets, setSecrets] = useState({ cashfree: '', paypal: '' });
-  const [clear, setClear] = useState({ cashfree: false, paypal: false });
+  const [secrets, setSecrets] = useState({ cashfree: '', paypal: '', razorpay: '', razorpayWebhook: '' });
+  const [clear, setClear] = useState({ cashfree: false, paypal: false, razorpay: false, razorpayWebhook: false });
+  const [readiness, setReadiness] = useState<Readiness | null>(null);
+  const [rzWebhookUrl, setRzWebhookUrl] = useState('');
   const [orders, setOrders] = useState<Order[]>([]);
   const [subs, setSubs] = useState<Sub[]>([]);
   const [webhookUrl, setWebhookUrl] = useState('');
@@ -93,13 +101,33 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
 
   const load = useCallback(async () => {
     const res = await fetch('/api/admin/billing', { credentials: 'include', cache: 'no-store' }).catch(() => null);
-    const data = (await res?.json().catch(() => null)) as { ok?: boolean; error?: string; settings?: Settings; orders?: Order[]; subscriptions?: Sub[]; webhookUrl?: string } | null;
+    const data = (await res?.json().catch(() => null)) as {
+      ok?: boolean;
+      error?: string;
+      settings?: Settings;
+      orders?: Order[];
+      subscriptions?: Sub[];
+      webhookUrl?: string;
+      readiness?: Readiness;
+      razorpayWebhookUrl?: string;
+    } | null;
     if (!data?.ok || !data.settings) return setError(data?.error || 'Could not load payment settings.');
     setError('');
-    setSettings(data.settings);
+    // Fill in payment methods the server did not send (e.g. an older version) so the page never breaks.
+    setSettings({
+      ...data.settings,
+      gateways: {
+        cashfree: { enabled: false, mode: 'sandbox', appId: '', secret: '', ...((data.settings.gateways?.cashfree || {}) as Partial<Settings['gateways']['cashfree']>) },
+        paypal: { enabled: false, mode: 'sandbox', clientId: '', secret: '', ...((data.settings.gateways?.paypal || {}) as Partial<Settings['gateways']['paypal']>) },
+        razorpay: { enabled: false, keyId: '', secret: '', webhookSecret: '', ...((data.settings.gateways?.razorpay || {}) as Partial<Settings['gateways']['razorpay']>) },
+        upi: { enabled: false, vpa: '', payeeName: '', note: '', ...((data.settings.gateways?.upi || {}) as Partial<Settings['gateways']['upi']>) },
+      },
+    });
     setOrders(data.orders || []);
     setSubs(data.subscriptions || []);
     setWebhookUrl(data.webhookUrl || '');
+    setReadiness(data.readiness || null);
+    setRzWebhookUrl(data.razorpayWebhookUrl || '');
   }, []);
 
   useEffect(() => {
@@ -121,29 +149,49 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
       gateways: {
         cashfree: { enabled: settings.gateways.cashfree.enabled, mode: settings.gateways.cashfree.mode, appId: settings.gateways.cashfree.appId, secret: secrets.cashfree, clearSecret: clear.cashfree },
         paypal: { enabled: settings.gateways.paypal.enabled, mode: settings.gateways.paypal.mode, clientId: settings.gateways.paypal.clientId, secret: secrets.paypal, clearSecret: clear.paypal },
+        razorpay: {
+          enabled: settings.gateways.razorpay.enabled,
+          keyId: settings.gateways.razorpay.keyId,
+          secret: secrets.razorpay,
+          clearSecret: clear.razorpay,
+          webhookSecret: secrets.razorpayWebhook,
+          clearWebhookSecret: clear.razorpayWebhook,
+        },
+        upi: { ...settings.gateways.upi },
       },
     });
     setBusy('');
     if (data.ok) {
-      setSecrets({ cashfree: '', paypal: '' });
-      setClear({ cashfree: false, paypal: false });
+      setSecrets({ cashfree: '', paypal: '', razorpay: '', razorpayWebhook: '' });
+      setClear({ cashfree: false, paypal: false, razorpay: false, razorpayWebhook: false });
       say(true, 'Payment settings saved.');
       void load();
     } else say(false, data.error || 'Could not save.');
   };
 
-  const test = async (gateway: 'cashfree' | 'paypal') => {
+  const test = async (gateway: 'cashfree' | 'paypal' | 'razorpay') => {
     setBusy(`test:${gateway}`);
     const data = await postJson('/api/admin/billing/test', { gateway });
     setBusy('');
     say(Boolean(data.ok), data.ok ? data.message || 'Connection works.' : data.error || 'Test failed.');
   };
 
-  const orderAction = async (orderId: string, action: 'recheck' | 'retry') => {
+  const orderAction = async (orderId: string, action: 'recheck' | 'retry' | 'approve' | 'reject') => {
+    if (action === 'approve' && !window.confirm('Approve only after you see this exact amount and UPI reference number (UTR) in your bank / UPI app. Create the website now?')) return;
+    if (action === 'reject' && !window.confirm('Reject this UPI payment (money not received)?')) return;
     setBusy(`order:${orderId}`);
     const data = await postJson('/api/admin/billing/order', { orderId, action });
     setBusy('');
-    say(Boolean(data.ok), data.ok ? (action === 'retry' ? 'Website created.' : 'Order re-checked with the gateway.') : data.error || 'Action failed.');
+    say(
+      Boolean(data.ok),
+      data.ok
+        ? action === 'retry' || action === 'approve'
+          ? 'Website created.'
+          : action === 'reject'
+            ? 'Payment rejected.'
+            : 'Order re-checked with the gateway.'
+        : data.error || 'Action failed.',
+    );
     void load();
   };
 
@@ -174,7 +222,18 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
     );
   }
 
-  const setGw = <K extends 'cashfree' | 'paypal'>(id: K, patch: Partial<Settings['gateways'][K]>) =>
+  const badge = (id: GatewayId) => {
+    const r = readiness?.[id];
+    if (!r) return null;
+    return (
+      <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${r.ready ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
+        {r.ready ? 'Ready ✓' : r.reason}
+      </span>
+    );
+  };
+  const readyCount = readiness ? Object.values(readiness).filter((r) => r.ready).length : 0;
+
+  const setGw = <K extends GatewayId>(id: K, patch: Partial<Settings['gateways'][K]>) =>
     setSettings({ ...settings, gateways: { ...settings.gateways, [id]: { ...settings.gateways[id], ...patch } } });
   const setPlan = (id: string, patch: Partial<PlanCfg>) => setSettings({ ...settings, plans: { ...settings.plans, [id]: { ...settings.plans[id], ...patch } } });
 
@@ -187,7 +246,7 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
             {isMethods ? 'Payment Methods' : 'Orders & Subscriptions'}
           </h1>
           <p className="text-sm text-slate-500">
-            {isMethods ? 'Accept payments, connect Cashfree and PayPal, and set the prices of paid plans.' : 'Payments made by users and their paid plans.'}
+            {isMethods ? 'Accept payments with Cashfree, Razorpay, direct UPI and PayPal, and set the prices of paid plans.' : 'Payments made by users and their paid plans.'}
           </p>
         </div>
         <div className="flex gap-2">
@@ -215,6 +274,26 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
 
       {isMethods && (
       <>
+      {readiness && (
+        <div
+          role="status"
+          className={`rounded-2xl border p-4 text-sm flex items-start gap-2 ${
+            settings.enabled && readyCount > 0
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+              : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+          }`}
+        >
+          {settings.enabled && readyCount > 0 ? <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" /> : <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />}
+          <span>
+            {!settings.enabled
+              ? 'Users see “Coming soon”: turn on “Accept online payments” and click Save settings.'
+              : readyCount === 0
+                ? 'Users still see “Coming soon”: no payment method is ready. Switch one on, fill in all its keys (see the badges) and click Save settings.'
+                : `Users can buy paid plans with ${readyCount} payment method${readyCount > 1 ? 's' : ''}.`}
+            {' '}Changes apply after you click Save settings.
+          </span>
+        </div>
+      )}
       <section className={card} aria-label="General">
         <div className="flex flex-col sm:flex-row sm:items-center gap-4 justify-between">
           <label className="flex items-center gap-3">
@@ -235,7 +314,7 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
         <section className={card} aria-label="Cashfree">
           <div className="flex items-center justify-between gap-2 mb-1">
             <h2 className="font-extrabold flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-emerald-500" /> Cashfree <span className="text-xs font-semibold text-slate-500">India · INR</span>
+              <ShieldCheck className="w-5 h-5 text-emerald-500" /> Cashfree <span className="text-xs font-semibold text-slate-500">India · INR</span> {badge('cashfree')}
             </h2>
             <label className="flex items-center gap-2 text-sm font-semibold">
               <input type="checkbox" checked={settings.gateways.cashfree.enabled} onChange={(e) => setGw('cashfree', { enabled: e.target.checked })} /> Enabled
@@ -289,7 +368,7 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
         <section className={card} aria-label="PayPal">
           <div className="flex items-center justify-between gap-2 mb-1">
             <h2 className="font-extrabold flex items-center gap-2">
-              <Globe className="w-5 h-5 text-sky-500" /> PayPal <span className="text-xs font-semibold text-slate-500">International · USD</span>
+              <Globe className="w-5 h-5 text-sky-500" /> PayPal <span className="text-xs font-semibold text-slate-500">International · USD</span> {badge('paypal')}
             </h2>
             <label className="flex items-center gap-2 text-sm font-semibold">
               <input type="checkbox" checked={settings.gateways.paypal.enabled} onChange={(e) => setGw('paypal', { enabled: e.target.checked })} /> Enabled
@@ -328,6 +407,102 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
           <button type="button" onClick={() => void test('paypal')} disabled={busy === 'test:paypal'} className="mt-4 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold disabled:opacity-60">
             {busy === 'test:paypal' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />} Test saved keys
           </button>
+        </section>
+
+        <section className={card} aria-label="Razorpay">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <h2 className="font-extrabold flex flex-wrap items-center gap-2">
+              <IndianRupee className="w-5 h-5 text-blue-500" /> Razorpay <span className="text-xs font-semibold text-slate-500">India · INR</span> {badge('razorpay')}
+            </h2>
+            <label className="flex items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" checked={settings.gateways.razorpay.enabled} onChange={(e) => setGw('razorpay', { enabled: e.target.checked })} /> Enabled
+            </label>
+          </div>
+          <p className="text-xs text-slate-500 mb-4">UPI, cards, net banking and wallets. Test keys start with rzp_test_, live keys with rzp_live_.</p>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="block sm:col-span-2">
+              <span className={label}>Key ID</span>
+              <input className={input} value={settings.gateways.razorpay.keyId} onChange={(e) => setGw('razorpay', { keyId: e.target.value.trim() })} placeholder="rzp_test_…" autoComplete="off" />
+            </label>
+            <label className="block">
+              <span className={label}>Key secret {settings.gateways.razorpay.secret && <span className="text-emerald-600">(saved {settings.gateways.razorpay.secret})</span>}</span>
+              <input
+                type="password"
+                className={input}
+                value={secrets.razorpay}
+                onChange={(e) => setSecrets({ ...secrets, razorpay: e.target.value })}
+                placeholder={settings.gateways.razorpay.secret ? 'Leave empty to keep' : 'Paste the key secret'}
+                autoComplete="new-password"
+              />
+            </label>
+            <label className="block">
+              <span className={label}>Webhook secret {settings.gateways.razorpay.webhookSecret && <span className="text-emerald-600">(saved {settings.gateways.razorpay.webhookSecret})</span>}</span>
+              <input
+                type="password"
+                className={input}
+                value={secrets.razorpayWebhook}
+                onChange={(e) => setSecrets({ ...secrets, razorpayWebhook: e.target.value })}
+                placeholder={settings.gateways.razorpay.webhookSecret ? 'Leave empty to keep' : 'Your own strong secret'}
+                autoComplete="new-password"
+              />
+            </label>
+          </div>
+          {(settings.gateways.razorpay.secret || settings.gateways.razorpay.webhookSecret) && (
+            <div className="mt-2 flex flex-wrap gap-4 text-xs text-slate-500">
+              {settings.gateways.razorpay.secret && (
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={clear.razorpay} onChange={(e) => setClear({ ...clear, razorpay: e.target.checked })} /> Remove saved key secret
+                </label>
+              )}
+              {settings.gateways.razorpay.webhookSecret && (
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={clear.razorpayWebhook} onChange={(e) => setClear({ ...clear, razorpayWebhook: e.target.checked })} /> Remove saved webhook secret
+                </label>
+              )}
+            </div>
+          )}
+          <div className="mt-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3 text-xs space-y-1.5">
+            <p className="font-bold">Webhook URL (Razorpay → Settings → Webhooks, events “payment.captured” and “order.paid”, same webhook secret as above):</p>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 break-all">{rzWebhookUrl}</code>
+              <button type="button" aria-label="Copy Razorpay webhook URL" onClick={() => void navigator.clipboard?.writeText(rzWebhookUrl)} className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800">
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-slate-500">Turn on automatic capture in Razorpay (payments are also captured by the server if needed).</p>
+          </div>
+          <button type="button" onClick={() => void test('razorpay')} disabled={busy === 'test:razorpay'} className="mt-4 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold disabled:opacity-60">
+            {busy === 'test:razorpay' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />} Test saved keys
+          </button>
+        </section>
+
+        <section className={card} aria-label="UPI">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <h2 className="font-extrabold flex flex-wrap items-center gap-2">
+              <QrCode className="w-5 h-5 text-violet-500" /> UPI (direct) <span className="text-xs font-semibold text-slate-500">India · INR</span> {badge('upi')}
+            </h2>
+            <label className="flex items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" checked={settings.gateways.upi.enabled} onChange={(e) => setGw('upi', { enabled: e.target.checked })} /> Enabled
+            </label>
+          </div>
+          <p className="text-xs text-slate-500 mb-4">
+            Users scan a UPI QR (or open their UPI app) to pay your UPI ID and enter the 12-digit UPI reference number. The website is created only after you
+            approve the payment in Orders &amp; Subscriptions. No gateway fee.
+          </p>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="block">
+              <span className={label}>Your UPI ID</span>
+              <input className={input} value={settings.gateways.upi.vpa} onChange={(e) => setGw('upi', { vpa: e.target.value.trim() })} placeholder="yourname@okaxis" autoComplete="off" />
+            </label>
+            <label className="block">
+              <span className={label}>Payee name (as in your bank)</span>
+              <input className={input} value={settings.gateways.upi.payeeName} onChange={(e) => setGw('upi', { payeeName: e.target.value })} maxLength={60} />
+            </label>
+            <label className="block sm:col-span-2">
+              <span className={label}>Note for users (optional)</span>
+              <input className={input} value={settings.gateways.upi.note} onChange={(e) => setGw('upi', { note: e.target.value })} maxLength={200} placeholder="Payments are confirmed within 2 hours (10 am – 10 pm)." />
+            </label>
+          </div>
         </section>
       </div>
 
@@ -421,12 +596,23 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
                     <td className="py-2 pr-3">
                       <span className={`px-2 py-0.5 rounded-full font-bold ${statusTone[o.status] || 'bg-slate-500/15 text-slate-500'}`}>{o.status.replace('_', ' ')}</span>
                       {o.error && <p className="text-rose-600 mt-1">{o.error}</p>}
+                      {o.paymentRef?.startsWith('UTR:') && <p className="text-slate-500 mt-1">UTR {o.paymentRef.slice(4)}</p>}
                     </td>
                     <td className="py-2 whitespace-nowrap">
                       {o.status === 'created' && (
                         <button type="button" disabled={busy === `order:${o.id}`} onClick={() => void orderAction(o.id, 'recheck')} className="font-bold text-indigo-600">
                           Re-check
                         </button>
+                      )}
+                      {o.status === 'awaiting_approval' && (
+                        <span className="space-x-3">
+                          <button type="button" disabled={busy === `order:${o.id}`} onClick={() => void orderAction(o.id, 'approve')} className="font-bold text-emerald-600">
+                            Approve
+                          </button>
+                          <button type="button" disabled={busy === `order:${o.id}`} onClick={() => void orderAction(o.id, 'reject')} className="font-bold text-rose-600">
+                            Reject
+                          </button>
+                        </span>
                       )}
                       {o.status === 'needs_attention' && (
                         <button type="button" disabled={busy === `order:${o.id}`} onClick={() => void orderAction(o.id, 'retry')} className="font-bold text-amber-600">
