@@ -1,10 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Code2, Globe, Loader2, Lock, Plus, Rocket, Server } from 'lucide-react';
+import { Loader2, Plus, Rocket, Server } from 'lucide-react';
 import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
-import { staticHosting } from '@/config/staticHosting';
 import StaticSitesPanel from '@/components/client/StaticSitesPanel';
 import PhpSitesPanel from '@/components/client/PhpSitesPanel';
 
@@ -74,11 +73,6 @@ export default function HostingCenterPanel() {
   }
 
   if (hasSites === false) {
-    const features = [
-      { icon: Globe, title: 'Free subdomain', text: `yourname.${staticHosting.freeSiteDomain}` },
-      { icon: Lock, title: 'Free SSL', text: 'HTTPS on every website' },
-      { icon: Code2, title: 'Static, PHP or WordPress', text: '1-click WordPress install' },
-    ];
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-extrabold">Hosting Accounts</h1>
@@ -104,15 +98,6 @@ export default function HostingCenterPanel() {
               </p>
             </div>
             <div className="pt-1">{createButton(true)}</div>
-            <ul className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 text-left">
-              {features.map((f) => (
-                <li key={f.title} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
-                  <f.icon className="w-5 h-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-                  <p className="mt-2 text-sm font-bold">{f.title}</p>
-                  <p className="text-xs text-slate-500 break-words">{f.text}</p>
-                </li>
-              ))}
-            </ul>
           </div>
         </section>
       </div>

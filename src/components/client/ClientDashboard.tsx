@@ -67,7 +67,7 @@ import HostingCenterPanel from '@/components/client/HostingCenterPanel';
 import DomainsManagerPanel from '@/components/client/DomainsManagerPanel';
 import MySQLDatabasesPanel from '@/components/client/MySQLDatabasesPanel';
 import FileManagerPanel from '@/components/client/FileManagerPanel';
-import { useSlowFlag } from '@/lib/fastData';
+import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 import { useTheme } from '@/components/ThemeProvider';
 import type { AdminTicket } from '@/components/admin/adminData';
 
@@ -531,6 +531,22 @@ export default function ClientDashboard({
   );
 
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+
+  // Real number of websites (static + PHP) for the "Websites & Domains" badge. The old workspace domain list came from
+  // the retired simulated form, so it could show a number even when the user has no website.
+  const [realSiteCount, setRealSiteCount] = useState<number | null>(null);
+  useEffect(() => {
+    let active = true;
+    const s = getJsonFast<{ ok?: boolean; sites?: unknown[] }>('/api/sites', { share: true });
+    const p = getJsonFast<{ ok?: boolean; sites?: { status?: string }[] }>('/api/php', { share: true });
+    void Promise.all([s.fresh.catch(() => undefined), p.fresh.catch(() => undefined)]).then(([sd, pd]) => {
+      if (!active || !sd?.ok || !pd?.ok) return;
+      setRealSiteCount((sd.sites || []).length + (pd.sites || []).filter((x) => x.status !== 'failed').length);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
   // Keep the address bar in sync with the open section (refresh, share and Back/Forward all work).
   const tabUrlSkipFirst = useRef(true);
   useEffect(() => {
@@ -1428,7 +1444,7 @@ export default function ClientDashboard({
       id: 'domains',
       label: 'Websites & Domains',
       icon: Globe,
-      badge: workspace.domains.length > 0 ? String(workspace.domains.length) : undefined,
+      badge: realSiteCount ? String(realSiteCount) : undefined,
     },
     { id: 'apps', label: '1-Click Apps', icon: AppWindow, badge: String(workspace.apps.length) },
     { id: 'databases', label: 'MySQL Databases', icon: Database },
