@@ -20,6 +20,39 @@ import {
 } from 'lucide-react';
 import { ManagedBlogPost, sanitizeBlogHtml, useSiteStore } from '@/lib/siteStore';
 
+// Display options. Reading time, read counts and category post counts are not shown on the blog
+// (read counts are still stored: real views are counted by /api/blog/view and shown to the admin).
+// The "Back to All Blog Posts" button is switched off; the header and breadcrumbs lead back to the list.
+const SHOW_READ_TIME = false;
+const SHOW_READ_COUNTS = false;
+const SHOW_CATEGORY_COUNTS = false;
+const SHOW_BACK_BUTTON = false;
+
+// Post colours are Tailwind names (e.g. "from-cyan-600 via-sky-600 to-indigo-600") that may not exist in the built CSS
+// (they are stored as data), so thumbnails and headers paint them with an inline gradient instead.
+const BLOG_COLORS: Record<string, string> = {
+  'indigo-500': '#6366f1', 'indigo-600': '#4f46e5', 'indigo-700': '#4338ca', 'indigo-800': '#3730a3', 'indigo-900': '#312e81',
+  'blue-500': '#3b82f6', 'blue-600': '#2563eb', 'blue-700': '#1d4ed8', 'blue-800': '#1e40af', 'cyan-400': '#22d3ee', 'cyan-500': '#06b6d4',
+  'cyan-600': '#0891b2', 'cyan-700': '#0e7490', 'sky-500': '#0ea5e9', 'sky-600': '#0284c7', 'teal-500': '#14b8a6', 'teal-600': '#0d9488',
+  'emerald-500': '#10b981', 'emerald-600': '#059669', 'green-500': '#22c55e', 'green-600': '#16a34a', 'lime-500': '#84cc16',
+  'yellow-500': '#eab308', 'amber-500': '#f59e0b', 'amber-600': '#d97706', 'orange-500': '#f97316', 'orange-600': '#ea580c',
+  'red-500': '#ef4444', 'red-600': '#dc2626', 'rose-500': '#f43f5e', 'rose-600': '#e11d48', 'pink-500': '#ec4899', 'pink-600': '#db2777',
+  'fuchsia-500': '#d946ef', 'fuchsia-600': '#c026d3', 'purple-500': '#a855f7', 'purple-600': '#9333ea', 'violet-500': '#8b5cf6',
+  'violet-600': '#7c3aed', 'slate-700': '#334155', 'slate-800': '#1e293b', 'slate-900': '#0f172a',
+};
+
+function blogGradientStyle(gradient: string, direction = '135deg'): React.CSSProperties {
+  const tokens = String(gradient || '').split(/\s+/);
+  const pick = (prefix: string) => {
+    const t = tokens.find((x) => x.startsWith(prefix));
+    return t ? BLOG_COLORS[t.slice(prefix.length)] : undefined;
+  };
+  const from = pick('from-') || '#4f46e5';
+  const via = pick('via-') || '#2563eb';
+  const to = pick('to-') || '#06b6d4';
+  return { backgroundImage: `linear-gradient(${direction}, ${from}, ${via}, ${to})` };
+}
+
 export default function BlogsPage() {
   const { store } = useSiteStore();
   const [search, setSearch] = useState('');
@@ -74,6 +107,17 @@ export default function BlogsPage() {
     () => publishedPosts.find((a) => a.slug === readingSlug),
     [publishedPosts, readingSlug]
   );
+
+  // Count a real read for the opened post (stored in the backend, shown to the admin only).
+  const activeSlug = activeArticle?.slug;
+  useEffect(() => {
+    if (!activeSlug) return;
+    try {
+      navigator.sendBeacon('/api/blog/view', JSON.stringify({ slug: activeSlug }));
+    } catch {
+      // Counting is optional
+    }
+  }, [activeSlug]);
 
   const openArticle = (slug: string) => {
     setReadingSlug(slug);
@@ -149,6 +193,7 @@ export default function BlogsPage() {
               {activeArticle ? (
                 <div className="space-y-6">
                   <div className="flex flex-wrap items-center justify-between gap-3">
+                    {SHOW_BACK_BUTTON && (
                     <button
                       type="button"
                       onClick={closeArticle}
@@ -157,6 +202,7 @@ export default function BlogsPage() {
                       <ArrowLeft className="w-4 h-4" />
                       Back to All Blog Posts
                     </button>
+                    )}
 
                     <button
                       type="button"
@@ -169,7 +215,7 @@ export default function BlogsPage() {
                   </div>
 
                   <article className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-                    <div className={`bg-gradient-to-r ${activeArticle.gradient} p-6 sm:p-10 text-white space-y-4`}>
+                    <div className={`bg-gradient-to-r ${activeArticle.gradient} p-6 sm:p-10 text-white space-y-4`} style={blogGradientStyle(activeArticle.gradient, 'to right')}>
                       <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-white/90">
                         <span className="px-3 py-1 rounded-full bg-white/20 backdrop-blur-sm">
                           {activeArticle.category}
@@ -178,14 +224,18 @@ export default function BlogsPage() {
                           <Calendar className="w-3.5 h-3.5" />
                           {activeArticle.publishedAt}
                         </span>
+                        {SHOW_READ_TIME && (
                         <span className="inline-flex items-center gap-1">
                           <Clock className="w-3.5 h-3.5" />
                           {activeArticle.readTime}
                         </span>
+                        )}
+                        {SHOW_READ_COUNTS && (
                         <span className="inline-flex items-center gap-1">
                           <Eye className="w-3.5 h-3.5" />
                           {activeArticle.views.toLocaleString()} reads
                         </span>
+                        )}
                       </div>
                       <h2 className="text-2xl sm:text-3xl font-extrabold leading-tight">{activeArticle.title}</h2>
                       <p className="text-sm sm:text-base text-white/90 leading-relaxed max-w-2xl">
@@ -280,16 +330,18 @@ export default function BlogsPage() {
                     <>
                       {featuredPost && (
                         <article className="group rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm hover:shadow-xl hover:border-indigo-500/40 transition-all">
-                          <div className={`bg-gradient-to-r ${featuredPost.gradient} p-6 sm:p-8 text-white`}>
+                          <div className={`bg-gradient-to-r ${featuredPost.gradient} p-6 sm:p-8 text-white`} style={blogGradientStyle(featuredPost.gradient, 'to right')}>
                             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-sm text-xs font-bold">
                                 <Sparkles className="w-3.5 h-3.5" />
                                 Featured &bull; {featuredPost.category}
                               </span>
+                              {SHOW_READ_COUNTS && (
                               <span className="text-xs font-medium text-white/90 inline-flex items-center gap-1">
                                 <Eye className="w-3.5 h-3.5" />
                                 {featuredPost.views.toLocaleString()} reads
                               </span>
+                              )}
                             </div>
                             <h2 className="text-2xl sm:text-3xl font-extrabold leading-snug">
                               <button
@@ -317,10 +369,12 @@ export default function BlogsPage() {
                                   <Calendar className="w-3.5 h-3.5" />
                                   {featuredPost.publishedAt}
                                 </span>
+                                {SHOW_READ_TIME && (
                                 <span className="inline-flex items-center gap-1">
                                   <Clock className="w-3.5 h-3.5" />
                                   {featuredPost.readTime}
                                 </span>
+                                )}
                               </div>
 
                               <button
@@ -344,16 +398,34 @@ export default function BlogsPage() {
                               className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 overflow-hidden shadow-sm hover:shadow-xl hover:-translate-y-0.5 hover:border-indigo-500/40 transition-all flex flex-col justify-between"
                             >
                               <div>
-                                <div className={`h-2.5 bg-gradient-to-r ${post.gradient}`} />
+                                {/* Thumbnail */}
+                                <button
+                                  type="button"
+                                  onClick={() => openArticle(post.slug)}
+                                  aria-label={post.title}
+                                  tabIndex={-1}
+                                  className="relative block w-full aspect-[16/9] overflow-hidden text-left text-white"
+                                  style={blogGradientStyle(post.gradient)}
+                                >
+                                  <span className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-white/10" aria-hidden="true" />
+                                  <span className="absolute left-5 bottom-4 right-5">
+                                    <span className="block text-xl sm:text-2xl font-extrabold leading-tight drop-shadow-sm">{post.category}</span>
+                                    <span className="block mt-1 text-[10px] font-bold uppercase tracking-widest text-white/80">
+                                      {store.settings.brandName} Guide
+                                    </span>
+                                  </span>
+                                </button>
                                 <div className="p-5 sm:p-6 space-y-3">
                                   <div className="flex items-center justify-between gap-2 text-[11px]">
                                     <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-bold">
                                       {post.category}
                                     </span>
+                                    {SHOW_READ_TIME && (
                                     <span className="text-slate-400 inline-flex items-center gap-1">
                                       <Clock className="w-3 h-3" />
                                       {post.readTime}
                                     </span>
+                                    )}
                                   </div>
 
                                   <h3 className="text-lg font-extrabold text-slate-900 dark:text-white leading-snug group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition">
@@ -421,6 +493,7 @@ export default function BlogsPage() {
                           <Tag className={`w-3.5 h-3.5 ${active ? 'text-indigo-200' : 'text-slate-400'}`} />
                           {cat}
                         </span>
+                        {SHOW_CATEGORY_COUNTS && (
                         <span
                           className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
                             active
@@ -430,6 +503,7 @@ export default function BlogsPage() {
                         >
                           {count}
                         </span>
+                        )}
                       </button>
                     );
                   })}
@@ -447,16 +521,29 @@ export default function BlogsPage() {
                       key={post.slug}
                       type="button"
                       onClick={() => openArticle(post.slug)}
-                      className="w-full text-left py-3 first:pt-0 last:pb-0 group space-y-1"
+                      className="w-full text-left py-3 first:pt-0 last:pb-0 group flex items-start gap-3"
                     >
+                      <span
+                        aria-hidden="true"
+                        className="w-14 h-14 shrink-0 rounded-xl text-white text-[10px] font-extrabold leading-tight flex items-end p-1.5 overflow-hidden"
+                        style={blogGradientStyle(post.gradient)}
+                      >
+                        {post.category}
+                      </span>
+                      <span className="min-w-0 space-y-1">
                       <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition line-clamp-2">
                         {post.title}
                       </p>
                       <div className="flex items-center gap-2.5 text-[11px] text-slate-500">
                         <span>{post.publishedAt}</span>
+                        {SHOW_READ_TIME && (
+                          <>
                         <span>&bull;</span>
                         <span>{post.readTime}</span>
+                          </>
+                        )}
                       </div>
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -475,17 +562,24 @@ export default function BlogsPage() {
                       onClick={() => openArticle(post.slug)}
                       className="w-full text-left flex items-start gap-3 p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group"
                     >
-                      <span className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-extrabold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                      <span
+                        aria-hidden="true"
+                        className="relative w-14 h-14 rounded-xl text-white font-extrabold text-base flex items-center justify-center shrink-0"
+                        style={blogGradientStyle(post.gradient)}
+                      >
                         0{idx + 1}
                       </span>
                       <div className="min-w-0 space-y-1">
                         <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition line-clamp-2">
                           {post.title}
                         </p>
+                        {SHOW_READ_COUNTS && (
                         <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                           <Eye className="w-3 h-3 text-emerald-500" />
                           {post.views.toLocaleString()} reads
                         </p>
+                        )}
+                        <p className="text-[11px] text-slate-500">{post.category}</p>
                       </div>
                     </button>
                   ))}

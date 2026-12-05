@@ -29,6 +29,7 @@ interface SeoPost {
   headings: number;
   images: number;
   url: string;
+  views?: number;
   seo: SeoFields;
 }
 
@@ -301,7 +302,7 @@ export default function AdminBlogSeoPanel({ editingPostId }: { editingPostId: st
                     <div className="flex-1 min-w-0">
                       <p className="font-semibold text-sm break-words">{p.title}</p>
                       <p className="text-xs text-slate-500">
-                        {p.status === 'published' ? 'Published' : 'Draft'} · {p.category} · {p.words} words
+                        {p.status === 'published' ? 'Published' : 'Draft'} · {p.category} · {p.words} words · {(p.views || 0).toLocaleString()} views
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2 items-center">

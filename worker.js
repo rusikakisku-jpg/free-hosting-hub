@@ -4980,6 +4980,8 @@ async function ensureBlogSeoSchema(db) {
     db.prepare(
       'CREATE TABLE IF NOT EXISTS blog_meta (post_id TEXT PRIMARY KEY, content_hash TEXT NOT NULL, first_published_at TEXT NOT NULL, modified_at TEXT NOT NULL)',
     ),
+    // Real read counts (kept separate from blog_posts, which the admin rewrites on every save). Shown to the admin only.
+    db.prepare('CREATE TABLE IF NOT EXISTS blog_views (slug TEXT PRIMARY KEY, views INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)'),
   ]);
   blogSchemaReady = true;
 }
@@ -5364,7 +5366,7 @@ function blogCard(p, { headingTag = 'h3', featured = false } = {}) {
 <div class="body">
 <${headingTag}><a href="/blogs/${p.slug}/">${escapeHtml(p.title)}</a></${headingTag}>
 <p>${escapeHtml(blogTrim(p.metaDescription || p.summary || blogPlainText(p.contentHtml), featured ? 220 : 140))}</p>
-<div class="meta"><span>${escapeHtml(p.author)}</span><span>${escapeHtml(blogDisplayDate(p.publishedIso))}</span><span>${escapeHtml(p.readTime)}</span></div>
+<div class="meta"><span>${escapeHtml(p.author)}</span><span>${escapeHtml(blogDisplayDate(p.publishedIso))}</span></div>
 </div></article>`;
 }
 
@@ -5463,7 +5465,7 @@ ${post.summary ? `<p class="lead">${escapeHtml(post.summary)}</p>` : ''}
     post.modifiedIso && blogDisplayDate(post.modifiedIso) !== blogDisplayDate(post.publishedIso)
       ? `<span>Updated <time datetime="${escapeHtml(post.modifiedIso)}">${escapeHtml(blogDisplayDate(post.modifiedIso))}</time></span>`
       : ''
-  }<span>${escapeHtml(post.readTime)}</span></div>
+  }</div>
 </div>
 ${post.coverImage ? `<div class="post-cover" style="${coverStyle}" role="img" aria-label="${escapeHtml(post.coverAlt || post.title)}"></div>` : ''}
 </div></section>
@@ -5485,7 +5487,7 @@ ${toc.length >= 2 ? `<nav class="box toc" aria-label="Table of contents"><h2>On 
 <a href="https://www.linkedin.com/sharing/share-offsite/?url=${shareUrl}" target="_blank" rel="noopener nofollow">LinkedIn</a>
 <button type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText(location.href);this.textContent='Copied!'">Copy link</button>
 </div></div>
-${related.length ? `<div class="box"><h2>Related articles</h2>${related.map((p) => `<p style="margin:0 0 12px"><a href="/blogs/${p.slug}/" style="color:var(--text);font-weight:700">${escapeHtml(p.title)}</a><br><span style="font-size:13px;color:var(--muted)">${escapeHtml(p.readTime)}</span></p>`).join('')}</div>` : ''}
+${related.length ? `<div class="box"><h2>Related articles</h2>${related.map((p) => `<p style="margin:0 0 12px"><a href="/blogs/${p.slug}/" style="color:var(--text);font-weight:700">${escapeHtml(p.title)}</a><br><span style="font-size:13px;color:var(--muted)">${escapeHtml(p.category)}</span></p>`).join('')}</div>` : ''}
 </aside>
 </div></main>`;
   const jsonLd = [
@@ -5527,7 +5529,7 @@ ${related.length ? `<div class="box"><h2>Related articles</h2>${related.map((p) 
     ogType: 'article',
     image: post.coverImage,
     jsonLd,
-    body,
+    body: `${body}<script>try{navigator.sendBeacon('/api/blog/view',${JSON.stringify(JSON.stringify({ slug: post.slug })).replace(/</g, '\\u003c')})}catch(e){}</script>`,
     adsense,
     extraHead,
   });
@@ -5599,6 +5601,8 @@ async function handleAdminBlogSeoApi(request, env, url) {
       getKvJson(db, 'adsense_settings').catch(() => null),
     ]);
     const seoById = new Map((seoRows.results || []).map((r) => [r.post_id, r]));
+    const viewRows = await db.prepare('SELECT slug, views FROM blog_views').all();
+    const viewsBySlug = new Map((viewRows.results || []).map((r) => [r.slug, Number(r.views || 0)]));
     const posts = (rows.results || []).map((r) => {
       const text = blogPlainText(r.content_html);
       const s = seoById.get(r.id) || {};
@@ -5613,6 +5617,7 @@ async function handleAdminBlogSeoApi(request, env, url) {
         headings: (String(r.content_html || '').match(/<h2[\s>]/gi) || []).length,
         images: (String(r.content_html || '').match(/<img[\s>]/gi) || []).length,
         url: `https://${STATIC_MAIN_ROOT}/blogs/${blogSlugify(r.slug)}/`,
+        views: viewsBySlug.get(blogSlugify(r.slug)) || 0,
         seo: {
           metaTitle: s.meta_title || '',
           metaDescription: s.meta_description || '',
@@ -5678,12 +5683,41 @@ async function handleAdminBlogSeoApi(request, env, url) {
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
+/** POST /api/blog/view {slug}: counts one read per visitor per post every 6 hours (stored, shown to the admin only). */
+async function handleBlogViewApi(request, env) {
+  let slug = '';
+  try {
+    slug = blogSlugify(JSON.parse((await request.text()).slice(0, 500)).slug);
+  } catch {
+    slug = '';
+  }
+  if (!slug) return jsonResponse({ ok: false }, 400);
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensureBlogSeoSchema(db);
+  const known = await db.prepare("SELECT 1 AS ok FROM blog_posts WHERE slug = ? AND status = 'published'").bind(slug).first();
+  if (!known) return jsonResponse({ ok: false }, 404);
+  const ip = getClientIp(request) || 'unknown';
+  const seen = await enforceRateLimits(db, [{ bucket: `blogview:${ip}:${slug}`, limit: 1, windowSeconds: 6 * 3600 }]);
+  if (!seen) {
+    await db
+      .prepare('INSERT INTO blog_views (slug, views, updated_at) VALUES (?, 1, ?) ON CONFLICT(slug) DO UPDATE SET views = views + 1, updated_at = excluded.updated_at')
+      .bind(slug, new Date().toISOString())
+      .run();
+  }
+  return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
+}
+
 /** Blog pages, sitemap, ads.txt and the AdSense code on public pages. Returns null when not handled. */
 async function maybeServeBlog(request, env, url, host) {
   if (!BLOG_SSR_ENABLED) return null;
   if (url.pathname === '/api/admin/blog-seo' || url.pathname === '/api/admin/adsense') {
     if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
     return handleAdminBlogSeoApi(request, env, url);
+  }
+  if (url.pathname === '/api/blog/view') {
+    if (!blogIsMainHost(host) || request.method !== 'POST' || !env.DB) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+    return handleBlogViewApi(request, env);
   }
   if (!blogIsMainHost(host) || !env.DB || (request.method !== 'GET' && request.method !== 'HEAD')) return null;
   const origin = `https://${host === 'localhost' || host.endsWith('.workers.dev') ? host : STATIC_MAIN_ROOT}`;
