@@ -68,6 +68,8 @@ import DomainsManagerPanel from '@/components/client/DomainsManagerPanel';
 import MySQLDatabasesPanel from '@/components/client/MySQLDatabasesPanel';
 import FileManagerPanel from '@/components/client/FileManagerPanel';
 import PlansPanel from '@/components/client/PlansPanel';
+import LoginHistoryPanel from '@/components/client/LoginHistoryPanel';
+import { History as LoginHistoryIcon } from 'lucide-react';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 import { useTheme } from '@/components/ThemeProvider';
 import type { AdminTicket } from '@/components/admin/adminData';
@@ -198,7 +200,8 @@ type DashboardTab =
   | 'support'
   | 'plans'
   | 'profile'
-  | 'account';
+  | 'account'
+  | 'logins';
 
 /** Readable URL for each dashboard section: /dashboard/<slug>/ (Overview = plain /dashboard/). */
 const DASHBOARD_TAB_SLUGS: Record<DashboardTab, string> = {
@@ -216,6 +219,7 @@ const DASHBOARD_TAB_SLUGS: Record<DashboardTab, string> = {
   plans: 'plans',
   profile: 'profile',
   account: 'security',
+  logins: 'login-history',
 };
 
 const DASHBOARD_TAB_FROM_SLUG: Record<string, DashboardTab> = {
@@ -231,6 +235,7 @@ const DASHBOARD_TAB_FROM_SLUG: Record<string, DashboardTab> = {
   plans: 'plans',
   profile: 'profile',
   security: 'account',
+  'login-history': 'logins',
 };
 
 /**
@@ -1488,6 +1493,7 @@ export default function ClientDashboard({
     { id: 'plans', label: 'Plans', icon: Crown, badge: 'Upgrade' },
     { id: 'profile', label: 'Profile', icon: User },
     { id: 'account', label: 'Account & Security', icon: ShieldCheck },
+    { id: 'logins', label: 'Login History', icon: LoginHistoryIcon },
   ];
 
   const filteredTickets = useMemo(() => {
@@ -3910,6 +3916,7 @@ export default function ClientDashboard({
               )}
 
               {/* COMPREHENSIVE ACCOUNT & SECURITY TAB */}
+              {activeTab === 'logins' && <LoginHistoryPanel />}
               {activeTab === 'account' && (
                 <div className="space-y-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

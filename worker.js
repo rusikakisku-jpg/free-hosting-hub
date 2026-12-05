@@ -4630,7 +4630,9 @@ async function handleAdminPhpApi(request, env, url) {
 // Clean section URLs: setup host /users, /servers, ... → admin console page;
 // /dashboard/<section>/ → client dashboard page. Only these fixed section names are accepted.
 const ADMIN_CLEAN_SECTIONS = new Set(['users', 'hosting-accounts', 'static-websites', 'servers', 'php-websites', 'payments', 'orders', 'domains', 'plans', 'support', 'blogs', 'settings']);
+ADMIN_CLEAN_SECTIONS.add('login-history');
 const DASHBOARD_CLEAN_SECTIONS = new Set(['hosting', 'domains', 'apps', 'databases', 'file-manager', 'email', 'cron-jobs', 'backups', 'support', 'plans', 'profile', 'security']);
+DASHBOARD_CLEAN_SECTIONS.add('login-history');
 
 async function serveCleanSectionPage(request, env, url, host) {
   let target = '';
@@ -5969,6 +5971,282 @@ You received this email because a website was created in your Free Hosting Hub a
   }
 }
 
+// ===================== Login history =====================
+// Every sign-in to a user account is recorded (time, method, IP, approximate location, device). Users see their own
+// history in the dashboard; the admin sees it per user and across all users. Recording never changes or delays a
+// sign-in result: it runs after the existing auth handler and every error is ignored.
+const LOGIN_HISTORY_PATHS = new Map([
+  ['/api/auth/login', 'password'],
+  ['/api/auth/google', 'google'],
+  ['/api/auth/google/callback', 'google'],
+  ['/api/auth/register', 'signup'],
+  ['/api/auth/verify-email', 'email-code'],
+]);
+const LOGIN_HISTORY_KEEP_DAYS = 180;
+let loginHistoryReady = false;
+
+async function ensureLoginHistoryTable(db) {
+  if (loginHistoryReady) return;
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS login_history (id TEXT PRIMARY KEY, email TEXT NOT NULL, result TEXT NOT NULL, method TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '', session_ref TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_login_history_email ON login_history (email, created_at)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_login_history_created ON login_history (created_at)'),
+  ]);
+  loginHistoryReady = true;
+}
+
+/** One-way reference of a session token (the token itself is never stored), used to mark "this device". */
+async function loginSessionRef(token) {
+  if (!token) return '';
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(`login-ref:${token}`));
+  return toHex(new Uint8Array(digest)).slice(0, 24);
+}
+
+/** The user session token a response sets (empty when the response does not sign anyone in). */
+function loginTokenFromResponse(response) {
+  const list =
+    typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [response.headers.get('set-cookie') || ''];
+  for (const cookie of list) {
+    const match = String(cookie).match(new RegExp(`(?:^|[,;]\\s*)${USER_COOKIE}=([^;,]+)`));
+    if (match && !/max-age=0/i.test(cookie)) {
+      try {
+        return decodeURIComponent(match[1]);
+      } catch {
+        return '';
+      }
+    }
+  }
+  return '';
+}
+
+function loginClean(value, max) {
+  return String(value || '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .slice(0, max);
+}
+
+async function recordLoginEvent(env, request, { email, result, method, reason = '', sessionRef = '' }) {
+  try {
+    const db = env.DB;
+    if (!db || !email) return;
+    await ensureLoginHistoryTable(db);
+    const cf = request.cf || {};
+    await db
+      .prepare(
+        'INSERT INTO login_history (id, email, result, method, reason, ip, country, region, city, user_agent, session_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        newId('lgn'),
+        loginClean(email, 190),
+        result,
+        method,
+        reason,
+        loginClean(getClientIp(request), 64),
+        loginClean(cf.country || request.headers.get('cf-ipcountry') || '', 8),
+        loginClean(cf.region, 80),
+        loginClean(cf.city, 80),
+        loginClean(request.headers.get('user-agent'), 400),
+        sessionRef,
+        new Date().toISOString(),
+      )
+      .run();
+    if (Math.random() < 0.02) {
+      const cutoff = new Date(Date.now() - LOGIN_HISTORY_KEEP_DAYS * 86400000).toISOString();
+      await db.prepare('DELETE FROM login_history WHERE created_at < ?').bind(cutoff).run();
+    }
+  } catch {
+    // Login history is best effort
+  }
+}
+
+/** Runs the existing auth handler unchanged, then records the sign-in (or the failed password attempt). */
+async function handleUserAuthApiWithLoginHistory(request, env, url) {
+  const method = LOGIN_HISTORY_PATHS.get(url.pathname) || 'password';
+  let attemptedEmail = '';
+  if (url.pathname === '/api/auth/login' && request.method === 'POST') {
+    try {
+      attemptedEmail = String((await request.clone().json())?.email || '')
+        .trim()
+        .toLowerCase();
+    } catch {
+      attemptedEmail = '';
+    }
+  }
+  const response = await handleUserAuthApi(request, env, url);
+  try {
+    const token = loginTokenFromResponse(response);
+    if (token) {
+      const payload = await verifyTokenWithKey(token, await getUserSigningKey(env));
+      if (payload?.email && !payload.purpose) {
+        await recordLoginEvent(env, request, { email: String(payload.email).toLowerCase(), result: 'success', method, sessionRef: await loginSessionRef(token) });
+      }
+    } else if (
+      attemptedEmail &&
+      attemptedEmail.length <= 190 &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(attemptedEmail) &&
+      (response.status === 401 || response.status === 403) &&
+      env.DB
+    ) {
+      // Failed attempts are stored only for real accounts (emails typed by bots for unknown accounts are not kept).
+      // Repeated attempts are already limited by the sign-in rate limits (429 answers are not stored).
+      const exists = await env.DB.prepare('SELECT status FROM auth_users WHERE email = ?').bind(attemptedEmail).first();
+      if (exists) {
+        let reason = 'wrong-password';
+        if (response.status === 403) {
+          const data = await response
+            .clone()
+            .json()
+            .catch(() => ({}));
+          reason = data?.requiresVerification ? 'email-not-verified' : 'account-suspended';
+        }
+        await recordLoginEvent(env, request, { email: attemptedEmail, result: 'failed', method, reason });
+      }
+    }
+  } catch {
+    // Never affects the sign-in
+  }
+  return response;
+}
+
+function describeLoginDevice(ua) {
+  const s = String(ua || '');
+  const browser = /Edg(e|A|iOS)?\//.test(s)
+    ? 'Edge'
+    : /OPR\/|Opera/.test(s)
+      ? 'Opera'
+      : /SamsungBrowser\//.test(s)
+        ? 'Samsung Internet'
+        : /Firefox\/|FxiOS\//.test(s)
+          ? 'Firefox'
+          : /Chrome\/|CriOS\//.test(s)
+            ? 'Chrome'
+            : /Safari\//.test(s)
+              ? 'Safari'
+              : s
+                ? 'Other browser'
+                : 'Unknown';
+  const os = /Android/.test(s)
+    ? 'Android'
+    : /iPhone|iPod/.test(s)
+      ? 'iPhone (iOS)'
+      : /iPad/.test(s)
+        ? 'iPad (iPadOS)'
+        : /Windows/.test(s)
+          ? 'Windows'
+          : /CrOS/.test(s)
+            ? 'ChromeOS'
+            : /Mac OS X|Macintosh/.test(s)
+              ? 'macOS'
+              : /Linux/.test(s)
+                ? 'Linux'
+                : 'Unknown';
+  const device = /iPad|Tablet/.test(s) || (/Android/.test(s) && !/Mobile/.test(s)) ? 'tablet' : /Mobi|iPhone|iPod/.test(s) ? 'mobile' : 'desktop';
+  return { browser, os, device };
+}
+
+function formatLoginEvent(row, currentRef, admin) {
+  const event = {
+    id: row.id,
+    at: row.created_at,
+    result: row.result,
+    method: row.method,
+    reason: row.reason || '',
+    ip: row.ip || '',
+    country: row.country || '',
+    region: row.region || '',
+    city: row.city || '',
+    ...describeLoginDevice(row.user_agent),
+    current: Boolean(currentRef && row.session_ref && row.session_ref === currentRef),
+  };
+  if (admin) {
+    event.email = row.email;
+    event.userAgent = row.user_agent || '';
+  }
+  return event;
+}
+
+function loginHistorySummary(rows) {
+  const monthAgo = new Date(Date.now() - 30 * 86400000).toISOString();
+  const ok = rows.filter((r) => r.result === 'success');
+  return {
+    total: rows.length,
+    lastSuccessAt: ok[0]?.created_at || '',
+    failed30d: rows.filter((r) => r.result === 'failed' && r.created_at >= monthAgo).length,
+    devices: new Set(ok.map((r) => { const d = describeLoginDevice(r.user_agent); return `${d.browser}|${d.os}`; })).size,
+    countries: new Set(ok.map((r) => r.country).filter(Boolean)).size,
+  };
+}
+
+/** GET /api/account/login-history: the signed-in user's own sign-ins (last 100). */
+async function handleAccountLoginHistoryApi(request, env) {
+  if (request.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  const db = env.DB;
+  if (!db) return jsonResponse({ ok: false, error: 'Database is not connected.' }, 503);
+  const payload = await readUserSessionPayload(request, env);
+  if (!payload) return jsonResponse({ ok: false, error: 'Please sign in again.' }, 401);
+  await ensureD1Schema(db);
+  const user = await db.prepare('SELECT password_hash, status FROM auth_users WHERE email = ?').bind(String(payload.email).toLowerCase()).first();
+  if (!user || user.status === 'suspended' || !(await sessionMatchesUser(payload, user))) {
+    return jsonResponse({ ok: false, error: 'Please sign in again.' }, 401);
+  }
+  const limited = await enforceRateLimits(db, [{ bucket: `loginhist:${payload.email}`, limit: 60, windowSeconds: 300 }]);
+  if (limited) return limited;
+  await ensureLoginHistoryTable(db);
+  const { results } = await db
+    .prepare('SELECT * FROM login_history WHERE email = ? ORDER BY created_at DESC LIMIT 100')
+    .bind(String(payload.email).toLowerCase())
+    .all();
+  const rows = results || [];
+  const currentRef = await loginSessionRef(readCookie(request, USER_COOKIE));
+  return jsonResponse({ ok: true, events: rows.map((r) => formatLoginEvent(r, currentRef, false)), summary: loginHistorySummary(rows) });
+}
+
+/** GET /api/admin/login-history (setup host, admin only): one user (?email=) or all users, with filters. */
+async function handleAdminLoginHistoryApi(request, env, url) {
+  if (request.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  if (!(await verifyAdminCookie(request, env))) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  if (!db) return jsonResponse({ ok: false, error: 'Database is not connected.' }, 503);
+  await ensureLoginHistoryTable(db);
+  const email = String(url.searchParams.get('email') || '').trim().toLowerCase().slice(0, 190);
+  const result = url.searchParams.get('result');
+  const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 100);
+  const where = [];
+  const binds = [];
+  if (email) {
+    where.push('email = ?');
+    binds.push(email);
+  }
+  if (result === 'success' || result === 'failed') {
+    where.push('result = ?');
+    binds.push(result);
+  }
+  if (q) {
+    where.push("(email LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\' OR city LIKE ? ESCAPE '\\')");
+    const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    binds.push(like, like, like);
+  }
+  const sql = `SELECT * FROM login_history${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT ${email ? 200 : 300}`;
+  const { results } = await db.prepare(sql).bind(...binds).all();
+  const rows = results || [];
+  const dayAgo = new Date(Date.now() - 86400000).toISOString();
+  const stats = await db
+    .prepare(
+      "SELECT SUM(CASE WHEN result = 'success' THEN 1 ELSE 0 END) AS ok24, SUM(CASE WHEN result = 'failed' THEN 1 ELSE 0 END) AS failed24, COUNT(DISTINCT CASE WHEN result = 'success' THEN email END) AS users24 FROM login_history WHERE created_at >= ?" +
+        (email ? ' AND email = ?' : ''),
+    )
+    .bind(...(email ? [dayAgo, email] : [dayAgo]))
+    .first();
+  return jsonResponse({
+    ok: true,
+    events: rows.map((r) => formatLoginEvent(r, '', true)),
+    summary: email ? loginHistorySummary(rows) : undefined,
+    stats: { success24h: Number(stats?.ok24 || 0), failed24h: Number(stats?.failed24 || 0), users24h: Number(stats?.users24 || 0) },
+  });
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -7195,6 +7473,17 @@ const worker = {
       return handleMofhCallback(request, env, url);
     }
 
+    // Login history: sign-ins are recorded around the existing auth handler; users and the admin can read them.
+    if (LOGIN_HISTORY_PATHS.has(url.pathname)) {
+      return handleUserAuthApiWithLoginHistory(request, env, url);
+    }
+    if (url.pathname === '/api/account/login-history') {
+      return handleAccountLoginHistoryApi(request, env);
+    }
+    if (url.pathname === '/api/admin/login-history') {
+      if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+      return handleAdminLoginHistoryApi(request, env, url);
+    }
     if (url.pathname.startsWith('/api/auth/')) {
       return handleUserAuthApi(request, env, url);
     }

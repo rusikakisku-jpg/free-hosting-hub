@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { History as LoginHistoryIcon } from 'lucide-react';
+import LoginHistoryList from '@/components/account/LoginHistoryList';
 import {
   AppWindow,
   Archive,
@@ -254,6 +256,11 @@ export default function AdminUserDetailPanel({
               {!data.user && (
                 <p className="text-xs text-amber-600">This user has no login account (added manually in the admin panel).</p>
               )}
+
+              {/* Login history of this user */}
+              <Section icon={LoginHistoryIcon} title="Login History">
+                <LoginHistoryList endpoint={`/api/admin/login-history?email=${encodeURIComponent(email)}`} admin compact />
+              </Section>
 
               {/* Real hosting accounts */}
               <Section icon={Server} title="Hosting Accounts (MOFH)" count={data.hostingAccounts.length}>

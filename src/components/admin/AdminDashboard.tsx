@@ -45,6 +45,7 @@ import AdminServersPanel, { AdminServersIcon } from './AdminServersPanel';
 import AdminPhpSitesPanel, { AdminPhpSitesIcon } from './AdminPhpSitesPanel';
 import AdminBlogSeoPanel from './AdminBlogSeoPanel';
 import AdminPaymentsPanel, { AdminOrdersIcon, AdminPaymentsIcon } from './AdminPaymentsPanel';
+import AdminLoginHistoryPanel, { AdminLoginHistoryIcon } from './AdminLoginHistoryPanel';
 import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -137,6 +138,7 @@ const ADMIN_SERVERS_TAB = 'servers' as string as AdminTab;
 const ADMIN_PHP_TAB = 'phpSites' as string as AdminTab;
 const ADMIN_PAYMENTS_TAB = 'payments' as string as AdminTab;
 const ADMIN_ORDERS_TAB = 'billingOrders' as string as AdminTab;
+const ADMIN_LOGINS_TAB = 'loginHistory' as string as AdminTab;
 
 /** Readable URL for each admin section on the setup host: /<slug> (Overview = plain /). */
 const ADMIN_TAB_SLUGS: Record<string, string> = {
@@ -148,6 +150,7 @@ const ADMIN_TAB_SLUGS: Record<string, string> = {
   phpSites: 'php-websites',
   payments: 'payments',
   billingOrders: 'orders',
+  loginHistory: 'login-history',
   domains: 'domains',
   plans: 'plans',
   tickets: 'support',
@@ -581,6 +584,7 @@ export function AdminDashboard() {
       items: [
         { id: 'overview', label: 'Overview', icon: LayoutDashboard },
         { id: 'users', label: 'Users & Accounts', icon: Users, badge: users.length },
+        { id: ADMIN_LOGINS_TAB, label: 'Login History', icon: AdminLoginHistoryIcon },
         { id: 'hosting', label: 'Hosting Accounts', icon: Server },
         { id: ADMIN_STATIC_SITES_TAB, label: 'Static Websites', icon: AdminStaticSitesIcon },
         { id: ADMIN_SERVERS_TAB, label: 'Servers', icon: AdminServersIcon },
@@ -1596,6 +1600,11 @@ export function AdminDashboard() {
           {tab === ADMIN_PHP_TAB && <AdminPhpSitesPanel onNotify={notify} />}
           {tab === ADMIN_PAYMENTS_TAB && <AdminPaymentsPanel onNotify={notify} section="methods" />}
           {tab === ADMIN_ORDERS_TAB && <AdminPaymentsPanel onNotify={notify} section="orders" />}
+          {tab === ADMIN_LOGINS_TAB && (
+            <AdminLoginHistoryPanel
+              onOpenUser={(email) => setViewingUser(users.find((u) => u.email.toLowerCase() === email.toLowerCase()) || ({ email, name: email } as AdminUser))}
+            />
+          )}
 
           {tab === 'tickets' && (
             <SupportDeskPanel tickets={tickets} setTickets={updateTickets} search={search} onNotify={notify} />
