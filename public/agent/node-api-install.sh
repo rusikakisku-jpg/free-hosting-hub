@@ -49,7 +49,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "3"
+VERSION = "4"
 SECRET = open("/etc/fhh/node-api.secret").read().strip().encode()
 BIN = "/usr/local/hestia/bin/"
 MAX_BODY = 15 * 1024 * 1024  # file manager uploads (10 MB file as base64)
@@ -58,13 +58,16 @@ NONCES = {}
 NONCE_LOCK = threading.Lock()
 WRITE_LOCK = threading.Lock()
 
-RE_USER = re.compile(r"^u[a-z0-9]{9}$")
+# Hosting accounts: u + 9 characters (older accounts) or fhb_ + 6 characters (new accounts).
+RE_USER = re.compile(r"^(?:u[a-z0-9]{9}|fhb_[a-z0-9]{6})$")
 RE_DOMAIN = re.compile(r"^(?=.{4,190}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 RE_PASS = re.compile(r"^[A-Za-z0-9!@#%^*_+=.-]{12,64}$")
 RE_EMAIL = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
 RE_WPUSER = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
 RE_TITLE = re.compile(r"^[A-Za-z0-9 .,!?&()_+-]{1,80}$")
-RE_DB = re.compile(r"^u[a-z0-9]{9}_[a-z0-9_]{1,40}$")
+RE_DB = re.compile(r"^(?:u[a-z0-9]{9}|fhb_[a-z0-9]{6})_[a-z0-9_]{1,40}$")
+# Last part of the FTP username (<user>_<suffix>); older accounts use "ftp".
+RE_FTP_SUFFIX = re.compile(r"^[a-z0-9]{2,8}$")
 PACKAGES = {"free"}
 # Paid plan packages (created from free.pkg by ensure_package): same isolation, larger limits.
 RE_PKG = re.compile(r"^fhh-[a-z0-9]{2,20}$")
@@ -140,15 +143,18 @@ def op_create_site(args):
     package = args.get("package", "free")
     if package not in PACKAGES and not (RE_PKG.match(str(package)) and os.path.isfile(f"{PKG_DIR}/{package}.pkg")):
         raise ApiError("invalid package")
+    ftp_suffix = args.get("ftpSuffix") or "ftp"
+    if not isinstance(ftp_suffix, str) or not RE_FTP_SUFFIX.match(ftp_suffix):
+        raise ApiError("invalid ftpSuffix")
     must("v-add-user", user, password, f"{user}@users.invalid", package)
     try:
         must("v-add-web-domain", user, domain)
         ssl = attach_ssl(user, domain)
-        must("v-add-web-domain-ftp", user, domain, "ftp", ftp_password)
+        must("v-add-web-domain-ftp", user, domain, ftp_suffix, ftp_password)
     except Exception:
         run("v-delete-user", user, "yes")
         raise
-    return {"user": user, "domain": domain, "ftpUser": f"{user}_ftp", "ssl": ssl}
+    return {"user": user, "domain": domain, "ftpUser": f"{user}_{ftp_suffix}", "ssl": ssl}
 
 
 def op_install_wordpress(args):
@@ -179,7 +185,10 @@ def op_set_ftp_password(args):
     user = need(args, "user", RE_USER)
     domain = need(args, "domain", RE_DOMAIN)
     password = need(args, "password", RE_PASS)
-    must("v-change-web-domain-ftp-password", user, domain, f"{user}_ftp", password)
+    ftp_user = args.get("ftpUser") or f"{user}_ftp"
+    if not isinstance(ftp_user, str) or not ftp_user.startswith(user + "_") or not RE_FTP_SUFFIX.match(ftp_user[len(user) + 1:]):
+        raise ApiError("invalid ftpUser")
+    must("v-change-web-domain-ftp-password", user, domain, ftp_user, password)
     return {}
 
 

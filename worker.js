@@ -4191,9 +4191,17 @@ function randomPhpPassword(len = 18) {
 
 function randomHestiaUser() {
   // Hosting usernames are read out in support chats: no look-alike characters (0/o, 1/l/i).
+  // New accounts: fhb_ + 6 characters (older accounts keep their u + 9 characters name).
   const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
-  const bytes = crypto.getRandomValues(new Uint8Array(9));
-  return `u${Array.from(bytes, (b) => chars[b % chars.length]).join('')}`;
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return `fhb_${Array.from(bytes, (b) => chars[b % chars.length]).join('')}`;
+}
+
+/** Last part of the hosting (= FTP) username, e.g. fhb_k3m9q2_x7: two characters, never "ftp" at the end. */
+function randomFtpSuffix() {
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(2));
+  return Array.from(bytes, (b) => chars[b % chars.length]).join('');
 }
 
 /** Signed call to a node's API. Retries once if the connection drops before any response. */
@@ -4408,6 +4416,7 @@ async function handlePhpSitesApi(request, env, url) {
         user: hestiaUser,
         password: randomPhpPassword(24),
         ftpPassword,
+        ftpSuffix: randomFtpSuffix(),
         domain: host,
         package: 'free',
       });
@@ -4509,7 +4518,7 @@ async function handlePhpSitesApi(request, env, url) {
     if (limited) return limited;
     const ftpPassword = randomPhpPassword();
     try {
-      await nodeApiCall(env, node, 'set_ftp_password', { user: row.hestia_user, domain: row.host, password: ftpPassword });
+      await nodeApiCall(env, node, 'set_ftp_password', { user: row.hestia_user, domain: row.host, password: ftpPassword, ...(row.ftp_user ? { ftpUser: row.ftp_user } : {}) });
     } catch (err) {
       return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
     }
@@ -5832,6 +5841,7 @@ async function maybeServeBlog(request, env, url, host) {
 /**
  * "Your hosting account is ready" email, sent after a website is created (free or paid). Best effort: a missing
  * email provider or a send error never affects the website. Passwords are never emailed (shown in the dashboard).
+ * Responsive, table-based layout with inline styles (works in Gmail, Outlook, Apple Mail and on phones).
  */
 async function sendHostingWelcomeEmail(env, email, details) {
   try {
@@ -5839,61 +5849,117 @@ async function sendHostingWelcomeEmail(env, email, details) {
     const settings = (await getKvJson(env.DB, 'site_settings').catch(() => null)) || {};
     const user = await env.DB.prepare('SELECT name FROM auth_users WHERE email = ?').bind(email).first();
     const name = String(user?.name || email.split('@')[0] || 'there').trim();
+    const firstName = name.split(/\s+/)[0] || name;
     const main = `https://${STATIC_MAIN_ROOT}`;
+    const site = `https://${details.host}`;
+    const e = escapeHtml;
     const rows = [
-      ['Website', `https://${details.host}`],
+      ['Website', site],
       ['Plan', details.planName || 'Free'],
       ['Hosting username', details.username],
-      ['Password', 'Shown in your dashboard → Hosting Accounts → FTP Login'],
-      ['FTP host', details.ftpHost || ''],
-      ['FTP port', '21 (FTP with explicit TLS)'],
+      ['Password', 'In your dashboard → Hosting Accounts → FTP Login'],
+      ['FTP / server', details.ftpHost || ''],
       ['Website folder', '/public_html'],
       ['Storage', details.storage || '5 GB'],
       ...(details.expiresAt ? [['Renews on', new Date(details.expiresAt).toUTCString().slice(5, 16)]] : []),
     ];
-    const tableRows = rows
+    const detailRows = rows
       .map(
-        ([k, v]) =>
-          `<tr><td style="padding:10px 14px;border-bottom:1px solid #e2e8f0;color:#64748b;font-size:13px;white-space:nowrap">${escapeHtml(k)}</td><td style="padding:10px 14px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-size:14px;font-weight:700;overflow-wrap:anywhere">${escapeHtml(v)}</td></tr>`,
+        ([k, v], i) => `<tr>
+<td class="fhh-k" style="padding:13px 18px;${i ? 'border-top:1px solid #eef2f7;' : ''}color:#64748b;font-size:13px;line-height:18px;width:38%;vertical-align:top">${e(k)}</td>
+<td class="fhh-v" style="padding:13px 18px;${i ? 'border-top:1px solid #eef2f7;' : ''}color:#0f172a;font-size:14px;line-height:20px;font-weight:700;vertical-align:top;overflow-wrap:anywhere">${
+          k === 'Hosting username'
+            ? `<span style="font-family:Consolas,Menlo,monospace;background:#eef2ff;color:#3730a3;padding:3px 8px;border-radius:6px">${e(v)}</span>`
+            : k === 'Website'
+              ? `<a href="${e(v)}" style="color:#4f46e5;text-decoration:none">${e(v.replace('https://', ''))}</a>`
+              : e(v)
+        }</td></tr>`,
       )
       .join('');
-    const html = `<!DOCTYPE html><html><body style="margin:0;background:#f1f5f9;font-family:Segoe UI,Arial,sans-serif;color:#0f172a">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;padding:28px 12px"><tr><td align="center">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #e2e8f0">
-<tr><td style="background:linear-gradient(135deg,#4f46e5,#2563eb,#06b6d4);background-color:#4f46e5;padding:26px 28px;color:#ffffff">
-<div style="font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;opacity:.9">Free Hosting Hub</div>
-<div style="font-size:26px;font-weight:800;margin-top:6px">Your hosting account is ready 🎉</div>
+    const step = (n, title, text) => `<tr><td style="padding:0 0 14px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+<td width="40" valign="top"><div style="width:30px;height:30px;line-height:30px;border-radius:10px;background:#4f46e5;color:#ffffff;font-weight:800;font-size:14px;text-align:center">${n}</div></td>
+<td valign="top" style="font-size:14px;line-height:21px;color:#334155"><b style="color:#0f172a">${title}</b><br>${text}</td>
+</tr></table></td></tr>`;
+    const html = `<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<title>Your hosting account is ready</title>
+<style>
+@media only screen and (max-width:620px){
+  .fhh-wrap{padding:12px 8px !important}
+  .fhh-pad{padding-left:20px !important;padding-right:20px !important}
+  .fhh-title{font-size:24px !important;line-height:30px !important}
+  .fhh-k,.fhh-v{display:block !important;width:auto !important}
+  .fhh-k{padding-bottom:2px !important}
+  .fhh-v{padding-top:0 !important;border-top:0 !important}
+  .fhh-btn{display:block !important;width:100% !important;box-sizing:border-box;text-align:center !important;margin:0 0 10px !important}
+}
+</style>
+</head>
+<body style="margin:0;padding:0;background:#eef2f7;-webkit-text-size-adjust:100%">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">Your website ${e(details.host)} is live. Here are your hosting account details.</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#eef2f7"><tr><td class="fhh-wrap" align="center" style="padding:28px 12px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
+<tr><td style="padding:0 6px 14px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+<td style="font-size:17px;font-weight:800;color:#0f172a"><span style="display:inline-block;width:28px;height:28px;line-height:28px;border-radius:8px;background:#4f46e5;color:#ffffff;text-align:center;font-size:15px;margin-right:8px">F</span>Free Hosting Hub</td>
+<td align="right" style="font-size:12px;color:#64748b">Account confirmation</td>
+</tr></table></td></tr>
+<tr><td style="background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #e2e8f0">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+<tr><td class="fhh-pad" style="background-color:#4f46e5;background-image:linear-gradient(135deg,#4f46e5 0%,#2563eb 55%,#0891b2 100%);padding:34px 32px 30px;color:#ffffff">
+<div style="display:inline-block;background:rgba(255,255,255,.18);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;letter-spacing:.04em">&#10003;&nbsp; LIVE WITH FREE SSL</div>
+<div class="fhh-title" style="font-size:28px;line-height:34px;font-weight:800;margin:14px 0 8px">Your hosting account is ready</div>
+<div style="font-size:15px;line-height:22px;opacity:.92">Hi ${e(firstName)}, your website <b>${e(details.host)}</b> has been created and is online.</div>
 </td></tr>
-<tr><td style="padding:26px 28px">
-<p style="margin:0 0 12px;font-size:15px">Hi ${escapeHtml(name)},</p>
-<p style="margin:0 0 18px;font-size:15px;line-height:1.6">Thank you for choosing Free Hosting Hub. Your website <b>${escapeHtml(details.host)}</b> has been created and is live with free SSL. Here are your account details:</p>
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:12px;border-collapse:separate;overflow:hidden">${tableRows}</table>
-<p style="margin:18px 0 0;font-size:13px;color:#64748b;line-height:1.6">Your hosting username and password are the same for your hosting account and FTP. For your security we never send passwords by email.</p>
-<table role="presentation" cellspacing="0" cellpadding="0" style="margin:22px 0 6px"><tr>
-<td style="background:#4f46e5;border-radius:12px"><a href="${main}/dashboard/hosting/" style="display:inline-block;padding:12px 20px;color:#ffffff;font-weight:700;text-decoration:none;font-size:14px">Open your dashboard</a></td>
-<td style="width:10px"></td>
-<td style="border:1px solid #cbd5e1;border-radius:12px"><a href="https://${escapeHtml(details.host)}/" style="display:inline-block;padding:11px 18px;color:#0f172a;font-weight:700;text-decoration:none;font-size:14px">Visit website</a></td>
-</tr></table>
-<h3 style="margin:24px 0 8px;font-size:16px">Get started</h3>
-<ol style="margin:0;padding-left:18px;font-size:14px;line-height:1.7;color:#334155">
-<li>Open <b>File Manager</b> in your dashboard, or connect with an FTP app using the details above.</li>
-<li>Upload your files into <b>/public_html</b> (index.php or index.html is the home page).</li>
-<li>Need a database? Create one in <b>MySQL Databases</b>.</li>
-</ol>
-<p style="margin:22px 0 0;font-size:13px;color:#64748b;line-height:1.6">Need help? <a href="${main}/contact/" style="color:#4f46e5">Contact support</a> and mention your hosting username <b>${escapeHtml(details.username)}</b>.</p>
+<tr><td class="fhh-pad" style="padding:26px 32px 6px">
+<div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#4f46e5;text-transform:uppercase;margin-bottom:10px">Account details</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:14px;border-collapse:separate;background:#fbfcfe">${detailRows}</table>
+<p style="margin:14px 0 0;font-size:13px;line-height:20px;color:#64748b">Use the same <b>username and password</b> for your hosting account and FTP. For your security we never send passwords by email.</p>
 </td></tr>
-<tr><td style="padding:16px 28px;background:#f8fafc;color:#94a3b8;font-size:12px">You received this email because a website was created in your Free Hosting Hub account (${escapeHtml(email)}).</td></tr>
-</table></td></tr></table></body></html>`;
+<tr><td class="fhh-pad" style="padding:22px 32px 8px">
+<a class="fhh-btn" href="${main}/dashboard/hosting/" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:13px 22px;border-radius:12px;margin-right:8px">Open dashboard</a>
+<a class="fhh-btn" href="${e(site)}/" style="display:inline-block;background:#ffffff;color:#0f172a;text-decoration:none;font-weight:700;font-size:15px;padding:12px 21px;border-radius:12px;border:1px solid #cbd5e1">Visit website</a>
+</td></tr>
+<tr><td class="fhh-pad" style="padding:22px 32px 8px">
+<div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#4f46e5;text-transform:uppercase;margin-bottom:14px">Quick start</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+${step(1, 'Upload your website', 'Open <b>File Manager</b> in your dashboard, or connect with an FTP app (FileZilla) using your username.')}
+${step(2, 'Put files in /public_html', 'Your home page is <b>index.php</b> or <b>index.html</b>. It replaces the welcome page.')}
+${step(3, 'Add a database (optional)', 'Create one in <b>MySQL Databases</b> and manage it with phpMyAdmin.')}
+</table>
+</td></tr>
+<tr><td class="fhh-pad" style="padding:6px 32px 28px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5ff;border-radius:14px"><tr><td style="padding:14px 16px;font-size:13px;line-height:20px;color:#334155">
+<b style="color:#0f172a">Need help?</b> <a href="${main}/contact/" style="color:#4f46e5;font-weight:700">Contact support</a> and share your hosting username <b>${e(details.username)}</b> so we can find your account quickly.
+</td></tr></table>
+</td></tr>
+</table>
+</td></tr>
+<tr><td align="center" style="padding:18px 16px 6px;font-size:12px;line-height:18px;color:#94a3b8">
+<a href="${main}/" style="color:#64748b;text-decoration:none">freehostinghub.com</a> &nbsp;·&nbsp; <a href="${main}/privacy/" style="color:#64748b;text-decoration:none">Privacy</a> &nbsp;·&nbsp; <a href="${main}/terms/" style="color:#64748b;text-decoration:none">Terms</a><br>
+You received this email because a website was created in your Free Hosting Hub account (${e(email)}).
+</td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
     const text = [
-      `Hi ${name},`,
+      `Hi ${firstName},`,
       '',
       `Your website ${details.host} has been created and is live with free SSL.`,
       '',
+      'ACCOUNT DETAILS',
       ...rows.map(([k, v]) => `${k}: ${v}`),
       '',
-      'Your hosting username and password are the same for your hosting account and FTP. We never send passwords by email.',
-      `Dashboard: ${main}/dashboard/hosting/`,
-      `Need help? ${main}/contact/ (mention your hosting username ${details.username})`,
+      'Use the same username and password for your hosting account and FTP. We never send passwords by email.',
+      '',
+      `Open dashboard: ${main}/dashboard/hosting/`,
+      `Visit website: ${site}/`,
+      '',
+      `Need help? ${main}/contact/ (share your hosting username ${details.username})`,
     ].join('\n');
     await sendTransactionalEmail(env, settings, { to: email, toName: name, subject: `Your hosting account is ready: ${details.host}`, html, text });
   } catch {
@@ -6384,7 +6450,7 @@ async function billingProvisionSite(env, settings, email, host, subscription) {
   const ftpPassword = randomPhpPassword();
   let created;
   try {
-    created = await nodeApiCall(env, node, 'create_site', { user: hestiaUser, password: randomPhpPassword(24), ftpPassword, domain: host, package: pkg });
+    created = await nodeApiCall(env, node, 'create_site', { user: hestiaUser, password: randomPhpPassword(24), ftpPassword, ftpSuffix: randomFtpSuffix(), domain: host, package: pkg });
   } catch (err) {
     await db.prepare('DELETE FROM php_sites WHERE id = ?').bind(id).run();
     throw err;
