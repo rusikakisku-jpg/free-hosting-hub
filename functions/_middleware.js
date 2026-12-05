@@ -5823,6 +5823,36 @@ async function maybeServeBlog(request, env, url, host) {
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
 
+// New websites are created on the hosting server (VPS) only; existing static websites keep working and can still
+// be managed. Switch back on to allow new static websites again.
+const STATIC_NEW_SITES_ENABLED = false;
+
+/** GET /api/php/check?subdomain=&extension= : is this address free for a new website? (signed-in users) */
+async function handlePhpCheckApi(request, env, url) {
+  if (request.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
+  await ensureD1Schema(env.DB);
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const limited = await enforceRateLimits(env.DB, [{ bucket: `php:check:${email}`, limit: 300, windowSeconds: 3600 }]);
+  if (limited) return limited;
+  const label = String(url.searchParams.get('subdomain') || '').trim().toLowerCase();
+  const extension = String(url.searchParams.get('extension') || '').trim().toLowerCase();
+  const reply = (available, reason) => jsonResponse({ ok: true, available, reason, host: label && extension ? `${label}.${extension}` : '' });
+  if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/.test(label) || label.includes('--')) {
+    return reply(false, 'Use 3–32 characters: letters, numbers and single hyphens.');
+  }
+  if (STATIC_RESERVED_LABELS.has(label)) return reply(false, 'This name is reserved. Please choose another one.');
+  if (!staticSiteDomains(env).includes(extension)) return reply(false, 'Please choose one of the available domains.');
+  const host = `${label}.${extension}`;
+  await ensureStaticSchema(env.DB);
+  await ensurePhpSchema(env.DB);
+  const taken =
+    (await env.DB.prepare('SELECT 1 AS t FROM static_sites WHERE host = ?').bind(host).first()) ||
+    (await env.DB.prepare('SELECT 1 AS t FROM php_sites WHERE host = ?').bind(host).first());
+  return taken ? reply(false, `${host} is already taken.`) : reply(true, `${host} is available!`);
+}
+
 function siteWelcomeHtml(host, kind = 'static') {
   const main = `https://${STATIC_MAIN_ROOT}`;
   const site = escapeHtml(host);
@@ -5945,6 +5975,10 @@ export async function onRequest(context) {
   // Blog (server-rendered, SEO), sitemap.xml, ads.txt, AdSense code and the admin blog SEO API.
   const blogResponse = await maybeServeBlog(request, env, url, host);
   if (blogResponse) return blogResponse;
+  // New static websites are switched off (new websites are created on the hosting server).
+  if (url.pathname === '/api/sites/create' && !STATIC_NEW_SITES_ENABLED) {
+    return jsonResponse({ ok: false, error: 'New websites are now created on our hosting server. Please use Create Website.' }, 403);
+  }
   const isAdminPath =
     url.pathname === '/admin' ||
     url.pathname.startsWith('/admin/') ||
@@ -6004,6 +6038,9 @@ export async function onRequest(context) {
     return handleAdminNodesApi(request, env, url);
   }
 
+  if (url.pathname === '/api/php/check') {
+    return handlePhpCheckApi(request, env, url);
+  }
   if (url.pathname === '/api/php/wordpress' && !PHP_WORDPRESS_INSTALL_ENABLED) {
     return jsonResponse({ ok: false, error: 'WordPress install is not available right now.' }, 403);
   }

@@ -99,8 +99,8 @@ export default function HostingCenterPanel() {
             <div className="space-y-2">
               <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Create your first website</h2>
               <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400">
-                You don&apos;t have a website yet. Launch one for free in a minute — a static site{WORDPRESS_INSTALL_ENABLED ? ', PHP or WordPress' : ' or PHP'},
-                with free SSL and a free subdomain.
+                You don&apos;t have a website yet. Choose your free address and launch your website in a minute — HTML or PHP
+                {WORDPRESS_INSTALL_ENABLED ? ' or WordPress' : ''}, with free SSL.
               </p>
             </div>
             <div className="pt-1">{createButton(true)}</div>

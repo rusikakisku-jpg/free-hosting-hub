@@ -5,6 +5,11 @@ import { CheckCircle2, Code2, ExternalLink, Globe, Loader2, Plus, RefreshCw, Set
 import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 import { WORDPRESS_INSTALL_ENABLED } from '@/config/features';
+import CreateWebsiteWizard from '@/components/client/CreateWebsiteWizard';
+
+// New websites are created with the step-by-step wizard (address → plan → create, on the hosting server).
+// The earlier one-form creator below is kept switched off for reference.
+const USE_CREATE_WIZARD = true;
 
 type SiteType = 'static' | 'php';
 
@@ -193,6 +198,9 @@ export default function DomainsManagerPanel() {
         </div>
       )}
 
+      {USE_CREATE_WIZARD ? (
+        <CreateWebsiteWizard onCreated={() => void load()} />
+      ) : (
       <form onSubmit={create} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
         <p className="font-bold">Create a website</p>
         <div role="radiogroup" aria-label="Website type" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -279,6 +287,7 @@ export default function DomainsManagerPanel() {
         )}
         <p className="text-xs text-slate-500">3–32 characters: letters, numbers and hyphens. Free SSL (HTTPS) is included.</p>
       </form>
+      )}
 
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
