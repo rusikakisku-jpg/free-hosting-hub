@@ -6,6 +6,12 @@ import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 import StaticSitesPanel from '@/components/client/StaticSitesPanel';
 import PhpSitesPanel from '@/components/client/PhpSitesPanel';
+import HostingAccountsList from '@/components/client/HostingAccountsList';
+import { WORDPRESS_INSTALL_ENABLED } from '@/config/features';
+
+// The websites are listed by HostingAccountsList (premium cards). The earlier separate static / PHP panels
+// are kept switched off here for reference.
+const USE_LEGACY_SITE_PANELS = false;
 
 interface SitesList {
   ok?: boolean;
@@ -93,8 +99,8 @@ export default function HostingCenterPanel() {
             <div className="space-y-2">
               <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Create your first website</h2>
               <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400">
-                You don&apos;t have a website yet. Launch one for free in a minute — a static site, PHP or WordPress, with free SSL and a free
-                subdomain.
+                You don&apos;t have a website yet. Launch one for free in a minute — a static site{WORDPRESS_INSTALL_ENABLED ? ', PHP or WordPress' : ' or PHP'},
+                with free SSL and a free subdomain.
               </p>
             </div>
             <div className="pt-1">{createButton(true)}</div>
@@ -111,8 +117,14 @@ export default function HostingCenterPanel() {
         {createButton()}
       </div>
 
-      <StaticSitesPanel compact />
-      <PhpSitesPanel compact />
+      {USE_LEGACY_SITE_PANELS ? (
+        <>
+          <StaticSitesPanel compact />
+          <PhpSitesPanel compact />
+        </>
+      ) : (
+        <HostingAccountsList onCountChange={(total) => setHasSites(total > 0)} />
+      )}
     </div>
   );
 }

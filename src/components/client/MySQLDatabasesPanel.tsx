@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Copy, Database, ExternalLink, KeyRound, Loader2, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
+import { WORDPRESS_INSTALL_ENABLED } from '@/config/features';
 
 interface DbItem {
   name: string;
@@ -201,8 +202,8 @@ export default function MySQLDatabasesPanel() {
       ) : sites.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">
           <Database className="w-10 h-10 mx-auto text-slate-300" />
-          <p className="font-bold">MySQL databases come with PHP &amp; WordPress websites</p>
-          <p className="text-sm text-slate-500">Create a PHP &amp; WordPress website first, then add its database here.</p>
+          <p className="font-bold">MySQL databases come with PHP websites</p>
+          <p className="text-sm text-slate-500">Create a PHP website first, then add its database here.</p>
           <button
             type="button"
             onClick={() => goToDashboardSection('domains')}
@@ -323,8 +324,8 @@ export default function MySQLDatabasesPanel() {
                     </button>
                   </div>
                   <p className="text-xs text-slate-500">
-                    1–16 lowercase letters or numbers. A secure password is created for you. WordPress (1-click install) creates its own database, so install
-                    WordPress first if you plan to use it.
+                    1–16 lowercase letters or numbers. A secure password is created for you.
+                    {WORDPRESS_INSTALL_ENABLED && ' WordPress (1-click install) creates its own database, so install WordPress first if you plan to use it.'}
                   </p>
                 </form>
               )}

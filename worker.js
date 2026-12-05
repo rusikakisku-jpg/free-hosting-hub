@@ -5823,6 +5823,10 @@ async function maybeServeBlog(request, env, url, host) {
 // the 1-click WordPress install also removes it.
 // ---------------------------------------------------------------------------
 
+// 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
+// Websites that already have WordPress keep working.
+const PHP_WORDPRESS_INSTALL_ENABLED = false;
+
 function siteWelcomeHtml(host, kind = 'static') {
   const main = `https://${STATIC_MAIN_ROOT}`;
   const site = escapeHtml(host);
@@ -5841,7 +5845,9 @@ function siteWelcomeHtml(host, kind = 'static') {
       ];
   const ways = isPhp
     ? [
-        ['WordPress in 1 click', 'Install WordPress from your dashboard in about a minute: blogs, business sites and online stores, with free SSL.', `${main}/dashboard/hosting/`, 'Install WordPress'],
+        PHP_WORDPRESS_INSTALL_ENABLED
+          ? ['WordPress in 1 click', 'Install WordPress from your dashboard in about a minute: blogs, business sites and online stores, with free SSL.', `${main}/dashboard/hosting/`, 'Install WordPress']
+          : ['Connect by FTP', 'Use FileZilla or any FTP app with the login from your dashboard to upload big websites quickly.', `${main}/dashboard/hosting/`, 'Get FTP login'],
         ['Upload your own site', 'Move an existing website or build your own with PHP 8.3 and MySQL. Upload with the File Manager or FTP.', `${main}/dashboard/file-manager/`, 'Open File Manager'],
         ['Create a database', 'Create a MySQL database for your PHP app and manage it with phpMyAdmin.', `${main}/dashboard/databases/`, 'MySQL Databases'],
       ]
@@ -6003,6 +6009,9 @@ const worker = {
       return handleAdminNodesApi(request, env, url);
     }
 
+    if (url.pathname === '/api/php/wordpress' && !PHP_WORDPRESS_INSTALL_ENABLED) {
+      return jsonResponse({ ok: false, error: 'WordPress install is not available right now.' }, 403);
+    }
     // Dashboard tools: MySQL databases and File Manager (PHP websites), static file read.
     if (url.pathname === '/api/php/databases' || url.pathname.startsWith('/api/php/databases/') || url.pathname === '/api/php/files' || url.pathname.startsWith('/api/php/files/')) {
       return handlePhpToolsApi(request, env, url);

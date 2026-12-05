@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Code2, ExternalLink, Globe, Loader2, Plus, RefreshCw, Settings2, XCircle } from 'lucide-react';
 import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
+import { WORDPRESS_INSTALL_ENABLED } from '@/config/features';
 
 type SiteType = 'static' | 'php';
 
@@ -115,7 +116,7 @@ export default function DomainsManagerPanel() {
         text:
           type === 'static'
             ? `${data.site.host} is live! Upload your files from Hosting Accounts.`
-            : `${data.site.host} is ready! Install WordPress or get your FTP login in Hosting Accounts.`,
+            : `${data.site.host} is ready! ${WORDPRESS_INSTALL_ENABLED ? 'Install WordPress or get' : 'Get'} your FTP login in Hosting Accounts.`,
         link: data.site.url,
       });
       setName('');
@@ -197,7 +198,7 @@ export default function DomainsManagerPanel() {
         <div role="radiogroup" aria-label="Website type" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {([
             { id: 'static', title: 'Static website', sub: `HTML, CSS, JS · ${staticSites.length}/${staticMax || '-'} used`, icon: Globe },
-            { id: 'php', title: 'PHP & WordPress', sub: `PHP, MySQL, WordPress · ${phpSites.length}/${phpMax || '-'} used`, icon: Code2 },
+            { id: 'php', title: WORDPRESS_INSTALL_ENABLED ? 'PHP & WordPress' : 'PHP website', sub: `${WORDPRESS_INSTALL_ENABLED ? 'PHP, MySQL, WordPress' : 'PHP 8.3 & MySQL'} · ${phpSites.length}/${phpMax || '-'} used`, icon: Code2 },
           ] as const).map((o) => {
             const active = type === o.id;
             return (
@@ -234,7 +235,7 @@ export default function DomainsManagerPanel() {
           )
         ) : !typeEnabled ? (
           <p className="text-sm rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 p-3">
-            {type === 'static' ? 'Static' : 'PHP & WordPress'} hosting is being set up and will be available soon.
+            {type === 'static' ? 'Static' : WORDPRESS_INSTALL_ENABLED ? 'PHP & WordPress' : 'PHP'} hosting is being set up and will be available soon.
           </p>
         ) : typeFull ? (
           <p className="text-sm rounded-xl border border-slate-200 dark:border-slate-700 p-3 text-slate-600 dark:text-slate-300">
