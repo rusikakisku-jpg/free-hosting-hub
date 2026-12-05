@@ -60,6 +60,7 @@ interface PhpSite {
   statusReason?: string;
   wpInstalled: boolean;
   server: string;
+  ftpUser?: string;
   createdAt: string;
   plan?: string;
   subscriptionId?: string;
@@ -361,6 +362,11 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
                       <span className="inline-flex items-center gap-1 text-slate-500">
                         <Calendar className="w-3.5 h-3.5" /> Created {formatDate(site.createdAt)}
                       </span>
+                      {isPhp && (site as PhpSite).ftpUser && (
+                        <span className="inline-flex items-center gap-1 text-slate-500">
+                          <KeyRound className="w-3.5 h-3.5" /> Username <code className="font-bold text-slate-700 dark:text-slate-200">{(site as PhpSite).ftpUser}</code>
+                        </span>
+                      )}
                       {isPhp && (site as PhpSite).server && (
                         <span className="inline-flex items-center gap-1 text-slate-500">
                           <Server className="w-3.5 h-3.5" /> {(site as PhpSite).server}
@@ -442,7 +448,7 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
                   {login ? (
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       <CopyField label="Host" value={login.host} />
-                      <CopyField label="Username" value={login.user} />
+                      <CopyField label="Username (hosting & FTP)" value={login.user} />
                       <CopyField label="Password" value={login.password} secret />
                     </div>
                   ) : (

@@ -15,6 +15,8 @@ interface AdminPhpSite {
   server: string;
   wpInstalled: boolean;
   createdAt: string;
+  username?: string;
+  plan?: string;
 }
 
 interface PhpNode {
@@ -109,7 +111,7 @@ export default function AdminPhpSitesPanel({ onNotify }: { onNotify?: (msg: stri
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? sites.filter((s) => s.host.includes(q) || s.email.toLowerCase().includes(q)) : sites;
+    return q ? sites.filter((s) => s.host.includes(q) || s.email.toLowerCase().includes(q) || (s.username || '').toLowerCase().includes(q)) : sites;
   }, [sites, query]);
 
   return (
@@ -122,7 +124,7 @@ export default function AdminPhpSitesPanel({ onNotify }: { onNotify?: (msg: stri
         <div className="flex gap-2">
           <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
             <Search className="w-4 h-4 text-slate-400" />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search site or email" className="bg-transparent text-sm outline-none" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search site, email or username" className="bg-transparent text-sm outline-none" />
           </div>
           <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
             <RefreshCw className="w-3.5 h-3.5" /> Refresh
@@ -218,7 +220,11 @@ export default function AdminPhpSitesPanel({ onNotify }: { onNotify?: (msg: stri
                     </a>
                     {s.wpInstalled && <div className="text-xs text-slate-500">WordPress</div>}
                   </td>
-                  <td className="p-3 text-xs break-all">{s.email}</td>
+                  <td className="p-3 text-xs break-all">
+                    {s.email}
+                    {s.username && <div className="font-mono text-slate-500">{s.username}</div>}
+                    {s.plan && s.plan !== 'free' && <div className="text-amber-600 font-bold">{s.plan}</div>}
+                  </td>
                   <td className="p-3 text-xs">{s.server}</td>
                   <td className="p-3 text-xs">
                     <span className={s.status === 'active' ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>{s.status}</span>

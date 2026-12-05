@@ -467,13 +467,16 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
           </div>
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 space-y-3">
             <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500 flex items-center justify-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5" /> FTP login (also in Hosting Accounts)
+              <KeyRound className="w-3.5 h-3.5" /> Hosting &amp; FTP login (also in Hosting Accounts)
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <CopyRow label="Host" value={created.ftpHost} />
-              <CopyRow label="Username" value={created.ftpUser} />
+              <CopyRow label="Username (hosting & FTP)" value={created.ftpUser} />
               <CopyRow label="Password" value={created.ftpPassword} secret />
             </div>
+            <p className="text-xs text-slate-500">
+              The same username and password work for your hosting account and FTP. We also sent your account details to your email (without the password).
+            </p>
           </div>
           <div className="flex flex-col sm:flex-row gap-2 justify-center">
             <button

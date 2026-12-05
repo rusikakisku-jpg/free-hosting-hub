@@ -4190,7 +4190,8 @@ function randomPhpPassword(len = 18) {
 }
 
 function randomHestiaUser() {
-  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  // Hosting usernames are read out in support chats: no look-alike characters (0/o, 1/l/i).
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
   const bytes = crypto.getRandomValues(new Uint8Array(9));
   return `u${Array.from(bytes, (b) => chars[b % chars.length]).join('')}`;
 }
@@ -4442,6 +4443,7 @@ async function handlePhpSitesApi(request, env, url) {
       // Keep the default page
     }
     const row = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(id).first();
+    await sendHostingWelcomeEmail(env, email, { host, username: row?.ftp_user || `${hestiaUser}_ftp`, ftpHost: phpFtpHost(node), planName: 'Free', storage: '5 GB' });
     return jsonResponse({ ok: true, message: `${host} is ready! Install WordPress or upload your PHP files by FTP.`, site: publicPhpSite(row, node), ftpPassword });
   }
 
@@ -4546,6 +4548,8 @@ async function handleAdminPhpApi(request, env, url) {
         server: r.node_name || '',
         wpInstalled: Number(r.wp_installed) === 1,
         createdAt: r.created_at,
+        username: r.ftp_user || (r.hestia_user ? `${r.hestia_user}_ftp` : ''),
+        plan: r.plan || 'free',
       })),
     });
   }
@@ -5825,6 +5829,78 @@ async function maybeServeBlog(request, env, url, host) {
 // the 1-click WordPress install also removes it.
 // ---------------------------------------------------------------------------
 
+/**
+ * "Your hosting account is ready" email, sent after a website is created (free or paid). Best effort: a missing
+ * email provider or a send error never affects the website. Passwords are never emailed (shown in the dashboard).
+ */
+async function sendHostingWelcomeEmail(env, email, details) {
+  try {
+    if (!env.DB || !hasEmailProvider(env)) return;
+    const settings = (await getKvJson(env.DB, 'site_settings').catch(() => null)) || {};
+    const user = await env.DB.prepare('SELECT name FROM auth_users WHERE email = ?').bind(email).first();
+    const name = String(user?.name || email.split('@')[0] || 'there').trim();
+    const main = `https://${STATIC_MAIN_ROOT}`;
+    const rows = [
+      ['Website', `https://${details.host}`],
+      ['Plan', details.planName || 'Free'],
+      ['Hosting username', details.username],
+      ['Password', 'Shown in your dashboard → Hosting Accounts → FTP Login'],
+      ['FTP host', details.ftpHost || ''],
+      ['FTP port', '21 (FTP with explicit TLS)'],
+      ['Website folder', '/public_html'],
+      ['Storage', details.storage || '5 GB'],
+      ...(details.expiresAt ? [['Renews on', new Date(details.expiresAt).toUTCString().slice(5, 16)]] : []),
+    ];
+    const tableRows = rows
+      .map(
+        ([k, v]) =>
+          `<tr><td style="padding:10px 14px;border-bottom:1px solid #e2e8f0;color:#64748b;font-size:13px;white-space:nowrap">${escapeHtml(k)}</td><td style="padding:10px 14px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-size:14px;font-weight:700;overflow-wrap:anywhere">${escapeHtml(v)}</td></tr>`,
+      )
+      .join('');
+    const html = `<!DOCTYPE html><html><body style="margin:0;background:#f1f5f9;font-family:Segoe UI,Arial,sans-serif;color:#0f172a">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;padding:28px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #e2e8f0">
+<tr><td style="background:linear-gradient(135deg,#4f46e5,#2563eb,#06b6d4);background-color:#4f46e5;padding:26px 28px;color:#ffffff">
+<div style="font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;opacity:.9">Free Hosting Hub</div>
+<div style="font-size:26px;font-weight:800;margin-top:6px">Your hosting account is ready 🎉</div>
+</td></tr>
+<tr><td style="padding:26px 28px">
+<p style="margin:0 0 12px;font-size:15px">Hi ${escapeHtml(name)},</p>
+<p style="margin:0 0 18px;font-size:15px;line-height:1.6">Thank you for choosing Free Hosting Hub. Your website <b>${escapeHtml(details.host)}</b> has been created and is live with free SSL. Here are your account details:</p>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:12px;border-collapse:separate;overflow:hidden">${tableRows}</table>
+<p style="margin:18px 0 0;font-size:13px;color:#64748b;line-height:1.6">Your hosting username and password are the same for your hosting account and FTP. For your security we never send passwords by email.</p>
+<table role="presentation" cellspacing="0" cellpadding="0" style="margin:22px 0 6px"><tr>
+<td style="background:#4f46e5;border-radius:12px"><a href="${main}/dashboard/hosting/" style="display:inline-block;padding:12px 20px;color:#ffffff;font-weight:700;text-decoration:none;font-size:14px">Open your dashboard</a></td>
+<td style="width:10px"></td>
+<td style="border:1px solid #cbd5e1;border-radius:12px"><a href="https://${escapeHtml(details.host)}/" style="display:inline-block;padding:11px 18px;color:#0f172a;font-weight:700;text-decoration:none;font-size:14px">Visit website</a></td>
+</tr></table>
+<h3 style="margin:24px 0 8px;font-size:16px">Get started</h3>
+<ol style="margin:0;padding-left:18px;font-size:14px;line-height:1.7;color:#334155">
+<li>Open <b>File Manager</b> in your dashboard, or connect with an FTP app using the details above.</li>
+<li>Upload your files into <b>/public_html</b> (index.php or index.html is the home page).</li>
+<li>Need a database? Create one in <b>MySQL Databases</b>.</li>
+</ol>
+<p style="margin:22px 0 0;font-size:13px;color:#64748b;line-height:1.6">Need help? <a href="${main}/contact/" style="color:#4f46e5">Contact support</a> and mention your hosting username <b>${escapeHtml(details.username)}</b>.</p>
+</td></tr>
+<tr><td style="padding:16px 28px;background:#f8fafc;color:#94a3b8;font-size:12px">You received this email because a website was created in your Free Hosting Hub account (${escapeHtml(email)}).</td></tr>
+</table></td></tr></table></body></html>`;
+    const text = [
+      `Hi ${name},`,
+      '',
+      `Your website ${details.host} has been created and is live with free SSL.`,
+      '',
+      ...rows.map(([k, v]) => `${k}: ${v}`),
+      '',
+      'Your hosting username and password are the same for your hosting account and FTP. We never send passwords by email.',
+      `Dashboard: ${main}/dashboard/hosting/`,
+      `Need help? ${main}/contact/ (mention your hosting username ${details.username})`,
+    ].join('\n');
+    await sendTransactionalEmail(env, settings, { to: email, toName: name, subject: `Your hosting account is ready: ${details.host}`, html, text });
+  } catch {
+    // Email is optional
+  }
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -6336,6 +6412,14 @@ async function billingProvisionSite(env, settings, email, host, subscription) {
     // Keep the default page
   }
   const row = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(id).first();
+  await sendHostingWelcomeEmail(env, email, {
+    host,
+    username: row?.ftp_user || `${hestiaUser}_ftp`,
+    ftpHost: phpFtpHost(node),
+    planName: settings.plans[subscription.plan]?.name || subscription.plan,
+    storage: `${Math.round(Number(subscription.disk_mb) / 1024)} GB`,
+    expiresAt: subscription.expires_at,
+  });
   return { site: { ...publicPhpSite(row, node), plan: subscription.plan }, ftpPassword };
 }
 
