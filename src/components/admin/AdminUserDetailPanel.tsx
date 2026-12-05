@@ -3,6 +3,9 @@
 import React, { useEffect, useState } from 'react';
 import { History as LoginHistoryIcon } from 'lucide-react';
 import LoginHistoryList from '@/components/account/LoginHistoryList';
+import { BarChart3 as TrafficIcon, UserCheck as ActivityIcon } from 'lucide-react';
+import AdminTrafficPanel from './AdminTrafficPanel';
+import { AdminUserActivitySummary } from './AdminActivityPanel';
 import {
   AppWindow,
   Archive,
@@ -256,6 +259,14 @@ export default function AdminUserDetailPanel({
               {!data.user && (
                 <p className="text-xs text-amber-600">This user has no login account (added manually in the admin panel).</p>
               )}
+
+              {/* Activity (inactivity policy) and real-time traffic of this user's websites */}
+              <Section icon={ActivityIcon} title="Activity">
+                <AdminUserActivitySummary email={email} />
+              </Section>
+              <Section icon={TrafficIcon} title="Website Traffic">
+                <AdminTrafficPanel email={email} compact />
+              </Section>
 
               {/* Login history of this user */}
               <Section icon={LoginHistoryIcon} title="Login History">

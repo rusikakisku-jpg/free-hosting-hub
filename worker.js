@@ -4632,8 +4632,11 @@ async function handleAdminPhpApi(request, env, url) {
 const ADMIN_CLEAN_SECTIONS = new Set(['users', 'hosting-accounts', 'static-websites', 'servers', 'php-websites', 'payments', 'orders', 'domains', 'plans', 'support', 'blogs', 'settings']);
 ADMIN_CLEAN_SECTIONS.add('login-history');
 ADMIN_CLEAN_SECTIONS.add('malware-scanner');
+ADMIN_CLEAN_SECTIONS.add('website-traffic');
+ADMIN_CLEAN_SECTIONS.add('user-activity');
 const DASHBOARD_CLEAN_SECTIONS = new Set(['hosting', 'domains', 'apps', 'databases', 'file-manager', 'email', 'cron-jobs', 'backups', 'support', 'plans', 'profile', 'security']);
 DASHBOARD_CLEAN_SECTIONS.add('login-history');
+DASHBOARD_CLEAN_SECTIONS.add('statistics');
 
 async function serveCleanSectionPage(request, env, url, host) {
   let target = '';
@@ -6558,6 +6561,691 @@ async function handleAdminMalwareApi(request, env, url) {
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
+// ===================== Website traffic (real time) & account activity =====================
+// Every request to a hosted website passes this Worker, so visits are counted here as they happen: requests, page
+// views, unique visitors (hashed, never the raw IP), approximate data sent, countries and top pages. Counts are
+// buffered for at most ~3 seconds per isolate and written to D1 in one batch (ctx.waitUntil), so a website never
+// waits for the statistics. Account activity (last sign-in, last dashboard visit) drives the inactivity policy for
+// free websites: warning email → suspension (signing in reactivates) → final warning → deletion. Paid websites and
+// users with an active paid plan are never touched.
+const TRAFFIC_FLUSH_MS = 3000;
+const TRAFFIC_BOT_RE = /bot|crawl|spider|slurp|curl|wget|python|httpclient|okhttp|go-http|java\/|headless|lighthouse|pingdom|uptime|monitor|preview|facebookexternalhit|scan/i;
+const ACTIVITY_DEFAULTS = { enabled: true, warnDays: 30, suspendDays: 37, finalWarnDays: 60, deleteDays: 67 };
+let trafficTablesReady = false;
+let trafficBuffer = new Map();
+let trafficFlushScheduled = false;
+const trafficSeenVisitors = new Map();
+
+async function ensureTrafficTables(db) {
+  if (trafficTablesReady) return;
+  await db.batch([
+    db.prepare(
+      'CREATE TABLE IF NOT EXISTS site_traffic_daily (host TEXT NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, page_views INTEGER NOT NULL DEFAULT 0, visitors INTEGER NOT NULL DEFAULT 0, bot_requests INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (host, day))',
+    ),
+    db.prepare('CREATE TABLE IF NOT EXISTS site_traffic_visitors (host TEXT NOT NULL, day TEXT NOT NULL, vh TEXT NOT NULL, PRIMARY KEY (host, day, vh))'),
+    db.prepare('CREATE TABLE IF NOT EXISTS site_traffic_minute (host TEXT NOT NULL, minute TEXT NOT NULL, page_views INTEGER NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (host, minute))'),
+    db.prepare('CREATE TABLE IF NOT EXISTS site_traffic_live (host TEXT NOT NULL, vh TEXT NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (host, vh))'),
+    db.prepare('CREATE TABLE IF NOT EXISTS site_traffic_country (host TEXT NOT NULL, day TEXT NOT NULL, country TEXT NOT NULL, page_views INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (host, day, country))'),
+    db.prepare('CREATE TABLE IF NOT EXISTS site_traffic_page (host TEXT NOT NULL, day TEXT NOT NULL, path TEXT NOT NULL, page_views INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (host, day, path))'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_site_traffic_daily_day ON site_traffic_daily (day)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_site_traffic_live_seen ON site_traffic_live (last_seen)'),
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS user_activity (email TEXT PRIMARY KEY, last_login_at TEXT NOT NULL DEFAULT '', last_seen_at TEXT NOT NULL DEFAULT '', warned_at TEXT NOT NULL DEFAULT '', suspended_at TEXT NOT NULL DEFAULT '', final_warned_at TEXT NOT NULL DEFAULT '', deleted_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)",
+    ),
+  ]);
+  trafficTablesReady = true;
+}
+
+/** Hosted website hosts (e.g. shop.sitelive365.com); the main domain, www and our own hosts are not websites. */
+function isHostedSiteHost(env, host) {
+  if (!host || host === ADMIN_HOST || host === STATIC_MAIN_ROOT || host === `www.${STATIC_MAIN_ROOT}`) return false;
+  return staticSiteDomains(env).some((d) => host !== d && host !== `www.${d}` && host.endsWith(`.${d}`));
+}
+
+async function trafficVisitorHash(env, day, ip, ua) {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(`fhh-visit|${String(env.ADMIN_SESSION_SECRET || '').slice(0, 16)}|${day}|${ip}|${ua}`));
+  return toHex(new Uint8Array(digest)).slice(0, 20);
+}
+
+/** Adds one request to the in-memory buffer (never throws, never delays the response). */
+async function recordSiteTraffic(env, ctx, request, response, host) {
+  try {
+    if (!env.DB || !ctx || typeof ctx.waitUntil !== 'function') return;
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    const minute = now.toISOString().slice(0, 16);
+    const ua = String(request.headers.get('user-agent') || '');
+    const bot = !ua || TRAFFIC_BOT_RE.test(ua);
+    const type = String(response.headers.get('content-type') || '');
+    const purpose = String(request.headers.get('sec-purpose') || request.headers.get('purpose') || '');
+    const pageView = !bot && request.method === 'GET' && response.status >= 200 && response.status < 300 && /text\/html/i.test(type) && !/prefetch/i.test(purpose);
+    const key = `${host}|${day}|${minute}`;
+    let b = trafficBuffer.get(key);
+    if (!b) {
+      b = { host, day, minute, requests: 0, pageViews: 0, botRequests: 0, bytes: 0, visitors: new Set(), live: new Set(), countries: new Map(), pages: new Map() };
+      trafficBuffer.set(key, b);
+    }
+    b.requests += 1;
+    if (bot) b.botRequests += 1;
+    b.bytes += Math.max(0, Number(response.headers.get('content-length') || 0) || 0);
+    if (pageView) {
+      b.pageViews += 1;
+      const vh = await trafficVisitorHash(env, day, getClientIp(request), ua);
+      b.live.add(vh);
+      const seenKey = `${host}|${day}`;
+      let seen = trafficSeenVisitors.get(seenKey);
+      if (!seen) {
+        seen = new Set();
+        trafficSeenVisitors.set(seenKey, seen);
+        if (trafficSeenVisitors.size > 500) trafficSeenVisitors.delete(trafficSeenVisitors.keys().next().value);
+      }
+      if (!seen.has(vh)) {
+        if (seen.size < 20000) seen.add(vh);
+        b.visitors.add(vh);
+      }
+      const country = String(request.cf?.country || request.headers.get('cf-ipcountry') || 'XX').slice(0, 2).toUpperCase();
+      b.countries.set(country, (b.countries.get(country) || 0) + 1);
+      let path = '/';
+      try {
+        path = new URL(request.url).pathname.slice(0, 200) || '/';
+      } catch {
+        path = '/';
+      }
+      b.pages.set(path, (b.pages.get(path) || 0) + 1);
+    }
+    if (!trafficFlushScheduled) {
+      trafficFlushScheduled = true;
+      ctx.waitUntil(
+        new Promise((resolve) => setTimeout(resolve, TRAFFIC_FLUSH_MS))
+          .then(() => flushSiteTraffic(env))
+          .catch(() => undefined)
+          .finally(() => {
+            trafficFlushScheduled = false;
+          }),
+      );
+    }
+  } catch {
+    // Statistics never affect a website
+  }
+}
+
+/** Writes the buffered counts to D1 (only for hosts that are real websites). */
+async function flushSiteTraffic(env) {
+  const entries = [...trafficBuffer.values()];
+  trafficBuffer = new Map();
+  if (!entries.length) return;
+  const db = env.DB;
+  await ensureTrafficTables(db);
+  await ensurePhpSchema(db);
+  const hosts = [...new Set(entries.map((e) => e.host))];
+  const known = new Set();
+  const marks = hosts.map(() => '?').join(',');
+  for (const r of (await db.prepare(`SELECT host FROM php_sites WHERE host IN (${marks})`).bind(...hosts).all()).results || []) known.add(r.host);
+  try {
+    for (const r of (await db.prepare(`SELECT host FROM static_sites WHERE host IN (${marks})`).bind(...hosts).all()).results || []) known.add(r.host);
+  } catch {
+    // No static websites table yet
+  }
+  const list = entries.filter((e) => known.has(e.host));
+  if (!list.length) return;
+  // 1) unique visitors of the day: INSERT OR IGNORE tells which ones are new across all isolates
+  const visitorStmts = [];
+  const visitorOwner = [];
+  for (const e of list) {
+    for (const vh of e.visitors) {
+      visitorStmts.push(db.prepare('INSERT OR IGNORE INTO site_traffic_visitors (host, day, vh) VALUES (?, ?, ?)').bind(e.host, e.day, vh));
+      visitorOwner.push(e);
+    }
+  }
+  const newVisitors = new Map();
+  for (let i = 0; i < visitorStmts.length; i += 50) {
+    const res = await db.batch(visitorStmts.slice(i, i + 50));
+    res.forEach((r, j) => {
+      if (r?.meta?.changes) {
+        const e = visitorOwner[i + j];
+        const k = `${e.host}|${e.day}|${e.minute}`;
+        newVisitors.set(k, (newVisitors.get(k) || 0) + 1);
+      }
+    });
+  }
+  // 2) counters
+  const nowMs = Date.now();
+  const stmts = [];
+  for (const e of list) {
+    const nv = newVisitors.get(`${e.host}|${e.day}|${e.minute}`) || 0;
+    stmts.push(
+      db
+        .prepare(
+          'INSERT INTO site_traffic_daily (host, day, requests, page_views, visitors, bot_requests, bytes) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(host, day) DO UPDATE SET requests = requests + excluded.requests, page_views = page_views + excluded.page_views, visitors = visitors + excluded.visitors, bot_requests = bot_requests + excluded.bot_requests, bytes = bytes + excluded.bytes',
+        )
+        .bind(e.host, e.day, e.requests, e.pageViews, nv, e.botRequests, e.bytes),
+      db
+        .prepare(
+          'INSERT INTO site_traffic_minute (host, minute, page_views, requests) VALUES (?, ?, ?, ?) ON CONFLICT(host, minute) DO UPDATE SET page_views = page_views + excluded.page_views, requests = requests + excluded.requests',
+        )
+        .bind(e.host, e.minute, e.pageViews, e.requests),
+    );
+    for (const vh of e.live) {
+      stmts.push(db.prepare('INSERT INTO site_traffic_live (host, vh, last_seen) VALUES (?, ?, ?) ON CONFLICT(host, vh) DO UPDATE SET last_seen = excluded.last_seen').bind(e.host, vh, nowMs));
+    }
+    for (const [country, n] of e.countries) {
+      stmts.push(
+        db
+          .prepare('INSERT INTO site_traffic_country (host, day, country, page_views) VALUES (?, ?, ?, ?) ON CONFLICT(host, day, country) DO UPDATE SET page_views = page_views + excluded.page_views')
+          .bind(e.host, e.day, country, n),
+      );
+    }
+    for (const [path, n] of e.pages) {
+      stmts.push(
+        db
+          .prepare('INSERT INTO site_traffic_page (host, day, path, page_views) VALUES (?, ?, ?, ?) ON CONFLICT(host, day, path) DO UPDATE SET page_views = page_views + excluded.page_views')
+          .bind(e.host, e.day, path, n),
+      );
+    }
+  }
+  for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+}
+
+/** Detailed statistics of one website (shared by the user and admin APIs). */
+async function siteTrafficDetail(db, host, days) {
+  const since = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
+  const hourAgoMinute = new Date(Date.now() - 59 * 60000).toISOString().slice(0, 16);
+  const [daily, minutes, live, countries, pages] = await Promise.all([
+    db.prepare('SELECT day, requests, page_views, visitors, bot_requests, bytes FROM site_traffic_daily WHERE host = ? AND day >= ? ORDER BY day').bind(host, since).all(),
+    db.prepare('SELECT minute, page_views, requests FROM site_traffic_minute WHERE host = ? AND minute >= ? ORDER BY minute').bind(host, hourAgoMinute).all(),
+    db.prepare('SELECT COUNT(*) AS n FROM site_traffic_live WHERE host = ? AND last_seen > ?').bind(host, Date.now() - 5 * 60000).first(),
+    db.prepare('SELECT country, SUM(page_views) AS views FROM site_traffic_country WHERE host = ? AND day >= ? GROUP BY country ORDER BY views DESC LIMIT 10').bind(host, since).all(),
+    db.prepare('SELECT path, SUM(page_views) AS views FROM site_traffic_page WHERE host = ? AND day >= ? GROUP BY path ORDER BY views DESC LIMIT 10').bind(host, since).all(),
+  ]);
+  const byDay = new Map((daily.results || []).map((r) => [r.day, r]));
+  const series = [];
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+    const r = byDay.get(d) || {};
+    series.push({ day: d, pageViews: Number(r.page_views || 0), visitors: Number(r.visitors || 0), requests: Number(r.requests || 0), botRequests: Number(r.bot_requests || 0), bytes: Number(r.bytes || 0) });
+  }
+  const byMinute = new Map((minutes.results || []).map((r) => [r.minute, r]));
+  const lastHour = [];
+  for (let i = 59; i >= 0; i -= 1) {
+    const m = new Date(Date.now() - i * 60000).toISOString().slice(0, 16);
+    lastHour.push({ minute: m, pageViews: Number(byMinute.get(m)?.page_views || 0) });
+  }
+  const sum = (k) => series.reduce((a, s) => a + s[k], 0);
+  const t = series.find((s) => s.day === today) || { pageViews: 0, visitors: 0, requests: 0, bytes: 0 };
+  return {
+    host,
+    days,
+    onlineNow: Number(live?.n || 0),
+    today: { pageViews: t.pageViews, visitors: t.visitors, requests: t.requests, bytes: t.bytes },
+    totals: { pageViews: sum('pageViews'), visitors: sum('visitors'), requests: sum('requests'), bytes: sum('bytes'), botRequests: sum('botRequests') },
+    series,
+    lastHour,
+    topCountries: (countries.results || []).map((r) => ({ country: r.country, pageViews: Number(r.views || 0) })),
+    topPages: (pages.results || []).map((r) => ({ path: r.path, pageViews: Number(r.views || 0) })),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function clampDays(v) {
+  const n = Number(v);
+  return [7, 30, 90].includes(n) ? n : 30;
+}
+
+// ---------- account activity & inactivity policy ----------
+async function getActivitySettings(db) {
+  const s = (await getKvJson(db, 'inactivity_settings').catch(() => null)) || {};
+  const out = { ...ACTIVITY_DEFAULTS };
+  if (typeof s.enabled === 'boolean') out.enabled = s.enabled;
+  for (const k of ['warnDays', 'suspendDays', 'finalWarnDays', 'deleteDays']) {
+    const n = Math.round(Number(s[k]));
+    if (Number.isFinite(n) && n >= 7 && n <= 730) out[k] = n;
+  }
+  if (!(out.warnDays < out.suspendDays && out.suspendDays < out.finalWarnDays && out.finalWarnDays < out.deleteDays)) {
+    return { ...ACTIVITY_DEFAULTS, enabled: out.enabled };
+  }
+  return out;
+}
+
+/** Marks the user active (sign-in or dashboard visit). Reactivates websites paused for inactivity. */
+async function touchUserActivity(env, email, kind) {
+  try {
+    const db = env.DB;
+    if (!db || !email) return;
+    await ensureTrafficTables(db);
+    const now = new Date().toISOString();
+    const hourAgo = new Date(Date.now() - 3600000).toISOString();
+    const row = await db.prepare('SELECT * FROM user_activity WHERE email = ?').bind(email).first();
+    const pending = row && (row.warned_at || row.suspended_at || row.final_warned_at);
+    if (kind === 'seen' && row && !pending && row.last_seen_at > hourAgo) return; // at most one write per hour
+    await db
+      .prepare(
+        `INSERT INTO user_activity (email, last_login_at, last_seen_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET ${kind === 'login' ? 'last_login_at = excluded.last_login_at,' : ''} last_seen_at = excluded.last_seen_at, warned_at = '', suspended_at = '', final_warned_at = '', updated_at = excluded.updated_at`,
+      )
+      .bind(email, kind === 'login' ? now : '', now, now)
+      .run();
+    if (row?.suspended_at || pending) {
+      await ensurePhpSchema(db);
+      await db.prepare("UPDATE php_sites SET status = 'active', status_reason = '', updated_at = ? WHERE email = ? AND status = 'inactive'").bind(now, email).run();
+    }
+  } catch {
+    // Activity tracking never affects the request
+  }
+}
+
+function activityEmailHtml(title, color, body, cta) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"></head>
+<body bgcolor="#eef2f7" style="margin:0;background:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef2f7"><tr><td align="center" style="padding:24px 10px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px">
+<tr><td style="padding:0 6px 12px;font-size:16px;font-weight:800;color:#0f172a">Free Hosting Hub</td></tr>
+<tr><td bgcolor="#ffffff" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:18px;overflow:hidden">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td bgcolor="${color}" style="background:${color};padding:24px 26px;color:#ffffff;font-size:22px;line-height:28px;font-weight:800">${title}</td></tr>
+<tr><td style="padding:22px 26px;font-size:15px;line-height:23px;color:#1e293b">${body}
+<p style="margin:20px 0 0"><a href="${cta}" style="display:inline-block;background:#4338ca;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:10px">Sign in to your dashboard</a></p>
+<p style="margin:16px 0 0;font-size:13px;color:#475569">Free websites stay active as long as you sign in at least once every few weeks. Paid plans are never paused for inactivity.</p>
+</td></tr></table></td></tr></table></td></tr></table></body></html>`;
+}
+
+async function sendActivityEmail(env, db, email, kind, sites, dates) {
+  if (!hasEmailProvider(env)) return;
+  const settings = (await getKvJson(db, 'site_settings').catch(() => null)) || {};
+  const e = escapeHtml;
+  const list = `<ul style="margin:10px 0 0;padding-left:18px">${sites.slice(0, 20).map((s) => `<li><b>${e(s)}</b></li>`).join('')}</ul>`;
+  const cta = `https://${STATIC_MAIN_ROOT}/login/`;
+  const fmtDay = (iso) => new Date(iso).toUTCString().slice(5, 16);
+  const map = {
+    warn: [
+      'Your free website will be paused soon',
+      '#b45309',
+      `<p style="margin:0">We have not seen you in your dashboard for a while. To keep free hosting fair, inactive free websites are paused. Sign in before <b>${e(fmtDay(dates.suspendOn))}</b> to keep these websites online:</p>${list}`,
+      'Action needed: sign in to keep your free website online',
+    ],
+    suspend: [
+      'Your free website is paused',
+      '#b91c1c',
+      `<p style="margin:0">Because your account was inactive, these free websites are paused. Your files and databases are safe. <b>Sign in to reactivate them instantly.</b> If you do not sign in before <b>${e(fmtDay(dates.deleteOn))}</b>, they will be deleted.</p>${list}`,
+      'Your free website is paused: sign in to reactivate',
+    ],
+    final: [
+      'Final notice: your free website will be deleted',
+      '#7f1d1d',
+      `<p style="margin:0">These paused free websites, with all their files and databases, will be <b>deleted on ${e(fmtDay(dates.deleteOn))}</b>. Sign in now to reactivate them and keep everything.</p>${list}`,
+      'Final notice: sign in to keep your website',
+    ],
+    deleted: [
+      'Your inactive free website was deleted',
+      '#334155',
+      `<p style="margin:0">After a long period of inactivity these free websites and their files and databases were deleted:</p>${list}<p style="margin:12px 0 0">You can create a new website at any time from your dashboard.</p>`,
+      'Your inactive free website was deleted',
+    ],
+  };
+  const [title, color, body, subject] = map[kind];
+  const text = `${title}\n\n${sites.join('\n')}\n\nSign in: ${cta}`;
+  await sendTransactionalEmail(env, settings, { to: email, toName: email.split('@')[0], subject, html: activityEmailHtml(title, color, body, cta), text }).catch(() => undefined);
+}
+
+/** Cron (at most hourly): applies the inactivity policy to free websites. */
+async function runInactivityJob(env, { force = false } = {}) {
+  const db = env.DB;
+  if (!db) return { checked: 0 };
+  await ensureD1Schema(db);
+  await ensurePhpSchema(db);
+  await ensureBillingSchema(db);
+  await ensureTrafficTables(db);
+  if (!force) {
+    const last = await getKvJson(db, 'inactivity_job_at').catch(() => null);
+    if (last?.at && Date.now() - new Date(last.at).getTime() < 55 * 60000) return { skipped: true };
+  }
+  await setKvJson(db, 'inactivity_job_at', { at: new Date().toISOString() });
+  const cfg = await getActivitySettings(db);
+  // Old data: live visitors > 1 h, minutes > 2 days, visitors / countries / pages > 95 days, daily totals > 400 days.
+  const dayAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  await db
+    .batch([
+      db.prepare('DELETE FROM site_traffic_live WHERE last_seen < ?').bind(Date.now() - 3600000),
+      db.prepare('DELETE FROM site_traffic_minute WHERE minute < ?').bind(new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 16)),
+      db.prepare('DELETE FROM site_traffic_visitors WHERE day < ?').bind(dayAgo(95)),
+      db.prepare('DELETE FROM site_traffic_country WHERE day < ?').bind(dayAgo(95)),
+      db.prepare('DELETE FROM site_traffic_page WHERE day < ?').bind(dayAgo(95)),
+      db.prepare('DELETE FROM site_traffic_daily WHERE day < ?').bind(dayAgo(400)),
+    ])
+    .catch(() => undefined);
+  if (!cfg.enabled) return { checked: 0, disabled: true };
+  const nowIso = new Date().toISOString();
+  const owners = (await db.prepare("SELECT DISTINCT email FROM php_sites WHERE plan = 'free' AND status IN ('active', 'inactive')").all()).results || [];
+  const result = { checked: 0, warned: 0, suspended: 0, finalWarned: 0, deleted: 0 };
+  for (const { email } of owners) {
+    result.checked += 1;
+    const paid = await db.prepare("SELECT id FROM billing_subscriptions WHERE email = ? AND status = 'active' AND expires_at > ? LIMIT 1").bind(email, nowIso).first();
+    if (paid) continue;
+    let act = await db.prepare('SELECT * FROM user_activity WHERE email = ?').bind(email).first();
+    if (!act) {
+      // Clock starts now for accounts without any recorded activity (no surprise suspensions).
+      await db.prepare('INSERT OR IGNORE INTO user_activity (email, last_seen_at, updated_at) VALUES (?, ?, ?)').bind(email, nowIso, nowIso).run();
+      continue;
+    }
+    const lastActive = [act.last_login_at, act.last_seen_at].filter(Boolean).sort().pop() || act.updated_at;
+    const idleDays = (Date.now() - new Date(lastActive).getTime()) / 86400000;
+    const sites = (await db.prepare("SELECT * FROM php_sites WHERE email = ? AND plan = 'free' AND status IN ('active', 'inactive')").bind(email).all()).results || [];
+    if (!sites.length) continue;
+    const hosts = sites.map((s) => s.host);
+    const suspendOn = new Date(new Date(lastActive).getTime() + cfg.suspendDays * 86400000).toISOString();
+    const deleteOn = new Date(new Date(lastActive).getTime() + cfg.deleteDays * 86400000).toISOString();
+    const sinceIso = (iso) => (iso ? (Date.now() - new Date(iso).getTime()) / 86400000 : 0);
+    if (idleDays >= cfg.deleteDays && act.suspended_at && act.final_warned_at && sinceIso(act.final_warned_at) >= 6) {
+      const removed = [];
+      for (const s of sites) {
+        try {
+          await deletePhpSiteCompletely(env, s);
+          removed.push(s.host);
+        } catch {
+          // Retried on the next run
+        }
+      }
+      if (removed.length) {
+        await db.prepare("UPDATE user_activity SET deleted_at = ?, warned_at = '', suspended_at = '', final_warned_at = '', updated_at = ? WHERE email = ?").bind(nowIso, nowIso, email).run();
+        await sendActivityEmail(env, db, email, 'deleted', removed, { suspendOn, deleteOn });
+        result.deleted += removed.length;
+      }
+    } else if (idleDays >= cfg.finalWarnDays && act.suspended_at && !act.final_warned_at) {
+      const del = new Date(Math.max(new Date(deleteOn).getTime(), Date.now() + 7 * 86400000)).toISOString();
+      await db.prepare('UPDATE user_activity SET final_warned_at = ?, updated_at = ? WHERE email = ?').bind(nowIso, nowIso, email).run();
+      await sendActivityEmail(env, db, email, 'final', hosts, { suspendOn, deleteOn: del });
+      result.finalWarned += 1;
+    } else if (idleDays >= cfg.suspendDays && act.warned_at && !act.suspended_at && sinceIso(act.warned_at) >= 6) {
+      await db.prepare("UPDATE php_sites SET status = 'inactive', status_reason = 'Paused for inactivity', updated_at = ? WHERE email = ? AND plan = 'free' AND status = 'active'").bind(nowIso, email).run();
+      await db.prepare('UPDATE user_activity SET suspended_at = ?, updated_at = ? WHERE email = ?').bind(nowIso, nowIso, email).run();
+      const del = new Date(Math.max(new Date(deleteOn).getTime(), Date.now() + (cfg.deleteDays - cfg.suspendDays) * 86400000)).toISOString();
+      await sendActivityEmail(env, db, email, 'suspend', hosts, { suspendOn, deleteOn: del });
+      result.suspended += 1;
+    } else if (idleDays >= cfg.warnDays && !act.warned_at) {
+      const sus = new Date(Math.max(new Date(suspendOn).getTime(), Date.now() + 7 * 86400000)).toISOString();
+      await db.prepare('UPDATE user_activity SET warned_at = ?, updated_at = ? WHERE email = ?').bind(nowIso, nowIso, email).run();
+      await sendActivityEmail(env, db, email, 'warn', hosts, { suspendOn: sus, deleteOn });
+      result.warned += 1;
+    }
+  }
+  return result;
+}
+
+/** One user's activity summary (dashboard + admin). */
+async function userActivitySummary(db, email, cfg) {
+  const act = await db.prepare('SELECT * FROM user_activity WHERE email = ?').bind(email).first();
+  const nowIso = new Date().toISOString();
+  const paid = await db.prepare("SELECT id FROM billing_subscriptions WHERE email = ? AND status = 'active' AND expires_at > ? LIMIT 1").bind(email, nowIso).first().catch(() => null);
+  const freeSites = (await db.prepare("SELECT host, status FROM php_sites WHERE email = ? AND plan = 'free' AND status IN ('active', 'inactive')").bind(email).all()).results || [];
+  const lastActive = act ? [act.last_login_at, act.last_seen_at].filter(Boolean).sort().pop() || act.updated_at : '';
+  const base = lastActive ? new Date(lastActive).getTime() : Date.now();
+  let state = 'active';
+  if (paid) state = 'exempt';
+  else if (!freeSites.length) state = 'no-free-sites';
+  else if (act?.suspended_at) state = 'paused';
+  else if (act?.warned_at) state = 'warned';
+  return {
+    email,
+    lastLoginAt: act?.last_login_at || '',
+    lastSeenAt: act?.last_seen_at || '',
+    lastActiveAt: lastActive,
+    idleDays: lastActive ? Math.floor((Date.now() - base) / 86400000) : 0,
+    state,
+    warnedAt: act?.warned_at || '',
+    pausedAt: act?.suspended_at || '',
+    finalWarnedAt: act?.final_warned_at || '',
+    deletedAt: act?.deleted_at || '',
+    warnOn: new Date(base + cfg.warnDays * 86400000).toISOString(),
+    pauseOn: new Date(base + cfg.suspendDays * 86400000).toISOString(),
+    deleteOn: new Date(base + cfg.deleteDays * 86400000).toISOString(),
+    freeSites: freeSites.map((s) => ({ host: s.host, status: s.status })),
+    paidPlan: Boolean(paid),
+  };
+}
+
+/** Signed-in user from the session cookie (same checks as the other user APIs). */
+async function trafficSessionUser(request, env) {
+  const payload = await readUserSessionPayload(request, env);
+  if (!payload) return null;
+  await ensureD1Schema(env.DB);
+  const user = await env.DB.prepare('SELECT email, password_hash, status FROM auth_users WHERE email = ?').bind(String(payload.email).toLowerCase()).first();
+  if (!user || user.status === 'suspended' || !(await sessionMatchesUser(payload, user))) return null;
+  return user.email;
+}
+
+/** GET /api/account/traffic?host=&days=  ·  GET /api/account/activity */
+async function handleAccountTrafficApi(request, env, url) {
+  if (request.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database is not connected.' }, 503);
+  const email = await trafficSessionUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Please sign in again.' }, 401);
+  const db = env.DB;
+  await ensurePhpSchema(db);
+  await ensureBillingSchema(db);
+  await ensureTrafficTables(db);
+  const limited = await enforceRateLimits(db, [{ bucket: `traffic:${email}`, limit: 240, windowSeconds: 600 }]);
+  if (limited) return limited;
+  if (url.pathname === '/api/account/activity') {
+    const cfg = await getActivitySettings(db);
+    return jsonResponse({ ok: true, policy: cfg, activity: await userActivitySummary(db, email, cfg) });
+  }
+  const sites = (await db.prepare("SELECT id, host, status, plan FROM php_sites WHERE email = ? AND status != 'failed' ORDER BY created_at").bind(email).all()).results || [];
+  let statics = [];
+  try {
+    statics = (await db.prepare("SELECT id, host, status FROM static_sites WHERE email = ? ORDER BY created_at").bind(email).all()).results || [];
+  } catch {
+    statics = [];
+  }
+  const all = [...sites.map((s) => ({ id: s.id, host: s.host, status: s.status, plan: s.plan || 'free' })), ...statics.map((s) => ({ id: s.id, host: s.host, status: s.status, plan: 'static' }))];
+  const want = String(url.searchParams.get('host') || '').toLowerCase();
+  const pick = all.find((s) => s.host === want) || all[0];
+  if (!pick) return jsonResponse({ ok: true, sites: [], detail: null });
+  const days = clampDays(url.searchParams.get('days'));
+  // Overview of every website of this user (today + 30 days + online now).
+  const hosts = all.map((s) => s.host);
+  const marks = hosts.map(() => '?').join(',');
+  const since30 = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
+  const agg = new Map(((await db.prepare(`SELECT host, SUM(page_views) AS pv, SUM(visitors) AS uv, SUM(CASE WHEN day = ? THEN page_views ELSE 0 END) AS pv_today, SUM(CASE WHEN day = ? THEN visitors ELSE 0 END) AS uv_today FROM site_traffic_daily WHERE host IN (${marks}) AND day >= ? GROUP BY host`).bind(today, today, ...hosts, since30).all()).results || []).map((r) => [r.host, r]));
+  const online = new Map(((await db.prepare(`SELECT host, COUNT(*) AS n FROM site_traffic_live WHERE host IN (${marks}) AND last_seen > ? GROUP BY host`).bind(...hosts, Date.now() - 5 * 60000).all()).results || []).map((r) => [r.host, Number(r.n || 0)]));
+  return jsonResponse({
+    ok: true,
+    sites: all.map((s) => {
+      const a = agg.get(s.host) || {};
+      return { ...s, pageViews30: Number(a.pv || 0), visitors30: Number(a.uv || 0), pageViewsToday: Number(a.pv_today || 0), visitorsToday: Number(a.uv_today || 0), onlineNow: online.get(s.host) || 0 };
+    }),
+    detail: await siteTrafficDetail(db, pick.host, days),
+  });
+}
+
+/** Admin (setup host): GET /api/admin/traffic, GET /api/admin/activity, POST /api/admin/activity/settings|user|run */
+async function handleAdminTrafficApi(request, env, url) {
+  if (!(await verifyAdminCookie(request, env))) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  if (!db) return jsonResponse({ ok: false, error: 'Database is not connected.' }, 503);
+  await ensureD1Schema(db);
+  await ensurePhpSchema(db);
+  await ensureBillingSchema(db);
+  await ensureTrafficTables(db);
+
+  if (url.pathname === '/api/admin/traffic' && request.method === 'GET') {
+    const days = clampDays(url.searchParams.get('days'));
+    const host = String(url.searchParams.get('host') || '').toLowerCase();
+    if (host) return jsonResponse({ ok: true, detail: await siteTrafficDetail(db, host, days) });
+    const email = String(url.searchParams.get('email') || '').toLowerCase();
+    const since = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
+    const today = new Date().toISOString().slice(0, 10);
+    const sites = (await db.prepare(`SELECT id, host, email, status, plan, created_at FROM php_sites WHERE status != 'failed'${email ? ' AND email = ?' : ''}`).bind(...(email ? [email] : [])).all()).results || [];
+    const agg = new Map(((await db.prepare("SELECT host, SUM(page_views) AS pv, SUM(visitors) AS uv, SUM(requests) AS rq, SUM(bytes) AS bt, SUM(bot_requests) AS bots, SUM(CASE WHEN day = ? THEN page_views ELSE 0 END) AS pv_today, SUM(CASE WHEN day = ? THEN visitors ELSE 0 END) AS uv_today FROM site_traffic_daily WHERE day >= ? GROUP BY host").bind(today, today, since).all()).results || []).map((r) => [r.host, r]));
+    const online = new Map(((await db.prepare('SELECT host, COUNT(*) AS n FROM site_traffic_live WHERE last_seen > ? GROUP BY host').bind(Date.now() - 5 * 60000).all()).results || []).map((r) => [r.host, Number(r.n || 0)]));
+    const series = new Map(((await db.prepare('SELECT day, SUM(page_views) AS pv, SUM(visitors) AS uv, SUM(requests) AS rq FROM site_traffic_daily WHERE day >= ? GROUP BY day').bind(since).all()).results || []).map((r) => [r.day, r]));
+    const hourAgoMinute = new Date(Date.now() - 59 * 60000).toISOString().slice(0, 16);
+    const minutes = new Map(((await db.prepare('SELECT minute, SUM(page_views) AS pv FROM site_traffic_minute WHERE minute >= ? GROUP BY minute').bind(hourAgoMinute).all()).results || []).map((r) => [r.minute, Number(r.pv || 0)]));
+    const rows = sites
+      .map((s) => {
+        const a = agg.get(s.host) || {};
+        return { id: s.id, host: s.host, email: s.email, status: s.status, plan: s.plan || 'free', createdAt: s.created_at, pageViews: Number(a.pv || 0), visitors: Number(a.uv || 0), requests: Number(a.rq || 0), bytes: Number(a.bt || 0), botRequests: Number(a.bots || 0), pageViewsToday: Number(a.pv_today || 0), visitorsToday: Number(a.uv_today || 0), onlineNow: online.get(s.host) || 0 };
+      })
+      .sort((a, b) => b.onlineNow - a.onlineNow || b.pageViewsToday - a.pageViewsToday || b.pageViews - a.pageViews);
+    const daySeries = [];
+    for (let i = days - 1; i >= 0; i -= 1) {
+      const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+      const r = series.get(d) || {};
+      daySeries.push({ day: d, pageViews: Number(r.pv || 0), visitors: Number(r.uv || 0), requests: Number(r.rq || 0) });
+    }
+    const lastHour = [];
+    for (let i = 59; i >= 0; i -= 1) {
+      const m = new Date(Date.now() - i * 60000).toISOString().slice(0, 16);
+      lastHour.push({ minute: m, pageViews: minutes.get(m) || 0 });
+    }
+    const totals = rows.reduce((t, r) => ({ pageViews: t.pageViews + r.pageViews, visitors: t.visitors + r.visitors, requests: t.requests + r.requests, bytes: t.bytes + r.bytes, pageViewsToday: t.pageViewsToday + r.pageViewsToday, visitorsToday: t.visitorsToday + r.visitorsToday, onlineNow: t.onlineNow + r.onlineNow }), { pageViews: 0, visitors: 0, requests: 0, bytes: 0, pageViewsToday: 0, visitorsToday: 0, onlineNow: 0 });
+    return jsonResponse({ ok: true, days, totals, series: email ? undefined : daySeries, lastHour: email ? undefined : lastHour, sites: rows, updatedAt: new Date().toISOString() });
+  }
+
+  if (url.pathname === '/api/admin/activity' && request.method === 'GET') {
+    const cfg = await getActivitySettings(db);
+    const email = String(url.searchParams.get('email') || '').toLowerCase();
+    if (email) return jsonResponse({ ok: true, policy: cfg, activity: await userActivitySummary(db, email, cfg) });
+    const owners = (await db.prepare("SELECT email, COUNT(*) AS sites, SUM(CASE WHEN plan = 'free' THEN 1 ELSE 0 END) AS free_sites, SUM(CASE WHEN status = 'inactive' THEN 1 ELSE 0 END) AS paused FROM php_sites WHERE status != 'failed' GROUP BY email").all()).results || [];
+    const users = (await db.prepare('SELECT email, name, created_at FROM auth_users').all()).results || [];
+    const acts = new Map(((await db.prepare('SELECT * FROM user_activity').all()).results || []).map((a) => [a.email, a]));
+    const paid = new Set(((await db.prepare("SELECT DISTINCT email FROM billing_subscriptions WHERE status = 'active' AND expires_at > ?").bind(new Date().toISOString()).all()).results || []).map((r) => r.email));
+    const siteMap = new Map(owners.map((o) => [o.email, o]));
+    const emails = new Set([...users.map((u) => u.email), ...owners.map((o) => o.email)]);
+    const nameOf = new Map(users.map((u) => [u.email, u]));
+    const list = [...emails].map((em) => {
+      const a = acts.get(em);
+      const o = siteMap.get(em) || {};
+      const lastActive = a ? [a.last_login_at, a.last_seen_at].filter(Boolean).sort().pop() || a.updated_at : '';
+      const idle = lastActive ? Math.floor((Date.now() - new Date(lastActive).getTime()) / 86400000) : null;
+      let state = 'active';
+      if (paid.has(em)) state = 'exempt';
+      else if (!Number(o.free_sites || 0)) state = 'no-free-sites';
+      else if (a?.suspended_at) state = 'paused';
+      else if (a?.warned_at) state = 'warned';
+      const base = lastActive ? new Date(lastActive).getTime() : Date.now();
+      return {
+        email: em,
+        name: nameOf.get(em)?.name || '',
+        registeredAt: nameOf.get(em)?.created_at || '',
+        lastLoginAt: a?.last_login_at || '',
+        lastSeenAt: a?.last_seen_at || '',
+        lastActiveAt: lastActive,
+        idleDays: idle,
+        state,
+        sites: Number(o.sites || 0),
+        freeSites: Number(o.free_sites || 0),
+        pausedSites: Number(o.paused || 0),
+        pauseOn: state === 'active' || state === 'warned' ? new Date(base + cfg.suspendDays * 86400000).toISOString() : '',
+        deleteOn: state === 'paused' ? new Date(base + cfg.deleteDays * 86400000).toISOString() : '',
+      };
+    });
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const filter = String(url.searchParams.get('state') || '');
+    const filtered = list
+      .filter((u) => (!q || u.email.includes(q) || u.name.toLowerCase().includes(q)) && (!filter || u.state === filter))
+      .sort((a, b) => (b.idleDays ?? -1) - (a.idleDays ?? -1));
+    const counts = list.reduce((c, u) => ({ ...c, [u.state]: (c[u.state] || 0) + 1 }), {});
+    const dayAgo = new Date(Date.now() - 86400000).toISOString();
+    const active24h = list.filter((u) => u.lastActiveAt && u.lastActiveAt >= dayAgo).length;
+    const lastJob = (await getKvJson(db, 'inactivity_job_at').catch(() => null))?.at || '';
+    return jsonResponse({ ok: true, policy: cfg, counts: { ...counts, total: list.length, active24h }, lastJobAt: lastJob, users: filtered.slice(0, 500) });
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
+  }
+  if (url.pathname === '/api/admin/activity/settings') {
+    const next = {
+      enabled: Boolean(body.enabled),
+      warnDays: Math.round(Number(body.warnDays)),
+      suspendDays: Math.round(Number(body.suspendDays)),
+      finalWarnDays: Math.round(Number(body.finalWarnDays)),
+      deleteDays: Math.round(Number(body.deleteDays)),
+    };
+    const vals = [next.warnDays, next.suspendDays, next.finalWarnDays, next.deleteDays];
+    if (vals.some((n) => !Number.isFinite(n) || n < 7 || n > 730) || !(next.warnDays < next.suspendDays && next.suspendDays < next.finalWarnDays && next.finalWarnDays < next.deleteDays)) {
+      return jsonResponse({ ok: false, error: 'Days must be 7–730 and in order: warning < pause < final warning < delete.' }, 400);
+    }
+    if (next.suspendDays - next.warnDays < 3 || next.deleteDays - next.finalWarnDays < 3) {
+      return jsonResponse({ ok: false, error: 'Give users at least 3 days between each warning and the next step.' }, 400);
+    }
+    await setKvJson(db, 'inactivity_settings', next);
+    return jsonResponse({ ok: true, policy: next, message: 'Inactivity policy saved.' });
+  }
+  if (url.pathname === '/api/admin/activity/user') {
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!email || email.length > 190) return jsonResponse({ ok: false, error: 'Email is required.' }, 400);
+    if (body.action !== 'mark-active') return jsonResponse({ ok: false, error: 'Unknown action.' }, 400);
+    const now = new Date().toISOString();
+    await db
+      .prepare("INSERT INTO user_activity (email, last_seen_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET last_seen_at = excluded.last_seen_at, warned_at = '', suspended_at = '', final_warned_at = '', updated_at = excluded.updated_at")
+      .bind(email, now, now)
+      .run();
+    await db.prepare("UPDATE php_sites SET status = 'active', status_reason = '', updated_at = ? WHERE email = ? AND status = 'inactive'").bind(now, email).run();
+    return jsonResponse({ ok: true, message: `${email} marked active. Paused websites are online again.` });
+  }
+  if (url.pathname === '/api/admin/activity/run') {
+    const res = await runInactivityJob(env, { force: true });
+    return jsonResponse({ ok: true, result: res, message: `Checked ${res.checked || 0} users: ${res.warned || 0} warned, ${res.suspended || 0} paused, ${res.finalWarned || 0} final notices, ${res.deleted || 0} websites deleted.` });
+  }
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** Page shown for a free website paused for inactivity. */
+function inactiveSitePage(host) {
+  return new Response(
+    `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Website paused</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#eef2ff,#f8fafc);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;padding:20px;box-sizing:border-box}
+.c{max-width:520px;width:100%;background:#fff;border:1px solid #e2e8f0;border-radius:22px;padding:34px 28px;text-align:center;box-shadow:0 20px 50px -20px rgba(15,23,42,.25)}
+.i{width:58px;height:58px;border-radius:18px;background:#fef3c7;color:#b45309;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;font-size:28px}
+h1{font-size:24px;margin:0 0 8px}p{color:#475569;line-height:1.6;margin:0 0 18px}a{display:inline-block;background:#4338ca;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:12px}small{display:block;margin-top:18px;color:#94a3b8}</style></head>
+<body><div class="c"><div class="i">⏸</div><h1>This website is paused</h1><p><b>${escapeHtml(host)}</b> was paused because its owner has not signed in for a while. The owner can reactivate it instantly by signing in.</p><a href="https://${STATIC_MAIN_ROOT}/login/" rel="nofollow">Owner? Sign in to reactivate</a><small>Hosted on Free Hosting Hub</small></div></body></html>`,
+    { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '3600', 'x-robots-tag': 'noindex' } },
+  );
+}
+
+/** Wraps the Worker's fetch: paused-site page, traffic counting and account activity (all additive). */
+async function fetchWithTrafficAndActivity(originalFetch, self, request, env, ctx) {
+  const url = new URL(request.url);
+  const host = url.hostname.toLowerCase();
+  const siteHost = isHostedSiteHost(env, host);
+  if (siteHost && env.DB) {
+    try {
+      await ensurePhpSchema(env.DB);
+      const row = await env.DB.prepare('SELECT status FROM php_sites WHERE host = ?').bind(host).first();
+      if (row?.status === 'inactive') {
+        const page = inactiveSitePage(host);
+        await recordSiteTraffic(env, ctx, request, page, host);
+        return page;
+      }
+    } catch {
+      // Fall through to the normal handler
+    }
+  }
+  const response = await originalFetch.call(self, request, env, ctx);
+  try {
+    if (siteHost) {
+      await recordSiteTraffic(env, ctx, request, response, host);
+    } else if (url.pathname === '/api/auth/session' && request.method === 'GET' && response.ok && ctx?.waitUntil) {
+      const data = await response.clone().json().catch(() => null);
+      const email = data?.authenticated && data?.user?.email ? String(data.user.email).toLowerCase() : '';
+      if (email) ctx.waitUntil(touchUserActivity(env, email, 'seen'));
+    } else if (LOGIN_HISTORY_PATHS.has(url.pathname) && ctx?.waitUntil) {
+      const token = loginTokenFromResponse(response);
+      if (token) {
+        const payload = await verifyTokenWithKey(token, await getUserSigningKey(env));
+        if (payload?.email && !payload.purpose) ctx.waitUntil(touchUserActivity(env, String(payload.email).toLowerCase(), 'login'));
+      }
+    }
+  } catch {
+    // Never affects the response
+  }
+  return response;
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -7791,6 +8479,14 @@ const worker = {
     if (url.pathname === '/api/account/login-history') {
       return handleAccountLoginHistoryApi(request, env);
     }
+    // Website traffic and account activity (user: own data only; admin: setup host only).
+    if (url.pathname === '/api/account/traffic' || url.pathname === '/api/account/activity') {
+      return handleAccountTrafficApi(request, env, url);
+    }
+    if (url.pathname === '/api/admin/traffic' || url.pathname === '/api/admin/activity' || url.pathname.startsWith('/api/admin/activity/')) {
+      if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+      return handleAdminTrafficApi(request, env, url);
+    }
     // Malware scanner (admin, setup host only).
     if (url.pathname === '/api/admin/malware' || url.pathname.startsWith('/api/admin/malware/')) {
       if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
@@ -7919,7 +8615,14 @@ const worker = {
     ctx.waitUntil(runNodeHealthChecks(env).catch(() => undefined));
     ctx.waitUntil(runBillingMaintenance(env).catch(() => undefined));
     ctx.waitUntil(runMalwareSync(env).catch(() => undefined));
+    ctx.waitUntil(runInactivityJob(env).catch(() => undefined));
   },
+};
+
+// Paused-site page, real-time website traffic and account activity run around the existing fetch handler.
+const fhhFetchBeforeTraffic = worker.fetch;
+worker.fetch = function fetchWithTraffic(request, env, ctx) {
+  return fetchWithTrafficAndActivity(fhhFetchBeforeTraffic, worker, request, env, ctx);
 };
 
 export default worker;

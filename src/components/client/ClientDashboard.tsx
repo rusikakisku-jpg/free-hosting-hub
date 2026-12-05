@@ -69,6 +69,8 @@ import MySQLDatabasesPanel from '@/components/client/MySQLDatabasesPanel';
 import FileManagerPanel from '@/components/client/FileManagerPanel';
 import PlansPanel from '@/components/client/PlansPanel';
 import LoginHistoryPanel from '@/components/client/LoginHistoryPanel';
+import StatisticsPanel from '@/components/client/StatisticsPanel';
+import { BarChart3 as StatisticsIcon } from 'lucide-react';
 import { History as LoginHistoryIcon } from 'lucide-react';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 import { useTheme } from '@/components/ThemeProvider';
@@ -201,7 +203,8 @@ type DashboardTab =
   | 'plans'
   | 'profile'
   | 'account'
-  | 'logins';
+  | 'logins'
+  | 'stats';
 
 /** Readable URL for each dashboard section: /dashboard/<slug>/ (Overview = plain /dashboard/). */
 const DASHBOARD_TAB_SLUGS: Record<DashboardTab, string> = {
@@ -220,6 +223,7 @@ const DASHBOARD_TAB_SLUGS: Record<DashboardTab, string> = {
   profile: 'profile',
   account: 'security',
   logins: 'login-history',
+  stats: 'statistics',
 };
 
 const DASHBOARD_TAB_FROM_SLUG: Record<string, DashboardTab> = {
@@ -236,6 +240,7 @@ const DASHBOARD_TAB_FROM_SLUG: Record<string, DashboardTab> = {
   profile: 'profile',
   security: 'account',
   'login-history': 'logins',
+  statistics: 'stats',
 };
 
 /**
@@ -1453,6 +1458,7 @@ export default function ClientDashboard({
   }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'hosting', label: 'Hosting Accounts', icon: Server },
+    { id: 'stats', label: 'Statistics', icon: StatisticsIcon },
     {
       id: 'domains',
       label: 'Websites & Domains',
@@ -3917,6 +3923,7 @@ export default function ClientDashboard({
 
               {/* COMPREHENSIVE ACCOUNT & SECURITY TAB */}
               {activeTab === 'logins' && <LoginHistoryPanel />}
+              {activeTab === 'stats' && <StatisticsPanel />}
               {activeTab === 'account' && (
                 <div className="space-y-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

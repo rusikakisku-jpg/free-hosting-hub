@@ -33,6 +33,9 @@ export default function TermsPage() {
             <p>
               Free Forever accounts include 5 GB SSD storage, unmetered bandwidth subject to fair-use server stability, 50,000 daily hits, and up to 3 active accounts per person. Free Hosting Hub is intended for legitimate websites—not raw file archiving, proxy tunneling, or automated scraping.
             </p>
+            <p>
+              <strong className="text-slate-900 dark:text-white">Inactive free accounts.</strong> Free websites stay online as long as the owner signs in to the dashboard regularly. By default, after 30 days without activity we send a warning email; after 37 days the free websites are paused (signing in reactivates them instantly, files and databases are kept); after 60 days we send a final notice; and after 67 days the paused free websites, with their files and databases, are deleted. Websites on a paid plan are never paused for inactivity.
+            </p>
           </section>
 
           <section className="space-y-2">
