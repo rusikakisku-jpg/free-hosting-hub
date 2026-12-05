@@ -4612,7 +4612,7 @@ async function handleAdminPhpApi(request, env, url) {
 
 // Clean section URLs: setup host /users, /servers, ... → admin console page;
 // /dashboard/<section>/ → client dashboard page. Only these fixed section names are accepted.
-const ADMIN_CLEAN_SECTIONS = new Set(['users', 'hosting-accounts', 'static-websites', 'servers', 'php-websites', 'payments', 'domains', 'plans', 'support', 'blogs', 'settings']);
+const ADMIN_CLEAN_SECTIONS = new Set(['users', 'hosting-accounts', 'static-websites', 'servers', 'php-websites', 'payments', 'orders', 'domains', 'plans', 'support', 'blogs', 'settings']);
 const DASHBOARD_CLEAN_SECTIONS = new Set(['hosting', 'domains', 'apps', 'databases', 'file-manager', 'email', 'cron-jobs', 'backups', 'support', 'plans', 'profile', 'security']);
 
 async function serveCleanSectionPage(request, env, url, host) {

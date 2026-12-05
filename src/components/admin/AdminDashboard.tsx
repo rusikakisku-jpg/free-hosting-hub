@@ -44,7 +44,7 @@ import AdminStaticSitesPanel, { AdminStaticSitesIcon } from './AdminStaticSitesP
 import AdminServersPanel, { AdminServersIcon } from './AdminServersPanel';
 import AdminPhpSitesPanel, { AdminPhpSitesIcon } from './AdminPhpSitesPanel';
 import AdminBlogSeoPanel from './AdminBlogSeoPanel';
-import AdminPaymentsPanel, { AdminPaymentsIcon } from './AdminPaymentsPanel';
+import AdminPaymentsPanel, { AdminOrdersIcon, AdminPaymentsIcon } from './AdminPaymentsPanel';
 import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -136,6 +136,7 @@ const ADMIN_STATIC_SITES_TAB = 'staticSites' as string as AdminTab;
 const ADMIN_SERVERS_TAB = 'servers' as string as AdminTab;
 const ADMIN_PHP_TAB = 'phpSites' as string as AdminTab;
 const ADMIN_PAYMENTS_TAB = 'payments' as string as AdminTab;
+const ADMIN_ORDERS_TAB = 'billingOrders' as string as AdminTab;
 
 /** Readable URL for each admin section on the setup host: /<slug> (Overview = plain /). */
 const ADMIN_TAB_SLUGS: Record<string, string> = {
@@ -146,6 +147,7 @@ const ADMIN_TAB_SLUGS: Record<string, string> = {
   servers: 'servers',
   phpSites: 'php-websites',
   payments: 'payments',
+  billingOrders: 'orders',
   domains: 'domains',
   plans: 'plans',
   tickets: 'support',
@@ -583,7 +585,8 @@ export function AdminDashboard() {
         { id: ADMIN_STATIC_SITES_TAB, label: 'Static Websites', icon: AdminStaticSitesIcon },
         { id: ADMIN_SERVERS_TAB, label: 'Servers', icon: AdminServersIcon },
         { id: ADMIN_PHP_TAB, label: 'PHP Websites', icon: AdminPhpSitesIcon },
-        { id: ADMIN_PAYMENTS_TAB, label: 'Payments', icon: AdminPaymentsIcon },
+        { id: ADMIN_PAYMENTS_TAB, label: 'Payment Methods', icon: AdminPaymentsIcon },
+        { id: ADMIN_ORDERS_TAB, label: 'Orders & Subscriptions', icon: AdminOrdersIcon },
         { id: 'domains', label: 'Domains & SSL', icon: Globe, badge: domains.length },
       ],
     },
@@ -1591,7 +1594,8 @@ export function AdminDashboard() {
           {tab === ADMIN_STATIC_SITES_TAB && <AdminStaticSitesPanel onNotify={notify} />}
           {tab === ADMIN_SERVERS_TAB && <AdminServersPanel onNotify={notify} />}
           {tab === ADMIN_PHP_TAB && <AdminPhpSitesPanel onNotify={notify} />}
-          {tab === ADMIN_PAYMENTS_TAB && <AdminPaymentsPanel onNotify={notify} />}
+          {tab === ADMIN_PAYMENTS_TAB && <AdminPaymentsPanel onNotify={notify} section="methods" />}
+          {tab === ADMIN_ORDERS_TAB && <AdminPaymentsPanel onNotify={notify} section="orders" />}
 
           {tab === 'tickets' && (
             <SupportDeskPanel tickets={tickets} setTickets={updateTickets} search={search} onNotify={notify} />

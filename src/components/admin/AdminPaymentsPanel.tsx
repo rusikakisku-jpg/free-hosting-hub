@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Copy, CreditCard, Globe, Loader2, Plug, RefreshCw, Save, ShieldCheck, XCircle } from 'lucide-react';
+import { CheckCircle2, Copy, CreditCard, Globe, Loader2, Plug, Receipt, RefreshCw, Save, ShieldCheck, XCircle } from 'lucide-react';
 
-export { CreditCard as AdminPaymentsIcon };
+export { CreditCard as AdminPaymentsIcon, Receipt as AdminOrdersIcon };
 
 /**
  * Admin → Payments: gateways (Cashfree for India, PayPal for international), paid plans and prices,
@@ -75,7 +75,12 @@ async function postJson(url: string, body: unknown) {
   return ((await res?.json().catch(() => null)) || { ok: false, error: 'Network error.' }) as { ok?: boolean; error?: string; message?: string };
 }
 
-export default function AdminPaymentsPanel({ onNotify }: { onNotify?: (msg: string) => void }) {
+/**
+ * section="methods" (Payment Methods): payments switch, gateways and plan prices.
+ * section="orders" (Orders & Subscriptions): orders and paid plans of users.
+ */
+export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { onNotify?: (msg: string) => void; section?: 'methods' | 'orders' }) {
+  const isMethods = section === 'methods';
   const [settings, setSettings] = useState<Settings | null>(null);
   const [secrets, setSecrets] = useState({ cashfree: '', paypal: '' });
   const [clear, setClear] = useState({ cashfree: false, paypal: false });
@@ -178,14 +183,18 @@ export default function AdminPaymentsPanel({ onNotify }: { onNotify?: (msg: stri
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold flex items-center gap-2">
-            <CreditCard className="w-6 h-6 text-indigo-500" /> Payments
+            {isMethods ? <CreditCard className="w-6 h-6 text-indigo-500" /> : <Receipt className="w-6 h-6 text-indigo-500" />}
+            {isMethods ? 'Payment Methods' : 'Orders & Subscriptions'}
           </h1>
-          <p className="text-sm text-slate-500">Payment methods, paid plans and prices, orders and subscriptions.</p>
+          <p className="text-sm text-slate-500">
+            {isMethods ? 'Accept payments, connect Cashfree and PayPal, and set the prices of paid plans.' : 'Payments made by users and their paid plans.'}
+          </p>
         </div>
         <div className="flex gap-2">
           <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
             <RefreshCw className="w-3.5 h-3.5" /> Refresh
           </button>
+          {isMethods && (
           <button
             type="button"
             onClick={() => void save()}
@@ -194,6 +203,7 @@ export default function AdminPaymentsPanel({ onNotify }: { onNotify?: (msg: stri
           >
             {busy === 'save' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save settings
           </button>
+          )}
         </div>
       </div>
 
@@ -203,6 +213,8 @@ export default function AdminPaymentsPanel({ onNotify }: { onNotify?: (msg: stri
         </p>
       )}
 
+      {isMethods && (
+      <>
       <section className={card} aria-label="General">
         <div className="flex flex-col sm:flex-row sm:items-center gap-4 justify-between">
           <label className="flex items-center gap-3">
@@ -370,6 +382,11 @@ export default function AdminPaymentsPanel({ onNotify }: { onNotify?: (msg: stri
         </div>
       </section>
 
+      </>
+      )}
+
+      {!isMethods && (
+      <>
       <section className={card} aria-label="Orders">
         <h2 className="font-extrabold mb-3">Orders</h2>
         {orders.length === 0 ? (
@@ -474,6 +491,8 @@ export default function AdminPaymentsPanel({ onNotify }: { onNotify?: (msg: stri
           </div>
         )}
       </section>
+      </>
+      )}
     </div>
   );
 }
