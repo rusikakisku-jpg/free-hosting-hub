@@ -3630,7 +3630,7 @@ async function handleStaticSitesApi(request, env, url) {
     if (!result?.meta?.changes) {
       return jsonResponse({ ok: false, error: `You can create up to ${limits.maxSites} websites.` }, 400);
     }
-    const welcome = encoder.encode(staticWelcomePremiumHtml(host, env));
+    const welcome = encoder.encode(siteWelcomeHtml(host, 'static'));
     await env.SITES_BUCKET.put(`sites/${id}/index.html`, welcome, { httpMetadata: { contentType: STATIC_CONTENT_TYPES.html } });
     await db.prepare('UPDATE static_sites SET bytes_used = ?, files_count = 1 WHERE id = ?').bind(welcome.byteLength, id).run();
     const row = await db.prepare('SELECT * FROM static_sites WHERE id = ?').bind(id).first();
@@ -4424,6 +4424,17 @@ async function handlePhpSitesApi(request, env, url) {
       .prepare("UPDATE php_sites SET status = 'active', ftp_user = ?, ftp_pass_enc = ?, cf_record_id = ?, updated_at = ? WHERE id = ?")
       .bind(String(created.ftpUser || `${hestiaUser}_ftp`), await encryptSecretValue(env, ftpPassword), String(record.id || ''), nowIso(), id)
       .run();
+    // Our welcome page replaces the server's plain default index.html (best effort: the site works without it).
+    try {
+      await nodeApiCall(env, node, 'fs', {
+        user: hestiaUser,
+        domain: host,
+        action: 'write',
+        args: { path: 'index.html', content: fmBase64Encode(encoder.encode(siteWelcomeHtml(host, 'php'))) },
+      });
+    } catch {
+      // Keep the default page
+    }
     const row = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(id).first();
     return jsonResponse({ ok: true, message: `${host} is ready! Install WordPress or upload your PHP files by FTP.`, site: publicPhpSite(row, node), ftpPassword });
   }
@@ -5798,6 +5809,124 @@ async function maybeServeBlog(request, env, url, host) {
   }
 
   return blogHtmlResponse(renderBlogNotFound(origin, adsense), 404);
+}
+
+// ---------------------------------------------------------------------------
+// Default welcome page for new websites ("Your website is ready!").
+// Written as index.html when a website is created: static sites (R2) and PHP sites (public_html on the node).
+// Own design and text; no external fonts, images or scripts. noindex so placeholder pages never compete in search.
+// For PHP sites the server serves index.php before index.html, so uploading index.php replaces this page at once;
+// the 1-click WordPress install also removes it.
+// ---------------------------------------------------------------------------
+
+function siteWelcomeHtml(host, kind = 'static') {
+  const main = `https://${STATIC_MAIN_ROOT}`;
+  const site = escapeHtml(host);
+  const isPhp = kind === 'php';
+  const folder = isPhp ? '/public_html' : '/ (website root)';
+  const steps = isPhp
+    ? [
+        ['Open your website folder', `Your files live in <strong>/public_html</strong>. Open it with the File Manager in your dashboard or connect by FTP.`],
+        ['Upload your home page', `Upload a file named <strong>index.php</strong> or <strong>index.html</strong>. An index.php is shown before this page automatically.`],
+        ['Replace this page', `This page is the file <strong>index.html</strong>. Upload your own index.html over it, or delete it when your site is ready.`],
+      ]
+    : [
+        ['Open the File Manager', `In your dashboard, open <strong>File Manager</strong> and choose <strong>${site}</strong>.`],
+        ['Upload your website', `Upload <strong>index.html</strong> with your CSS, JavaScript and images. React, Vue or Angular? Upload the files of your build folder.`],
+        ['Replace this page', `This page is the file <strong>index.html</strong>. Uploading your own index.html replaces it instantly.`],
+      ];
+  const ways = isPhp
+    ? [
+        ['WordPress in 1 click', 'Install WordPress from your dashboard in about a minute: blogs, business sites and online stores, with free SSL.', `${main}/dashboard/hosting/`, 'Install WordPress'],
+        ['Upload your own site', 'Move an existing website or build your own with PHP 8.3 and MySQL. Upload with the File Manager or FTP.', `${main}/dashboard/file-manager/`, 'Open File Manager'],
+        ['Create a database', 'Create a MySQL database for your PHP app and manage it with phpMyAdmin.', `${main}/dashboard/databases/`, 'MySQL Databases'],
+      ]
+    : [
+        ['HTML, CSS & JavaScript', 'Upload a hand-made website, portfolio or landing page. It is served fast over our global network with free SSL.', `${main}/dashboard/file-manager/`, 'Upload files'],
+        ['React, Vue, Angular & more', 'Build your app on your computer, then upload the files of the build or dist folder. Single page apps work too.', `${main}/dashboard/file-manager/`, 'Open File Manager'],
+        ['Need PHP or WordPress?', 'Create a PHP & WordPress website for dynamic sites, databases and 1-click WordPress.', `${main}/dashboard/domains/`, 'Create a PHP site'],
+      ];
+  const logo =
+    '<svg width="34" height="34" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4F46E5"/><stop offset="55%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/><path d="M20 22C20 18.7 22.7 16 26 16H44C45.7 16 47 17.3 47 19C47 20.7 45.7 22 44 22H26V29H40C41.7 29 43 30.3 43 32C43 33.7 41.7 35 40 35H26V45C26 46.7 24.7 48 23 48C21.3 48 20 46.7 20 45V22Z" fill="#fff"/><circle cx="44" cy="43" r="5" fill="#10B981" stroke="#fff" stroke-width="2.5"/></svg>';
+  const art = `<svg viewBox="0 0 360 260" role="img" aria-label="Website ready illustration"><defs><linearGradient id="w" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e0e7ff"/></linearGradient><linearGradient id="b" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#4f46e5"/><stop offset="1" stop-color="#06b6d4"/></linearGradient></defs><circle cx="290" cy="50" r="38" fill="#a5f3fc" opacity=".35"/><circle cx="60" cy="210" r="46" fill="#c7d2fe" opacity=".45"/><rect x="40" y="30" width="270" height="190" rx="18" fill="url(#w)" stroke="#c7d2fe" stroke-width="2"/><rect x="40" y="30" width="270" height="34" rx="18" fill="#eef2ff"/><circle cx="64" cy="47" r="5" fill="#f87171"/><circle cx="80" cy="47" r="5" fill="#fbbf24"/><circle cx="96" cy="47" r="5" fill="#34d399"/><rect x="118" y="40" width="160" height="14" rx="7" fill="#fff" stroke="#c7d2fe"/><rect x="66" y="86" width="120" height="14" rx="7" fill="url(#b)"/><rect x="66" y="112" width="200" height="9" rx="4.5" fill="#cbd5e1"/><rect x="66" y="130" width="170" height="9" rx="4.5" fill="#cbd5e1"/><rect x="66" y="160" width="80" height="28" rx="10" fill="url(#b)"/><circle cx="270" cy="182" r="30" fill="#10b981"/><path d="M256 182l10 10 19-20" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>${site} is ready | Free Hosting Hub</title>
+<meta name="description" content="This website is hosted free on Free Hosting Hub and is ready to be set up.">
+<style>
+:root{--ink:#0f172a;--muted:#475569;--line:#e2e8f0;--brand:#4f46e5;--brand2:#2563eb;--soft:#eef2ff;--bg:#f8fafc}
+*{box-sizing:border-box}body{margin:0;font-family:"Segoe UI",Inter,ui-sans-serif,system-ui,-apple-system,Roboto,Arial,sans-serif;color:var(--ink);background:var(--bg);line-height:1.6;-webkit-font-smoothing:antialiased}
+a{color:inherit}.wrap{max-width:1120px;margin:0 auto;padding:0 22px}
+header{background:#fff;border-bottom:1px solid var(--line)}header .wrap{height:68px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-weight:800;font-size:18px;letter-spacing:-.02em}
+.top-link{font-size:14px;font-weight:700;color:var(--brand);text-decoration:none}
+.hero{background:radial-gradient(900px 380px at 0% 0%,rgba(79,70,229,.14),transparent),radial-gradient(700px 320px at 100% 10%,rgba(6,182,212,.14),transparent)}
+.hero .wrap{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:center;padding:64px 22px 56px}
+.badge{display:inline-flex;align-items:center;gap:8px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-weight:700;font-size:13px;padding:6px 12px;border-radius:999px}
+.dot{width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 0 4px rgba(16,185,129,.18)}
+h1{font-size:clamp(34px,5vw,54px);line-height:1.08;letter-spacing:-.035em;margin:16px 0 14px}
+.grad{background:linear-gradient(90deg,var(--brand),#06b6d4);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:18px;color:var(--muted);margin:0 0 10px}.host{display:inline-block;margin:6px 0 22px;font-weight:800;background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 14px;word-break:break-all}
+.path{background:var(--soft);color:var(--brand);border-radius:6px;padding:1px 6px;font-weight:700}
+.actions{display:flex;flex-wrap:wrap;gap:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:700;font-size:15px;padding:13px 20px;border-radius:14px;text-decoration:none;transition:transform .15s,box-shadow .15s}
+.btn:hover{transform:translateY(-1px)}.primary{color:#fff;background:linear-gradient(135deg,var(--brand),var(--brand2));box-shadow:0 12px 28px -12px rgba(79,70,229,.7)}
+.ghost{background:#fff;border:1px solid var(--line)}
+.art svg{width:100%;height:auto;filter:drop-shadow(0 24px 40px rgba(30,41,59,.14))}
+section.block{padding:58px 0}.title{text-align:center;font-size:clamp(24px,3vw,32px);letter-spacing:-.02em;margin:0 0 8px}.sub{text-align:center;color:var(--muted);margin:0 auto 32px;max-width:620px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:20px;padding:24px;display:flex;flex-direction:column;gap:10px}
+.num{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,var(--brand),#06b6d4);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center}
+.card h3{margin:4px 0 0;font-size:19px}.card p{margin:0;color:var(--muted);font-size:15px}.card .btn{margin-top:auto;font-size:14px;padding:11px 16px}
+.steps{background:#fff;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+footer{background:#0b1120;color:#94a3b8;padding:40px 0;font-size:14px}footer .wrap{display:flex;flex-wrap:wrap;gap:18px 32px;align-items:center;justify-content:space-between}
+footer .brand{color:#fff}footer nav{display:flex;flex-wrap:wrap;gap:10px 22px}footer a{color:#cbd5e1;text-decoration:none}footer a:hover{color:#fff}
+.promo{width:100%;border-top:1px solid #1e293b;padding-top:18px;display:flex;flex-wrap:wrap;gap:10px 20px;justify-content:space-between}
+.promo a{color:#a5b4fc;font-weight:700}
+@media(max-width:900px){.hero .wrap{grid-template-columns:1fr;padding-top:44px}.art{max-width:440px;margin:0 auto}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<a class="brand" href="${main}/" rel="nofollow">${logo}<span>Free Hosting Hub</span></a>
+<a class="top-link" href="${main}/dashboard/hosting/" rel="nofollow">Dashboard →</a>
+</div></header>
+<main>
+<section class="hero"><div class="wrap">
+<div>
+<span class="badge"><span class="dot"></span> Live with free SSL</span>
+<h1>Your website<br><span class="grad">is ready!</span></h1>
+<p class="lead">${isPhp ? `This page is loaded from the folder <span class="path">${escapeHtml(folder)}</span> of your Free Hosting Hub PHP &amp; WordPress website.` : 'This page is the file <span class="path">index.html</span> in the main folder of your Free Hosting Hub website.'} You are ready to set up your site!</p>
+<span class="host">https://${site}</span>
+<div class="actions">
+<a class="btn primary" href="${main}/dashboard/${isPhp ? 'hosting' : 'file-manager'}/" rel="nofollow">${isPhp ? 'Open your dashboard' : 'Upload your website'}</a>
+<a class="btn ghost" href="${main}/blogs/" rel="nofollow">Getting started guides</a>
+</div>
+</div>
+<div class="art">${art}</div>
+</div></section>
+<section class="block steps"><div class="wrap">
+<h2 class="title">Set up your website in 3 steps</h2>
+<p class="sub">Replace this page with your own website in a few minutes.</p>
+<div class="grid">${steps.map(([t, d], i) => `<div class="card"><span class="num">${i + 1}</span><h3>${t}</h3><p>${d}</p></div>`).join('')}</div>
+</div></section>
+<section class="block"><div class="wrap">
+<h2 class="title">How to build your website</h2>
+<p class="sub">Choose the way that suits you best.</p>
+<div class="grid">${ways.map(([t, d, href, label]) => `<div class="card"><h3>${t}</h3><p>${d}</p><a class="btn primary" href="${href}" rel="nofollow">${label}</a></div>`).join('')}</div>
+</div></section>
+</main>
+<footer><div class="wrap">
+<a class="brand" href="${main}/" rel="nofollow">${logo}<span>Free Hosting Hub</span></a>
+<nav><a href="${main}/dashboard/" rel="nofollow">Client Area</a><a href="${main}/blogs/" rel="nofollow">Guides</a><a href="${main}/contact/" rel="nofollow">Support</a><a href="${main}/abuse/" rel="nofollow">Report abuse</a></nav>
+<div class="promo"><a href="${main}/" rel="nofollow">Create your own free website with Free Hosting Hub →</a><span>© ${new Date().getUTCFullYear()} Free Hosting Hub</span></div>
+</div></footer>
+</body>
+</html>`;
 }
 
 export async function onRequest(context) {
