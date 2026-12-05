@@ -46,6 +46,7 @@ import AdminPhpSitesPanel, { AdminPhpSitesIcon } from './AdminPhpSitesPanel';
 import AdminBlogSeoPanel from './AdminBlogSeoPanel';
 import AdminPaymentsPanel, { AdminOrdersIcon, AdminPaymentsIcon } from './AdminPaymentsPanel';
 import AdminLoginHistoryPanel, { AdminLoginHistoryIcon } from './AdminLoginHistoryPanel';
+import AdminMalwarePanel, { AdminMalwareIcon } from './AdminMalwarePanel';
 import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -139,6 +140,7 @@ const ADMIN_PHP_TAB = 'phpSites' as string as AdminTab;
 const ADMIN_PAYMENTS_TAB = 'payments' as string as AdminTab;
 const ADMIN_ORDERS_TAB = 'billingOrders' as string as AdminTab;
 const ADMIN_LOGINS_TAB = 'loginHistory' as string as AdminTab;
+const ADMIN_MALWARE_TAB = 'malwareScanner' as string as AdminTab;
 
 /** Readable URL for each admin section on the setup host: /<slug> (Overview = plain /). */
 const ADMIN_TAB_SLUGS: Record<string, string> = {
@@ -151,6 +153,7 @@ const ADMIN_TAB_SLUGS: Record<string, string> = {
   payments: 'payments',
   billingOrders: 'orders',
   loginHistory: 'login-history',
+  malwareScanner: 'malware-scanner',
   domains: 'domains',
   plans: 'plans',
   tickets: 'support',
@@ -588,6 +591,7 @@ export function AdminDashboard() {
         { id: 'hosting', label: 'Hosting Accounts', icon: Server },
         { id: ADMIN_STATIC_SITES_TAB, label: 'Static Websites', icon: AdminStaticSitesIcon },
         { id: ADMIN_SERVERS_TAB, label: 'Servers', icon: AdminServersIcon },
+        { id: ADMIN_MALWARE_TAB, label: 'Malware Scanner', icon: AdminMalwareIcon },
         { id: ADMIN_PHP_TAB, label: 'PHP Websites', icon: AdminPhpSitesIcon },
         { id: ADMIN_PAYMENTS_TAB, label: 'Payment Methods', icon: AdminPaymentsIcon },
         { id: ADMIN_ORDERS_TAB, label: 'Orders & Subscriptions', icon: AdminOrdersIcon },
@@ -1600,6 +1604,7 @@ export function AdminDashboard() {
           {tab === ADMIN_PHP_TAB && <AdminPhpSitesPanel onNotify={notify} />}
           {tab === ADMIN_PAYMENTS_TAB && <AdminPaymentsPanel onNotify={notify} section="methods" />}
           {tab === ADMIN_ORDERS_TAB && <AdminPaymentsPanel onNotify={notify} section="orders" />}
+          {tab === ADMIN_MALWARE_TAB && <AdminMalwarePanel onNotify={notify} />}
           {tab === ADMIN_LOGINS_TAB && (
             <AdminLoginHistoryPanel
               onOpenUser={(email) => setViewingUser(users.find((u) => u.email.toLowerCase() === email.toLowerCase()) || ({ email, name: email } as AdminUser))}

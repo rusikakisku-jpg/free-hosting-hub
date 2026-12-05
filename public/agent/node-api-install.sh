@@ -49,7 +49,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "4"
+VERSION = "5"
 SECRET = open("/etc/fhh/node-api.secret").read().strip().encode()
 BIN = "/usr/local/hestia/bin/"
 MAX_BODY = 15 * 1024 * 1024  # file manager uploads (10 MB file as base64)
@@ -338,6 +338,174 @@ def op_ensure_package(args):
     return {"name": name, "diskMb": disk_mb, "databases": databases}
 
 
+# ---------------- Malware scanner (ClamAV + Linux Malware Detect, see public/agent/malware-scanner-install.sh) -------
+MALDET = "/usr/local/sbin/maldet"
+MALDET_DIR = "/usr/local/maldetect"
+QUAR_DIR = MALDET_DIR + "/quarantine"
+QUAR_HIST = MALDET_DIR + "/sess/quarantine.hist"
+HITS_HIST = MALDET_DIR + "/sess/hits.hist"
+MAL_ACTIONS = "/root/fhh/malware-actions.json"
+MAL_SCAN_LOG = "/root/fhh/malware-scans.json"
+RE_QUAR_ID = re.compile(r"^[A-Za-z0-9._+@~-]{1,200}\.[0-9]{3,12}$")
+SITE_PATH = re.compile(r"^/home/([a-z0-9_]{1,32})/web/([a-z0-9.-]{1,190})/")
+MAL_LOCK = threading.Lock()
+
+
+def _service_active(name):
+    try:
+        return subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True, timeout=10).stdout.strip() == "active"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def _mtime_iso(path):
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(path)))
+    except OSError:
+        return ""
+
+
+def _scan_running():
+    try:
+        out = subprocess.run(["pgrep", "-f", "maldet.*(-a|--scan-all|-r|--scan-recent)"], capture_output=True, text=True, timeout=10).stdout
+        return bool(out.strip())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def op_malware_status(args):
+    """Scanner health and the detections (newest first). Read-only."""
+    actions = _read_json(MAL_ACTIONS, {})
+    detections = []
+    try:
+        with open(QUAR_HIST, errors="replace") as f:
+            lines = f.readlines()[-1000:]
+    except OSError:
+        lines = []
+    for line in reversed(lines):
+        parts = line.rstrip("\n").split(":")
+        if len(parts) < 8:
+            continue
+        ts, sig = parts[0], parts[1]
+        quar = parts[-1]
+        size = parts[-2]
+        path = ":".join(parts[2:-5])
+        qid = os.path.basename(quar)
+        if not RE_QUAR_ID.match(qid):
+            continue
+        act = actions.get(qid) or {}
+        status = act.get("action") or ("quarantined" if os.path.exists(os.path.join(QUAR_DIR, qid)) else "removed")
+        m = SITE_PATH.match(path)
+        detections.append({
+            "id": qid, "detectedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(ts))) if ts.isdigit() else "",
+            "signature": sig[:200], "path": path[:600], "user": m.group(1) if m else "", "domain": m.group(2) if m else "",
+            "size": int(size) if size.isdigit() else 0, "status": status, "actionAt": act.get("at", ""),
+        })
+        if len(detections) >= 500:
+            break
+    sigver = ""
+    try:
+        with open(MALDET_DIR + "/sigs/maldet.sigs.ver") as f:
+            sigver = f.read().strip()[:40]
+    except OSError:
+        pass
+    clam_db = max((_mtime_iso(f"/var/lib/clamav/{n}") for n in ("daily.cld", "daily.cvd")), default="")
+    scans = _read_json(MAL_SCAN_LOG, [])
+    return {
+        "installed": os.path.isfile(MALDET),
+        "clamav": _service_active("clamav-daemon"),
+        "freshclam": _service_active("clamav-freshclam"),
+        "monitor": _service_active("maldet"),
+        "maldetSignatures": sigver,
+        "clamavUpdatedAt": clam_db,
+        "scanRunning": _scan_running(),
+        "lastScans": scans[-10:],
+        "lastScanFinishedAt": _mtime_iso(MALDET_DIR + "/sess/session.last"),
+        "detections": detections,
+    }
+
+
+def op_malware_scan(args):
+    """Start a full scan (all files) of one website user or of every website, in the background."""
+    user = args.get("user")
+    if user is not None:
+        user = need(args, "user", RE_USER)
+        if not os.path.isdir(f"/home/{user}/web"):
+            raise ApiError("site not found")
+        paths = f"/home/{user}/web/?/public_html/,/home/{user}/tmp/"
+    else:
+        paths = "/home/?/web/?/public_html/,/home/?/tmp/"
+    if not os.path.isfile(MALDET):
+        raise ApiError("malware scanner is not installed")
+    with MAL_LOCK:
+        if _scan_running():
+            raise ApiError("a scan is already running")
+        subprocess.Popen([MALDET, "-b", "-a", paths], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        scans = _read_json(MAL_SCAN_LOG, [])
+        scans.append({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "scope": user or "all"})
+        _write_json(MAL_SCAN_LOG, scans[-50:])
+    return {"started": True, "scope": user or "all"}
+
+
+def op_malware_action(args):
+    """Restore a quarantined file to its place (false positive) or delete it for good."""
+    qid = need(args, "id", RE_QUAR_ID)
+    action = args.get("action")
+    if action not in ("restore", "delete"):
+        raise ApiError("invalid action")
+    path = os.path.join(QUAR_DIR, qid)
+    if os.path.realpath(path) != path or not os.path.isfile(path):
+        raise ApiError("file is not in quarantine")
+    with MAL_LOCK:
+        if action == "restore":
+            # Restore = "this file is safe": its exact path is added to maldet's ignore list first, so the real-time
+            # monitor does not quarantine it again.
+            original = ""
+            try:
+                with open(QUAR_HIST, errors="replace") as f:
+                    for line in f:
+                        parts = line.rstrip("\n").split(":")
+                        if len(parts) >= 8 and os.path.basename(parts[-1]) == qid:
+                            original = ":".join(parts[2:-5])
+            except OSError:
+                pass
+            if not SITE_PATH.match(original) or "\n" in original or ".." in original:
+                raise ApiError("original location unknown")
+            with open(MALDET_DIR + "/ignore_paths", "a") as f:
+                f.write(original + "\n")
+            must_ok = subprocess.run([MALDET, "--restore", path], capture_output=True, text=True, timeout=120)
+            if os.path.isfile(path):
+                raise ApiError("restore failed: " + (must_ok.stdout + must_ok.stderr).strip()[-200:])
+            done = "restored"
+        else:
+            os.remove(path)
+            try:
+                os.remove(path + ".info")
+            except OSError:
+                pass
+            done = "deleted"
+        actions = _read_json(MAL_ACTIONS, {})
+        actions[qid] = {"action": done, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        _write_json(MAL_ACTIONS, actions)
+    return {"id": qid, "status": done}
+
+
 OPS = {
     "ping": (op_ping, False),
     "create_site": (op_create_site, True),
@@ -353,6 +521,9 @@ OPS = {
     "db_delete": (op_db_delete, True),
     "fs": (op_fs, False),
     "ensure_package": (op_ensure_package, True),
+    "malware_status": (op_malware_status, False),
+    "malware_scan": (op_malware_scan, False),
+    "malware_action": (op_malware_action, False),
 }
 
 
@@ -437,12 +608,44 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(500, {"ok": False, "error": type(e).__name__})
 
 
+class TlsThreadingServer(ThreadingHTTPServer):
+    """Accepts plain TCP and does the TLS handshake in the connection's own thread with a time limit.
+
+    Before, the handshake ran in the single accept loop without a timeout: one client that connected and then
+    stayed silent (a port scanner, a bot) blocked every other request until the service was restarted."""
+
+    request_queue_size = 64
+    daemon_threads = True
+
+    def __init__(self, address, handler, tls_ctx):
+        self.tls_ctx = tls_ctx
+        super().__init__(address, handler)
+
+    def finish_request(self, request, client_address):
+        request.settimeout(HANDSHAKE_TIMEOUT)
+        try:
+            tls = self.tls_ctx.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        try:
+            self.RequestHandlerClass(tls, client_address, self)
+        finally:
+            try:
+                tls.close()
+            except OSError:
+                pass
+
+
+HANDSHAKE_TIMEOUT = 15
+# Slow clients cannot hold a request thread forever (applies to every read and write of a request).
+Handler.timeout = 60
+
+
 if __name__ == "__main__":
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain("/usr/local/hestia/ssl/certificate.crt", "/usr/local/hestia/ssl/certificate.key")
-    httpd = ThreadingHTTPServer(("0.0.0.0", 8443), Handler)
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    httpd = TlsThreadingServer(("0.0.0.0", 8443), Handler, ctx)
     httpd.serve_forever()
 PYEOF
 chmod 700 /usr/local/sbin/fhh-node-api.py

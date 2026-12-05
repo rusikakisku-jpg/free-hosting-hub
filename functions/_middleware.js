@@ -4627,6 +4627,7 @@ async function handleAdminPhpApi(request, env, url) {
 // /dashboard/<section>/ → client dashboard page. Only these fixed section names are accepted.
 const ADMIN_CLEAN_SECTIONS = new Set(['users', 'hosting-accounts', 'static-websites', 'servers', 'php-websites', 'payments', 'orders', 'domains', 'plans', 'support', 'blogs', 'settings']);
 ADMIN_CLEAN_SECTIONS.add('login-history');
+ADMIN_CLEAN_SECTIONS.add('malware-scanner');
 const DASHBOARD_CLEAN_SECTIONS = new Set(['hosting', 'domains', 'apps', 'databases', 'file-manager', 'email', 'cron-jobs', 'backups', 'support', 'plans', 'profile', 'security']);
 DASHBOARD_CLEAN_SECTIONS.add('login-history');
 
@@ -6243,6 +6244,316 @@ async function handleAdminLoginHistoryApi(request, env, url) {
   });
 }
 
+// ===================== Malware scanner =====================
+// Hosting nodes run ClamAV + Linux Malware Detect (public/agent/malware-scanner-install.sh): new and changed files are
+// scanned in real time, every website weekly, and harmful files are moved to quarantine on the node. The controller
+// copies the detections into D1 (cron, every ~10 minutes, or "Refresh" in the admin panel), emails the admin and the
+// website owner once per new detection, and lets the admin start scans and restore (mark safe) or delete files.
+let malwareTableReady = false;
+const MALWARE_SYNC_MINUTES = 10;
+
+async function ensureMalwareTable(db) {
+  if (malwareTableReady) return;
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS malware_detections (id TEXT PRIMARY KEY, node_id TEXT NOT NULL, quarantine_id TEXT NOT NULL, hestia_user TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', owner_email TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, signature TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, detected_at TEXT NOT NULL, action_at TEXT NOT NULL DEFAULT '', notified INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_malware_detected ON malware_detections (detected_at)'),
+  ]);
+  malwareTableReady = true;
+}
+
+function malwareRelativePath(path) {
+  const p = String(path || '');
+  const site = p.match(/^\/home\/[^/]+\/web\/[^/]+\/public_html(\/.*)$/);
+  if (site) return site[1];
+  const other = p.match(/^\/home\/[^/]+\/(.*)$/);
+  return other ? `~/${other[1]}` : p;
+}
+
+function publicMalwareRow(r) {
+  return {
+    id: r.id,
+    nodeId: r.node_id,
+    host: r.host,
+    user: r.hestia_user,
+    ownerEmail: r.owner_email,
+    path: r.path,
+    file: malwareRelativePath(r.path),
+    signature: r.signature,
+    size: Number(r.size || 0),
+    status: r.status,
+    detectedAt: r.detected_at,
+    actionAt: r.action_at,
+  };
+}
+
+async function sendMalwareEmails(env, db, fresh) {
+  if (!fresh.length || !hasEmailProvider(env)) return;
+  const settings = (await getKvJson(db, 'site_settings').catch(() => null)) || {};
+  const e = escapeHtml;
+  const main = `https://${STATIC_MAIN_ROOT}`;
+  const shell = (title, color, body) => `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"></head>
+<body bgcolor="#eef2f7" style="margin:0;background:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef2f7"><tr><td align="center" style="padding:24px 10px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px">
+<tr><td style="padding:0 6px 12px;font-size:16px;font-weight:800;color:#0f172a">Free Hosting Hub</td></tr>
+<tr><td bgcolor="#ffffff" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:18px;overflow:hidden">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td bgcolor="${color}" style="background:${color};padding:24px 26px;color:#ffffff;font-size:22px;line-height:28px;font-weight:800">${title}</td></tr>
+<tr><td style="padding:22px 26px;font-size:14px;line-height:22px;color:#1e293b">${body}</td></tr></table>
+</td></tr></table></td></tr></table></body></html>`;
+  const fileRows = (rows) =>
+    rows
+      .slice(0, 20)
+      .map(
+        (r) =>
+          `<tr><td style="padding:10px 12px;border-top:1px solid #e2e8f0;font-size:13px;color:#0f172a;overflow-wrap:anywhere"><b>${e(r.host || r.hestia_user)}</b><br><span style="font-family:Consolas,Menlo,monospace;color:#334155">${e(malwareRelativePath(r.path))}</span><br><span style="color:#b91c1c">${e(r.signature)}</span></td></tr>`,
+      )
+      .join('');
+  // Admin: one summary email per sync.
+  const adminTo = String(env.ALERT_EMAIL || env.ADMIN_EMAIL || '').trim();
+  if (adminTo) {
+    const html = shell(
+      `${fresh.length} harmful file${fresh.length > 1 ? 's' : ''} quarantined`,
+      '#b91c1c',
+      `<p style="margin:0 0 12px">The malware scanner found and quarantined these files. The websites keep running; the files were moved away, not deleted.</p>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:12px;border-collapse:separate">${fileRows(fresh)}</table>
+<p style="margin:16px 0 0"><a href="https://${ADMIN_HOST}/malware-scanner" style="display:inline-block;background:#4338ca;color:#ffffff;text-decoration:none;font-weight:700;padding:11px 18px;border-radius:10px">Open Malware Scanner</a></p>
+<p style="margin:12px 0 0;color:#475569;font-size:13px">If a file is safe (false alarm), restore it from the admin panel.</p>`,
+    );
+    const text = [`${fresh.length} harmful file(s) quarantined:`, ...fresh.slice(0, 20).map((r) => `- ${r.host || r.hestia_user}: ${malwareRelativePath(r.path)} (${r.signature})`), `Admin: https://${ADMIN_HOST}/malware-scanner`].join('\n');
+    await sendTransactionalEmail(env, settings, { to: adminTo, toName: 'Admin', subject: `Security: ${fresh.length} harmful file${fresh.length > 1 ? 's' : ''} quarantined`, html, text }).catch(() => undefined);
+  }
+  // Website owners: one email per owner per sync.
+  const byOwner = new Map();
+  for (const r of fresh) {
+    if (!r.owner_email) continue;
+    byOwner.set(r.owner_email, [...(byOwner.get(r.owner_email) || []), r]);
+  }
+  for (const [owner, rows] of byOwner) {
+    const html = shell(
+      'Security notice for your website',
+      '#b45309',
+      `<p style="margin:0 0 12px">Our automatic security scan found ${rows.length > 1 ? 'files' : 'a file'} that look harmful (malware, a web shell or a virus) on your website and moved ${rows.length > 1 ? 'them' : 'it'} to quarantine to keep your visitors safe. Your website is still online.</p>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:12px;border-collapse:separate">${fileRows(rows)}</table>
+<p style="margin:16px 0 6px;font-weight:700">What to do now</p>
+<ol style="margin:0;padding-left:18px">
+<li>Change your account and FTP passwords.</li>
+<li>Update WordPress, its plugins and themes, and remove ones you do not use.</li>
+<li>If you uploaded this file yourself and it is safe, contact support and we will check it.</li>
+</ol>
+<p style="margin:16px 0 0"><a href="${main}/dashboard/hosting/" style="display:inline-block;background:#4338ca;color:#ffffff;text-decoration:none;font-weight:700;padding:11px 18px;border-radius:10px">Open dashboard</a> &nbsp; <a href="${main}/contact/" style="color:#4338ca;font-weight:700">Contact support</a></p>`,
+    );
+    const text = [
+      'Our automatic security scan found harmful file(s) on your website and moved them to quarantine. Your website is still online.',
+      ...rows.slice(0, 20).map((r) => `- ${r.host}: ${malwareRelativePath(r.path)} (${r.signature})`),
+      '',
+      'What to do: change your account and FTP passwords; update WordPress, plugins and themes; contact support if the file is safe.',
+      `${main}/contact/`,
+    ].join('\n');
+    await sendTransactionalEmail(env, settings, { to: owner, toName: owner.split('@')[0], subject: 'Security notice: a harmful file was removed from your website', html, text }).catch(() => undefined);
+  }
+}
+
+/** Copies every node's scanner status and detections into D1. Returns the node statuses. */
+async function syncMalwareFromNodes(env, { notify = true } = {}) {
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensureNodesSchema(db);
+  await ensurePhpSchema(db);
+  await ensureMalwareTable(db);
+  const nodes = (await db.prepare("SELECT * FROM nodes WHERE api_url != '' AND api_secret_enc != ''").all()).results || [];
+  const statuses = [];
+  const fresh = [];
+  const now = new Date().toISOString();
+  for (const node of nodes) {
+    let st;
+    try {
+      st = await nodeApiCall(env, node, 'malware_status', {});
+    } catch (err) {
+      statuses.push({ nodeId: node.id, name: node.name, ok: false, error: String(err?.message || err).slice(0, 200) });
+      continue;
+    }
+    statuses.push({
+      nodeId: node.id,
+      name: node.name,
+      ok: true,
+      installed: Boolean(st.installed),
+      clamav: Boolean(st.clamav),
+      freshclam: Boolean(st.freshclam),
+      monitor: Boolean(st.monitor),
+      maldetSignatures: String(st.maldetSignatures || ''),
+      clamavUpdatedAt: String(st.clamavUpdatedAt || ''),
+      scanRunning: Boolean(st.scanRunning),
+      lastScanFinishedAt: String(st.lastScanFinishedAt || ''),
+      lastScans: Array.isArray(st.lastScans) ? st.lastScans.slice(-5) : [],
+    });
+    for (const d of Array.isArray(st.detections) ? st.detections : []) {
+      const qid = String(d.id || '');
+      if (!qid) continue;
+      const id = `${node.id}:${qid}`.slice(0, 260);
+      const site = d.user ? await db.prepare('SELECT host, email FROM php_sites WHERE hestia_user = ? AND node_id = ?').bind(String(d.user), node.id).first() : null;
+      const ins = await db
+        .prepare(
+          'INSERT OR IGNORE INTO malware_detections (id, node_id, quarantine_id, hestia_user, host, owner_email, path, signature, size, status, detected_at, action_at, notified, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
+        )
+        .bind(
+          id,
+          node.id,
+          qid.slice(0, 200),
+          String(d.user || '').slice(0, 40),
+          String(site?.host || d.domain || '').slice(0, 200),
+          String(site?.email || '').slice(0, 190),
+          String(d.path || '').slice(0, 600),
+          String(d.signature || '').slice(0, 200),
+          Number(d.size || 0),
+          String(d.status || 'quarantined').slice(0, 20),
+          String(d.detectedAt || now),
+          String(d.actionAt || ''),
+          now,
+        )
+        .run();
+      if (ins?.meta?.changes) {
+        fresh.push({ id, host: site?.host || d.domain || '', hestia_user: d.user || '', owner_email: site?.email || '', path: d.path || '', signature: d.signature || '', status: d.status });
+      } else {
+        await db
+          .prepare('UPDATE malware_detections SET status = ?, action_at = ?, updated_at = ? WHERE id = ? AND (status != ? OR action_at != ?)')
+          .bind(String(d.status || 'quarantined'), String(d.actionAt || ''), now, id, String(d.status || 'quarantined'), String(d.actionAt || ''))
+          .run();
+      }
+    }
+  }
+  await setKvJson(db, 'malware_nodes_status', { at: now, nodes: statuses }).catch(() => undefined);
+  const toNotify = fresh.filter((r) => r.status === 'quarantined');
+  if (notify && toNotify.length) {
+    await sendMalwareEmails(env, db, toNotify);
+  }
+  if (fresh.length) {
+    await db.prepare(`UPDATE malware_detections SET notified = 1 WHERE id IN (${fresh.map(() => '?').join(',')})`).bind(...fresh.map((r) => r.id)).run().catch(() => undefined);
+  }
+  return statuses;
+}
+
+/** Cron: sync at most every MALWARE_SYNC_MINUTES. */
+async function runMalwareSync(env) {
+  if (!env.DB) return;
+  await ensureD1Schema(env.DB);
+  const last = await getKvJson(env.DB, 'malware_sync_at').catch(() => null);
+  if (last?.at && Date.now() - new Date(last.at).getTime() < MALWARE_SYNC_MINUTES * 60000 - 30000) return;
+  await setKvJson(env.DB, 'malware_sync_at', { at: new Date().toISOString() });
+  await syncMalwareFromNodes(env, { notify: true });
+}
+
+/** Admin API (setup host): GET /api/admin/malware, POST /api/admin/malware/scan, POST /api/admin/malware/action */
+async function handleAdminMalwareApi(request, env, url) {
+  if (!(await verifyAdminCookie(request, env))) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  if (!db) return jsonResponse({ ok: false, error: 'Database is not connected.' }, 503);
+  await ensureD1Schema(db);
+  await ensureNodesSchema(db);
+  await ensurePhpSchema(db);
+  await ensureMalwareTable(db);
+
+  if (url.pathname === '/api/admin/malware' && request.method === 'GET') {
+    let nodes;
+    if (url.searchParams.get('refresh') === '1') {
+      nodes = await syncMalwareFromNodes(env, { notify: true });
+      await setKvJson(db, 'malware_sync_at', { at: new Date().toISOString() }).catch(() => undefined);
+    } else {
+      nodes = (await getKvJson(db, 'malware_nodes_status').catch(() => null))?.nodes || [];
+    }
+    const synced = (await getKvJson(db, 'malware_nodes_status').catch(() => null))?.at || '';
+    const status = url.searchParams.get('status');
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 100);
+    const where = [];
+    const binds = [];
+    if (['quarantined', 'restored', 'deleted', 'removed'].includes(String(status))) {
+      where.push('status = ?');
+      binds.push(status);
+    }
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      where.push("(host LIKE ? ESCAPE '\\' OR owner_email LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\' OR signature LIKE ? ESCAPE '\\' OR hestia_user LIKE ? ESCAPE '\\')");
+      binds.push(like, like, like, like, like);
+    }
+    const rows = (await db.prepare(`SELECT * FROM malware_detections${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY detected_at DESC LIMIT 300`).bind(...binds).all()).results || [];
+    const monthAgo = new Date(Date.now() - 30 * 86400000).toISOString();
+    const stats = await db
+      .prepare("SELECT SUM(CASE WHEN status = 'quarantined' THEN 1 ELSE 0 END) AS quarantined, SUM(CASE WHEN detected_at >= ? THEN 1 ELSE 0 END) AS last30, COUNT(DISTINCT CASE WHEN detected_at >= ? THEN host END) AS sites30, COUNT(*) AS total FROM malware_detections")
+      .bind(monthAgo, monthAgo)
+      .first();
+    const sites = (await db.prepare("SELECT id, host, email FROM php_sites WHERE status = 'active' ORDER BY host LIMIT 1000").all()).results || [];
+    return jsonResponse({
+      ok: true,
+      syncedAt: synced,
+      nodes,
+      detections: rows.map(publicMalwareRow),
+      stats: { quarantined: Number(stats?.quarantined || 0), last30: Number(stats?.last30 || 0), sites30: Number(stats?.sites30 || 0), total: Number(stats?.total || 0) },
+      sites: sites.map((s) => ({ id: s.id, host: s.host, email: s.email })),
+    });
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
+  }
+
+  if (url.pathname === '/api/admin/malware/scan') {
+    const siteId = String(body.siteId || '');
+    if (siteId) {
+      const site = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(siteId).first();
+      if (!site || !site.hestia_user) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+      const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(site.node_id).first();
+      if (!node) return jsonResponse({ ok: false, error: 'Server not found.' }, 404);
+      try {
+        await nodeApiCall(env, node, 'malware_scan', { user: site.hestia_user });
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+      }
+      return jsonResponse({ ok: true, message: `Scan started for ${site.host}. Results appear here in a few minutes.` });
+    }
+    const nodes = (await db.prepare("SELECT * FROM nodes WHERE api_url != '' AND api_secret_enc != ''").all()).results || [];
+    const errors = [];
+    for (const node of nodes) {
+      try {
+        await nodeApiCall(env, node, 'malware_scan', {});
+      } catch (err) {
+        errors.push(`${node.name}: ${String(err?.message || err)}`);
+      }
+    }
+    if (errors.length === nodes.length) return jsonResponse({ ok: false, error: errors.join('; ') || 'No connected servers.' }, 502);
+    return jsonResponse({ ok: true, message: `Full scan of every website started${errors.length ? ` (failed: ${errors.join('; ')})` : ''}. Results appear here when it finishes.` });
+  }
+
+  if (url.pathname === '/api/admin/malware/action') {
+    const action = String(body.action || '');
+    if (action !== 'restore' && action !== 'delete') return jsonResponse({ ok: false, error: 'Invalid action.' }, 400);
+    const row = await db.prepare('SELECT * FROM malware_detections WHERE id = ?').bind(String(body.id || '')).first();
+    if (!row) return jsonResponse({ ok: false, error: 'Detection not found.' }, 404);
+    if (row.status !== 'quarantined') return jsonResponse({ ok: false, error: `This file is already ${row.status}.` }, 400);
+    const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(row.node_id).first();
+    if (!node) return jsonResponse({ ok: false, error: 'Server not found.' }, 404);
+    let result;
+    try {
+      result = await nodeApiCall(env, node, 'malware_action', { id: row.quarantine_id, action });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    const now = new Date().toISOString();
+    await db.prepare('UPDATE malware_detections SET status = ?, action_at = ?, updated_at = ? WHERE id = ?').bind(String(result?.status || (action === 'restore' ? 'restored' : 'deleted')), now, now, row.id).run();
+    return jsonResponse({
+      ok: true,
+      message: action === 'restore' ? 'File restored to the website and marked as safe.' : 'File deleted for good.',
+      detection: publicMalwareRow({ ...row, status: result?.status || (action === 'restore' ? 'restored' : 'deleted'), action_at: now }),
+    });
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -7474,6 +7785,11 @@ export async function onRequest(context) {
   }
   if (url.pathname === '/api/account/login-history') {
     return handleAccountLoginHistoryApi(request, env);
+  }
+  // Malware scanner (admin, setup host only).
+  if (url.pathname === '/api/admin/malware' || url.pathname.startsWith('/api/admin/malware/')) {
+    if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+    return handleAdminMalwareApi(request, env, url);
   }
   if (url.pathname === '/api/admin/login-history') {
     if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
