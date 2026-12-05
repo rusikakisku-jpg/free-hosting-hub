@@ -5866,28 +5866,30 @@ async function sendHostingWelcomeEmail(env, email, details) {
     const detailRows = rows
       .map(
         ([k, v], i) => `<tr>
-<td class="fhh-k" style="padding:13px 18px;${i ? 'border-top:1px solid #eef2f7;' : ''}color:#64748b;font-size:13px;line-height:18px;width:38%;vertical-align:top">${e(k)}</td>
-<td class="fhh-v" style="padding:13px 18px;${i ? 'border-top:1px solid #eef2f7;' : ''}color:#0f172a;font-size:14px;line-height:20px;font-weight:700;vertical-align:top;overflow-wrap:anywhere">${
+<td class="fhh-k" style="padding:13px 18px;${i ? 'border-top:1px solid #e2e8f0;' : ''}color:#475569;font-size:13px;line-height:18px;width:38%;vertical-align:top">${e(k)}</td>
+<td class="fhh-v" style="padding:13px 18px;${i ? 'border-top:1px solid #e2e8f0;' : ''}color:#0f172a;font-size:14px;line-height:20px;font-weight:700;vertical-align:top;overflow-wrap:anywhere">${
           k === 'Hosting username'
             ? `<span style="font-family:Consolas,Menlo,monospace;background:#eef2ff;color:#3730a3;padding:3px 8px;border-radius:6px">${e(v)}</span>`
             : k === 'Website'
-              ? `<a href="${e(v)}" style="color:#4f46e5;text-decoration:none">${e(v.replace('https://', ''))}</a>`
+              ? `<a href="${e(v)}" style="color:#4338ca;text-decoration:underline">${e(v.replace('https://', ''))}</a>`
               : e(v)
         }</td></tr>`,
       )
       .join('');
     const step = (n, title, text) => `<tr><td style="padding:0 0 14px">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
-<td width="40" valign="top"><div style="width:30px;height:30px;line-height:30px;border-radius:10px;background:#4f46e5;color:#ffffff;font-weight:800;font-size:14px;text-align:center">${n}</div></td>
+<td width="40" valign="top"><div style="width:30px;height:30px;line-height:30px;border-radius:10px;background:#4338ca;color:#ffffff;font-weight:800;font-size:14px;text-align:center">${n}</div></td>
 <td valign="top" style="font-size:14px;line-height:21px;color:#334155"><b style="color:#0f172a">${title}</b><br>${text}</td>
 </tr></table></td></tr>`;
     const html = `<!DOCTYPE html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="x-apple-disable-message-reformatting">
-<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
 <title>Your hosting account is ready</title>
 <style>
+:root{color-scheme:light only;supported-color-schemes:light only}
+body,table,td{color-scheme:light only}
 @media only screen and (max-width:620px){
   .fhh-wrap{padding:12px 8px !important}
   .fhh-pad{padding-left:20px !important;padding-right:20px !important}
@@ -5899,33 +5901,33 @@ async function sendHostingWelcomeEmail(env, email, details) {
 }
 </style>
 </head>
-<body style="margin:0;padding:0;background:#eef2f7;-webkit-text-size-adjust:100%">
+<body bgcolor="#eef2f7" style="margin:0;padding:0;background:#eef2f7;-webkit-text-size-adjust:100%">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0">Your website ${e(details.host)} is live. Here are your hosting account details.</div>
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#eef2f7"><tr><td class="fhh-wrap" align="center" style="padding:28px 12px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef2f7" style="background:#eef2f7"><tr><td class="fhh-wrap" align="center" style="padding:28px 12px">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
 <tr><td style="padding:0 6px 14px">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
-<td style="font-size:17px;font-weight:800;color:#0f172a"><span style="display:inline-block;width:28px;height:28px;line-height:28px;border-radius:8px;background:#4f46e5;color:#ffffff;text-align:center;font-size:15px;margin-right:8px">F</span>Free Hosting Hub</td>
-<td align="right" style="font-size:12px;color:#64748b">Account confirmation</td>
+<td style="font-size:17px;font-weight:800;color:#0f172a"><span style="display:inline-block;width:28px;height:28px;line-height:28px;border-radius:8px;background:#4338ca;color:#ffffff;text-align:center;font-size:15px;margin-right:8px">F</span>Free Hosting Hub</td>
+<td align="right" style="font-size:12px;color:#475569">Account confirmation</td>
 </tr></table></td></tr>
-<tr><td style="background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #e2e8f0">
+<tr><td bgcolor="#ffffff" style="background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #e2e8f0">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-<tr><td class="fhh-pad" style="background-color:#4f46e5;background-image:linear-gradient(135deg,#4f46e5 0%,#2563eb 55%,#0891b2 100%);padding:34px 32px 30px;color:#ffffff">
-<div style="display:inline-block;background:rgba(255,255,255,.18);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;letter-spacing:.04em">&#10003;&nbsp; LIVE WITH FREE SSL</div>
-<div class="fhh-title" style="font-size:28px;line-height:34px;font-weight:800;margin:14px 0 8px">Your hosting account is ready</div>
-<div style="font-size:15px;line-height:22px;opacity:.92">Hi ${e(firstName)}, your website <b>${e(details.host)}</b> has been created and is online.</div>
+<tr><td class="fhh-pad" bgcolor="#3730a3" style="background-color:#3730a3;background-image:linear-gradient(135deg,#3730a3 0%,#4338ca 50%,#1e40af 100%);padding:34px 32px 30px;color:#ffffff">
+<div style="display:inline-block;background:#10b981;color:#ffffff;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;letter-spacing:.04em">&#10003;&nbsp; LIVE WITH FREE SSL</div>
+<div class="fhh-title" style="font-size:28px;line-height:34px;font-weight:800;margin:14px 0 8px;color:#ffffff">Your hosting account is ready</div>
+<div style="font-size:15px;line-height:22px;color:#e0e7ff">Hi ${e(firstName)}, your website <a href="${e(site)}/" style="color:#ffffff;font-weight:700;text-decoration:underline">${e(details.host)}</a> has been created and is online.</div>
 </td></tr>
 <tr><td class="fhh-pad" style="padding:26px 32px 6px">
-<div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#4f46e5;text-transform:uppercase;margin-bottom:10px">Account details</div>
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:14px;border-collapse:separate;background:#fbfcfe">${detailRows}</table>
-<p style="margin:14px 0 0;font-size:13px;line-height:20px;color:#64748b">Use the same <b>username and password</b> for your hosting account and FTP. For your security we never send passwords by email.</p>
+<div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#4338ca;text-transform:uppercase;margin-bottom:10px">Account details</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#ffffff" style="border:1px solid #cbd5e1;border-radius:14px;border-collapse:separate;background:#ffffff">${detailRows}</table>
+<p style="margin:14px 0 0;font-size:13px;line-height:20px;color:#475569">Use the same <b>username and password</b> for your hosting account and FTP. For your security we never send passwords by email.</p>
 </td></tr>
 <tr><td class="fhh-pad" style="padding:22px 32px 8px">
-<a class="fhh-btn" href="${main}/dashboard/hosting/" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:13px 22px;border-radius:12px;margin-right:8px">Open dashboard</a>
-<a class="fhh-btn" href="${e(site)}/" style="display:inline-block;background:#ffffff;color:#0f172a;text-decoration:none;font-weight:700;font-size:15px;padding:12px 21px;border-radius:12px;border:1px solid #cbd5e1">Visit website</a>
+<a class="fhh-btn" href="${main}/dashboard/hosting/" style="display:inline-block;background:#4338ca;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:13px 22px;border-radius:12px;margin:0 8px 10px 0;border:1px solid #4338ca">Open dashboard</a>
+<a class="fhh-btn" href="${e(site)}/" style="display:inline-block;background:#ffffff;color:#3730a3;text-decoration:none;font-weight:700;font-size:15px;padding:12px 21px;border-radius:12px;border:2px solid #4338ca;margin:0 0 10px">Visit website</a>
 </td></tr>
 <tr><td class="fhh-pad" style="padding:22px 32px 8px">
-<div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#4f46e5;text-transform:uppercase;margin-bottom:14px">Quick start</div>
+<div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#4338ca;text-transform:uppercase;margin-bottom:14px">Quick start</div>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
 ${step(1, 'Upload your website', 'Open <b>File Manager</b> in your dashboard, or connect with an FTP app (FileZilla) using your username.')}
 ${step(2, 'Put files in /public_html', 'Your home page is <b>index.php</b> or <b>index.html</b>. It replaces the welcome page.')}
@@ -5933,14 +5935,14 @@ ${step(3, 'Add a database (optional)', 'Create one in <b>MySQL Databases</b> and
 </table>
 </td></tr>
 <tr><td class="fhh-pad" style="padding:6px 32px 28px">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5ff;border-radius:14px"><tr><td style="padding:14px 16px;font-size:13px;line-height:20px;color:#334155">
-<b style="color:#0f172a">Need help?</b> <a href="${main}/contact/" style="color:#4f46e5;font-weight:700">Contact support</a> and share your hosting username <b>${e(details.username)}</b> so we can find your account quickly.
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef2ff" style="background:#eef2ff;border-radius:14px;border:1px solid #c7d2fe"><tr><td style="padding:14px 16px;font-size:13px;line-height:20px;color:#1e293b">
+<b style="color:#0f172a">Need help?</b> <a href="${main}/contact/" style="color:#4338ca;font-weight:700;text-decoration:underline">Contact support</a> and share your hosting username <b>${e(details.username)}</b> so we can find your account quickly.
 </td></tr></table>
 </td></tr>
 </table>
 </td></tr>
-<tr><td align="center" style="padding:18px 16px 6px;font-size:12px;line-height:18px;color:#94a3b8">
-<a href="${main}/" style="color:#64748b;text-decoration:none">freehostinghub.com</a> &nbsp;·&nbsp; <a href="${main}/privacy/" style="color:#64748b;text-decoration:none">Privacy</a> &nbsp;·&nbsp; <a href="${main}/terms/" style="color:#64748b;text-decoration:none">Terms</a><br>
+<tr><td align="center" style="padding:18px 16px 6px;font-size:12px;line-height:18px;color:#64748b">
+<a href="${main}/" style="color:#475569;text-decoration:underline">freehostinghub.com</a> &nbsp;·&nbsp; <a href="${main}/privacy/" style="color:#475569;text-decoration:underline">Privacy</a> &nbsp;·&nbsp; <a href="${main}/terms/" style="color:#475569;text-decoration:underline">Terms</a><br>
 You received this email because a website was created in your Free Hosting Hub account (${e(email)}).
 </td></tr>
 </table>
