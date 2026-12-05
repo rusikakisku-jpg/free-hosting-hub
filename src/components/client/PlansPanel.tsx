@@ -13,13 +13,26 @@ import { PAYMENTS_ENABLED } from '@/config/features';
  */
 export default function PlansPanel() {
   const [usage, setUsage] = useState<{ used: number; max: number } | null>(null);
+  // Live prices and the payments switch from the admin console.
+  const [billing, setBilling] = useState<{
+    enabled?: boolean;
+    gateways?: { currency: 'INR' | 'USD' }[];
+    plans?: { id: string; name: string; sites: number; diskMb: number; databases: number; prices: { INR: Record<string, number>; USD: Record<string, number> } }[];
+  } | null>(null);
+
+  useEffect(() => {
+    void fetch('/api/billing/config', { credentials: 'include', cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => setBilling(d && d.ok ? d : null))
+      .catch(() => setBilling(null));
+  }, []);
 
   useEffect(() => {
     let active = true;
-    const { cached, fresh } = getJsonFast<{ ok?: boolean; limits?: { maxSites: number }; sites?: { status: string }[] }>('/api/php', { share: true });
-    const apply = (d?: { ok?: boolean; limits?: { maxSites: number }; sites?: { status: string }[] }) => {
+    const { cached, fresh } = getJsonFast<{ ok?: boolean; limits?: { maxSites: number }; sites?: { status: string; plan?: string }[] }>('/api/php', { share: true });
+    const apply = (d?: { ok?: boolean; limits?: { maxSites: number }; sites?: { status: string; plan?: string }[] }) => {
       if (!active || !d?.ok) return;
-      setUsage({ used: (d.sites || []).filter((s) => s.status !== 'failed').length, max: d.limits?.maxSites ?? 1 });
+      setUsage({ used: (d.sites || []).filter((s) => s.status !== 'failed' && (s.plan || 'free') === 'free').length, max: d.limits?.maxSites ?? 1 });
     };
     apply(cached);
     void fresh.then(apply).catch(() => undefined);
@@ -29,6 +42,28 @@ export default function PlansPanel() {
   }, []);
 
   const freeUsed = usage ? usage.used >= usage.max : false;
+  const paymentsOn = Boolean(billing?.enabled) || PAYMENTS_ENABLED;
+  const currency = billing?.gateways?.[0]?.currency || 'INR';
+  const fmt = (v: number) => (currency === 'INR' ? `₹${Math.round(v)}` : `$${Number(v).toFixed(2)}`);
+  const plans = WEBSITE_PLANS.map((p) => {
+    const live = billing?.enabled ? billing.plans?.find((x) => x.id === p.id) : undefined;
+    if (!live) return { ...p, live: false };
+    return {
+      ...p,
+      live: true,
+      name: live.name,
+      price: fmt(Number(live.prices[currency]?.['1'] || 0)),
+      period: 'per month',
+      tagline: `${fmt(Number(live.prices[currency]?.['12'] || 0))} for 12 months`,
+      features: [
+        `${live.sites} website${live.sites > 1 ? 's' : ''} per purchase`,
+        `${Math.round(live.diskMb / 1024)} GB storage per website`,
+        `${live.databases} MySQL databases`,
+        'Free SSL (HTTPS)',
+        'File Manager & FTP',
+      ],
+    };
+  });
 
   return (
     <div className="space-y-6">
@@ -54,10 +89,10 @@ export default function PlansPanel() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {WEBSITE_PLANS.map((p) => {
+        {plans.map((p) => {
           const isFree = p.id === 'free';
-          const canCreate = isFree ? !freeUsed : PAYMENTS_ENABLED;
-          const label = isFree ? (freeUsed ? 'Free limit used' : 'Create free website') : PAYMENTS_ENABLED ? `Create with ${p.name}` : 'Coming soon';
+          const canCreate = isFree ? !freeUsed : paymentsOn && p.live;
+          const label = isFree ? (freeUsed ? 'Free limit used' : 'Create free website') : canCreate ? `Create with ${p.name}` : 'Coming soon';
           return (
             <div
               key={p.id}
@@ -76,7 +111,7 @@ export default function PlansPanel() {
                 <span className="inline-flex items-center gap-2 text-base font-extrabold">
                   {isFree ? <Rocket className="w-4 h-4 text-indigo-500" /> : <Crown className="w-4 h-4 text-amber-500" />} {p.name}
                 </span>
-                {!isFree && !PAYMENTS_ENABLED && (
+                {!isFree && !canCreate && (
                   <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-1 rounded-full bg-amber-500/15 text-amber-600">Coming soon</span>
                 )}
                 {isFree && usage && (

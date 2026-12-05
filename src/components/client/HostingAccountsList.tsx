@@ -61,6 +61,8 @@ interface PhpSite {
   wpInstalled: boolean;
   server: string;
   createdAt: string;
+  plan?: string;
+  subscriptionId?: string;
 }
 
 interface StaticList {
@@ -146,6 +148,18 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
   const [ftp, setFtp] = useState<Record<string, { host: string; user: string; password: string }>>({});
   const [usage, setUsage] = useState<Record<string, { used: number; quota: number }>>({});
   const [domainInput, setDomainInput] = useState('');
+  // Paid plans (name, expiry) for the websites created with them.
+  const [subs, setSubs] = useState<Record<string, { planName: string; expiresAt: string; status: string }>>({});
+
+  useEffect(() => {
+    void fetch('/api/billing/config', { credentials: 'include', cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d: { ok?: boolean; subscriptions?: { id: string; planName: string; expiresAt: string; status: string }[] }) => {
+        if (!d?.ok) return;
+        setSubs(Object.fromEntries((d.subscriptions || []).map((x) => [x.id, { planName: x.planName, expiresAt: x.expiresAt, status: x.status }])));
+      })
+      .catch(() => undefined);
+  }, []);
 
   const load = useCallback(async (share = false) => {
     const s = getJsonFast<StaticList>('/api/sites', { share });
@@ -310,6 +324,9 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
           const ftpOpen = open?.id === site.id && open.panel === 'ftp';
           const domOpen = open?.id === site.id && open.panel === 'domains';
           const login = ftp[site.id];
+          const subId = isPhp ? (site as PhpSite).subscriptionId || '' : '';
+          const paid = subId ? subs[subId] : undefined;
+          const renewDue = Boolean(paid && (paid.status === 'suspended' || Date.parse(paid.expiresAt) - Date.now() < 14 * 86400000));
           return (
             <li key={`${card.kind}-${site.id}`} className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden hover:shadow-md transition">
               <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center gap-4">
@@ -333,6 +350,11 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
                       <span className={`px-2 py-0.5 rounded-full font-bold ${isPhp ? 'bg-violet-500/10 text-violet-600 dark:text-violet-400' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'}`}>
                         {isPhp ? 'PHP' : 'Static'}
                       </span>
+                      {paid && (
+                        <span className="px-2 py-0.5 rounded-full font-bold bg-amber-500/15 text-amber-600">
+                          {paid.planName} · {Date.parse(paid.expiresAt) > Date.now() ? 'renews' : 'expired'} {formatDate(paid.expiresAt)}
+                        </span>
+                      )}
                       <span className={`px-2 py-0.5 rounded-full font-bold ${active ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600'}`}>
                         {active ? '● Active' : site.status === 'suspended' ? 'Suspended' : site.status}
                       </span>
@@ -390,6 +412,15 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
                       className={`${actionBtn} ${domOpen ? 'border-indigo-400 text-indigo-600 dark:text-indigo-400' : ''}`}
                     >
                       <Link2 className="w-3.5 h-3.5" /> Domains
+                    </button>
+                  )}
+                  {paid && renewDue && (
+                    <button
+                      type="button"
+                      onClick={() => goToDashboardSection('domains', `?renew=${encodeURIComponent(subId)}`)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-white text-xs font-bold shadow"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Renew
                     </button>
                   )}
                   <button

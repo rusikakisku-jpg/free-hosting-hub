@@ -49,7 +49,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "2"
+VERSION = "3"
 SECRET = open("/etc/fhh/node-api.secret").read().strip().encode()
 BIN = "/usr/local/hestia/bin/"
 MAX_BODY = 15 * 1024 * 1024  # file manager uploads (10 MB file as base64)
@@ -66,6 +66,9 @@ RE_WPUSER = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
 RE_TITLE = re.compile(r"^[A-Za-z0-9 .,!?&()_+-]{1,80}$")
 RE_DB = re.compile(r"^u[a-z0-9]{9}_[a-z0-9_]{1,40}$")
 PACKAGES = {"free"}
+# Paid plan packages (created from free.pkg by ensure_package): same isolation, larger limits.
+RE_PKG = re.compile(r"^fhh-[a-z0-9]{2,20}$")
+PKG_DIR = "/usr/local/hestia/data/packages"
 
 
 class ApiError(Exception):
@@ -135,7 +138,7 @@ def op_create_site(args):
     domain = need(args, "domain", RE_DOMAIN)
     ftp_password = need(args, "ftpPassword", RE_PASS)
     package = args.get("package", "free")
-    if package not in PACKAGES:
+    if package not in PACKAGES and not (RE_PKG.match(str(package)) and os.path.isfile(f"{PKG_DIR}/{package}.pkg")):
         raise ApiError("invalid package")
     must("v-add-user", user, password, f"{user}@users.invalid", package)
     try:
@@ -291,6 +294,41 @@ def op_fs(args):
     return out.get("result") or {}
 
 
+def op_ensure_package(args):
+    """Create or update a paid plan package as a copy of free.pkg with other disk / database limits."""
+    name = need(args, "name", RE_PKG)
+    try:
+        disk_mb = int(args.get("diskMb"))
+        databases = int(args.get("databases"))
+    except (TypeError, ValueError):
+        raise ApiError("invalid limits")
+    if not 512 <= disk_mb <= 204800 or not 1 <= databases <= 100:
+        raise ApiError("invalid limits")
+    lines = []
+    with open(f"{PKG_DIR}/free.pkg") as f:
+        for line in f:
+            key = line.split("=", 1)[0]
+            if key == "DISK_QUOTA":
+                line = f"DISK_QUOTA='{disk_mb}'\n"
+            elif key == "DATABASES":
+                line = f"DATABASES='{databases}'\n"
+            elif key in ("TIME", "DATE"):
+                continue
+            lines.append(line)
+    tmp = tempfile.mkdtemp(prefix="fhhpkg-")
+    try:
+        path = f"{tmp}/{name}.pkg"
+        with open(path, "w") as f:
+            f.writelines(lines)
+        if os.path.isfile(f"{PKG_DIR}/{name}.pkg"):
+            must("v-add-user-package", path, name, "yes")
+        else:
+            must("v-add-user-package", path, name)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {"name": name, "diskMb": disk_mb, "databases": databases}
+
+
 OPS = {
     "ping": (op_ping, False),
     "create_site": (op_create_site, True),
@@ -305,6 +343,7 @@ OPS = {
     "db_create": (op_db_create, True),
     "db_delete": (op_db_delete, True),
     "fs": (op_fs, False),
+    "ensure_package": (op_ensure_package, True),
 }
 
 

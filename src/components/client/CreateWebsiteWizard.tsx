@@ -25,6 +25,55 @@ import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast } from '@/lib/fastData';
 import { WEBSITE_PLANS, WebsitePlan } from '@/config/websitePlans';
 import { PAYMENTS_ENABLED } from '@/config/features';
+import TurnstileWidget from '@/components/TurnstileWidget';
+
+/** Paid plans and payment methods, as set in the admin console (GET /api/billing/config). */
+interface BillingConfig {
+  ok?: boolean;
+  enabled?: boolean;
+  gateways?: { id: string; label: string; region: string; currency: 'INR' | 'USD'; mode: string }[];
+  plans?: { id: string; name: string; sites: number; diskMb: number; databases: number; prices: { INR: Record<string, number>; USD: Record<string, number> } }[];
+  subscriptions?: { id: string; plan: string; planName: string; sitesAllowed: number; used: number; diskMb: number; expiresAt: string; status: string }[];
+  turnstileSiteKey?: string;
+}
+
+interface PlanOption {
+  id: string;
+  kind: 'free' | 'slot' | 'paid';
+  name: string;
+  price: string;
+  period: string;
+  tagline: string;
+  features: string[];
+  canPick: boolean;
+  badge: string;
+  diskMb: number;
+  subscriptionId?: string;
+}
+
+const money = (currency: string, value: number) => (currency === 'INR' ? `₹${Math.round(value)}` : `$${Number(value).toFixed(2)}`);
+const shortDate = (v: string) => {
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+};
+
+declare global {
+  interface Window {
+    Cashfree?: (opts: { mode: string }) => { checkout: (opts: { paymentSessionId: string; redirectTarget: string }) => Promise<unknown> };
+  }
+}
+
+function loadCashfreeSdk(): Promise<void> {
+  if (typeof window !== 'undefined' && window.Cashfree) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const tag = document.createElement('script');
+    tag.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+    tag.async = true;
+    tag.onload = () => resolve();
+    tag.onerror = () => reject(new Error('Could not load the payment page. Please try again.'));
+    document.head.appendChild(tag);
+  });
+}
 
 // Earlier the wizard showed a "limit reached" screen before the address step. Now the user always chooses the
 // address first; on the plan step the Free plan is disabled once its limit is used. Kept switched off.
@@ -40,7 +89,7 @@ interface PhpInfo {
   enabled?: boolean;
   domains?: string[];
   limits?: { maxSites: number };
-  sites?: { status: string }[];
+  sites?: { status: string; plan?: string }[];
 }
 
 interface Created {
@@ -90,17 +139,99 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
   const [extension, setExtension] = useState('');
   const [check, setCheck] = useState<{ state: 'idle' | 'checking' | 'ok' | 'bad'; text: string }>({ state: 'idle', text: '' });
   // No plan is selected by default: the user chooses one for each new website.
-  const [plan, setPlan] = useState<WebsitePlan['id'] | null>(null);
+  const [plan, setPlan] = useState<string | null>(null);
 
   // "Create website with this plan" on the Plans page opens the wizard with ?plan=<id>.
   useEffect(() => {
     const wanted = new URLSearchParams(window.location.search).get('plan');
-    if (wanted && WEBSITE_PLANS.some((p) => p.id === wanted)) setPlan(wanted as WebsitePlan['id']);
+    if (wanted && /^[a-z0-9-]{2,20}$/.test(wanted)) setPlan(wanted);
   }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [created, setCreated] = useState<Created | null>(null);
   const checkSeq = useRef(0);
+  const [billing, setBilling] = useState<BillingConfig | null>(null);
+  const [months, setMonths] = useState<1 | 12>(1);
+  const [gateway, setGateway] = useState('');
+  const [phone, setPhone] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [renewId, setRenewId] = useState('');
+  const [returnInfo, setReturnInfo] = useState<{ state: 'checking' | 'pending' | 'failed' | 'cancelled' | 'attention' | 'renewed'; text: string } | null>(null);
+
+  const loadBilling = async () => {
+    const res = await fetch('/api/billing/config', { credentials: 'include', cache: 'no-store' }).catch(() => null);
+    const data = (await res?.json().catch(() => null)) as BillingConfig | null;
+    setBilling(data && data.ok ? data : { ok: false });
+    if (data?.gateways?.length) setGateway((prev) => prev || data.gateways![0].id);
+  };
+
+  useEffect(() => {
+    void loadBilling();
+  }, []);
+
+  // Back from the payment page (?payment=return&order=…) or a renewal link from Hosting Accounts (?renew=…).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const renew = params.get('renew');
+    if (renew) setRenewId(renew);
+    const orderId = params.get('order');
+    if (params.get('payment') !== 'return' || !orderId) return;
+    window.history.replaceState(window.history.state, '', window.location.pathname);
+    if (params.get('cancelled')) {
+      setReturnInfo({ state: 'cancelled', text: 'The payment was cancelled. You were not charged.' });
+      return;
+    }
+    setReturnInfo({ state: 'checking', text: 'Confirming your payment…' });
+    let tries = 0;
+    const poll = async () => {
+      tries += 1;
+      const res = await fetch('/api/billing/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ orderId }),
+      }).catch(() => null);
+      const data = (await res?.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        pending?: boolean;
+        ftpPassword?: string;
+        order?: { status: string; kind: string; error?: string };
+        site?: { host: string; url: string; ftpHost: string; ftpUser: string } | null;
+      } | null;
+      const status = data?.order?.status;
+      if (status === 'fulfilled' && data?.order?.kind === 'renew') {
+        setReturnInfo({ state: 'renewed', text: 'Payment received. Your plan is renewed and its websites are active.' });
+        void loadBilling();
+        return;
+      }
+      if (status === 'fulfilled' && data?.site) {
+        setReturnInfo(null);
+        setCreated({ host: data.site.host, url: data.site.url, ftpHost: data.site.ftpHost, ftpUser: data.site.ftpUser, ftpPassword: data.ftpPassword || '' });
+        onCreated?.();
+        void loadInfo(false);
+        void loadBilling();
+        return;
+      }
+      if (status === 'needs_attention') {
+        setReturnInfo({ state: 'attention', text: 'Payment received. Your plan is active, but the website could not be created yet. Our team has been notified; you can also try again with another name using your plan.' });
+        void loadBilling();
+        return;
+      }
+      if (status === 'failed' || status === 'expired') {
+        setReturnInfo({ state: 'failed', text: data?.order?.error || 'The payment was not completed. You were not charged.' });
+        return;
+      }
+      if (tries < 8) {
+        setReturnInfo({ state: 'checking', text: 'Confirming your payment…' });
+        setTimeout(() => void poll(), 2500);
+      } else {
+        setReturnInfo({ state: 'pending', text: 'We are still waiting for the payment confirmation. If money was taken, your website will be created automatically in a few minutes.' });
+      }
+    };
+    void poll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const loadInfo = async (share = true) => {
     const { cached, fresh } = getJsonFast<PhpInfo>('/api/php', { share });
@@ -142,11 +273,12 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
   const create = async () => {
     setBusy(true);
     setError('');
-    const res = await fetch('/api/php/create', {
+    const slotId = plan && plan.startsWith('slot:') ? plan.slice(5) : '';
+    const res = await fetch(slotId ? '/api/billing/use-slot' : '/api/php/create', {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ subdomain: name, extension, plan: plan || 'free' }),
+      body: JSON.stringify(slotId ? { subscriptionId: slotId, subdomain: name, extension } : { subdomain: name, extension, plan: 'free' }),
     }).catch(() => null);
     const data = (await res?.json().catch(() => null)) as {
       ok?: boolean;
@@ -159,8 +291,48 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
       setCreated({ host: data.site.host, url: data.site.url, ftpHost: data.site.ftpHost, ftpUser: data.site.ftpUser, ftpPassword: data.ftpPassword || '' });
       onCreated?.();
       void loadInfo(false);
+      void loadBilling();
     } else {
       setError(data?.error || 'Could not create the website. Please try again.');
+    }
+  };
+
+  // Paid plan or renewal: start the payment with the chosen gateway (the price is decided by the server).
+  const pay = async (planId: string, renewSubscriptionId = '') => {
+    setBusy(true);
+    setError('');
+    const res = await fetch('/api/billing/checkout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(
+        renewSubscriptionId
+          ? { renewSubscriptionId, months, gateway, phone, turnstileToken }
+          : { plan: planId, months, gateway, phone, turnstileToken, subdomain: name, extension },
+      ),
+    }).catch(() => null);
+    const data = (await res?.json().catch(() => null)) as { ok?: boolean; error?: string; gateway?: string; paymentSessionId?: string; mode?: string; approveUrl?: string } | null;
+    if (!data?.ok) {
+      setBusy(false);
+      setError(data?.error || 'Could not start the payment. Please try again.');
+      return;
+    }
+    try {
+      if (data.gateway === 'cashfree' && data.paymentSessionId) {
+        await loadCashfreeSdk();
+        const cashfree = window.Cashfree?.({ mode: data.mode === 'production' ? 'production' : 'sandbox' });
+        if (!cashfree) throw new Error('Could not open the payment page.');
+        await cashfree.checkout({ paymentSessionId: data.paymentSessionId, redirectTarget: '_self' });
+        return;
+      }
+      if (data.gateway === 'paypal' && data.approveUrl) {
+        window.location.href = data.approveUrl;
+        return;
+      }
+      throw new Error('Could not open the payment page.');
+    } catch (err) {
+      setBusy(false);
+      setError(err instanceof Error ? err.message : 'Could not open the payment page.');
     }
   };
 
@@ -168,7 +340,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
 
   if (!info) return null;
 
-  const used = (info.sites || []).filter((s) => s.status !== 'failed').length;
+  const used = (info.sites || []).filter((s) => s.status !== 'failed' && (s.plan || 'free') === 'free').length;
   const max = info.limits?.maxSites ?? 1;
 
   if (created) {
@@ -223,6 +395,167 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
     );
   }
 
+  if (returnInfo) {
+    const tone =
+      returnInfo.state === 'renewed'
+        ? 'text-emerald-600'
+        : returnInfo.state === 'failed' || returnInfo.state === 'cancelled'
+          ? 'text-rose-600'
+          : returnInfo.state === 'attention'
+            ? 'text-amber-600'
+            : 'text-indigo-600';
+    return (
+      <section className={`${card} p-6 sm:p-10 text-center space-y-4`} aria-label="Payment status" role="status">
+        <span className={`mx-auto w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center ${tone}`}>
+          {returnInfo.state === 'checking' || returnInfo.state === 'pending' ? (
+            <Loader2 className="w-7 h-7 animate-spin" />
+          ) : returnInfo.state === 'renewed' ? (
+            <CheckCircle2 className="w-7 h-7" />
+          ) : (
+            <XCircle className="w-7 h-7" />
+          )}
+        </span>
+        <p className="text-lg font-extrabold">
+          {returnInfo.state === 'checking' || returnInfo.state === 'pending'
+            ? 'Confirming your payment'
+            : returnInfo.state === 'renewed'
+              ? 'Plan renewed'
+              : returnInfo.state === 'attention'
+                ? 'Payment received'
+                : 'Payment not completed'}
+        </p>
+        <p className="text-sm text-slate-500 max-w-md mx-auto">{returnInfo.text}</p>
+        {returnInfo.state !== 'checking' && (
+          <div className="flex flex-col sm:flex-row gap-2 justify-center">
+            <button type="button" onClick={() => setReturnInfo(null)} className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-bold">
+              {returnInfo.state === 'failed' || returnInfo.state === 'cancelled' ? 'Try again' : 'Create another website'}
+            </button>
+            <button type="button" onClick={() => goToDashboardSection('hosting')} className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-bold">
+              Hosting Accounts
+            </button>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  const gateways = billing?.gateways || [];
+  const currentGateway = gateways.find((g) => g.id === gateway) || gateways[0];
+  const currency = currentGateway?.currency || 'INR';
+  const planPrice = (planId: string, m: 1 | 12) => {
+    const bp = billing?.plans?.find((x) => x.id === planId);
+    return bp ? Number(bp.prices[currency]?.[String(m)] || 0) : 0;
+  };
+  const paymentBlock = (planId: string, renewSubscriptionId = '') => {
+    const price = planPrice(planId, months);
+    const phoneOk = currentGateway?.id !== 'cashfree' || /^(\+?91)?[6-9]\d{9}$/.test(phone.replace(/[\s-]/g, ''));
+    const needCaptcha = Boolean(billing?.turnstileSiteKey);
+    return (
+      <div className="space-y-4">
+        <div>
+          <p className="text-sm font-bold mb-2">Billing period</p>
+          <div role="radiogroup" aria-label="Billing period" className="grid grid-cols-2 gap-2">
+            {([1, 12] as const).map((m) => {
+              const p = planPrice(planId, m);
+              const monthly = planPrice(planId, 1);
+              const save = m === 12 && monthly > 0 && p > 0 ? Math.round(100 - (p / (monthly * 12)) * 100) : 0;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={months === m}
+                  onClick={() => setMonths(m)}
+                  className={`rounded-xl border-2 p-3 text-left transition ${months === m ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/30' : 'border-slate-200 dark:border-slate-700'}`}
+                >
+                  <span className="block text-sm font-extrabold">{m === 1 ? '1 month' : '12 months'}</span>
+                  <span className="block text-xs text-slate-500">
+                    {money(currency, p)}
+                    {save > 0 ? ` · save ${save}%` : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div>
+          <p className="text-sm font-bold mb-2">Payment method</p>
+          <div role="radiogroup" aria-label="Payment method" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {gateways.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                role="radio"
+                aria-checked={currentGateway?.id === g.id}
+                onClick={() => setGateway(g.id)}
+                className={`rounded-xl border-2 p-3 text-left transition ${currentGateway?.id === g.id ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/30' : 'border-slate-200 dark:border-slate-700'}`}
+              >
+                <span className="block text-sm font-extrabold">{g.region === 'India' ? '🇮🇳 India' : '🌍 International'}</span>
+                <span className="block text-xs text-slate-500">
+                  {g.label} · {g.currency}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+        {currentGateway?.id === 'cashfree' && (
+          <label className="block">
+            <span className="block text-sm font-bold mb-1">Mobile number (for the payment receipt)</span>
+            <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value.replace(/[^\d+\s-]/g, '').slice(0, 16))}
+              inputMode="tel"
+              placeholder="98765 43210"
+              aria-label="Mobile number"
+              className="w-full rounded-xl border-2 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm font-semibold outline-none focus:border-indigo-500"
+            />
+          </label>
+        )}
+        {needCaptcha && <TurnstileWidget siteKey={billing!.turnstileSiteKey!} onToken={setTurnstileToken} />}
+        <p className="text-xs text-slate-500 flex items-center gap-1.5">
+          <Lock className="w-3.5 h-3.5" /> Secure payment. We never see or store your card or UPI details.
+        </p>
+        <button
+          type="button"
+          disabled={busy || !currentGateway || !(price > 0) || !phoneOk || (needCaptcha && !turnstileToken)}
+          onClick={() => void pay(planId, renewSubscriptionId)}
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-sm font-extrabold shadow-lg shadow-emerald-600/25 disabled:opacity-60"
+        >
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
+          {busy ? 'Opening secure payment…' : `Pay ${money(currency, price)}`}
+        </button>
+      </div>
+    );
+  };
+
+  // Renewal of a paid plan (link from Hosting Accounts).
+  const renewSub = renewId ? billing?.subscriptions?.find((x) => x.id === renewId) : undefined;
+  if (renewId && billing) {
+    return (
+      <section className={`${card} p-5 sm:p-8 space-y-5`} aria-label="Renew plan">
+        <div>
+          <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-indigo-600 dark:text-indigo-400">Renew plan</p>
+          <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight mt-1">{renewSub ? `Renew your ${renewSub.planName} plan` : 'Plan not found'}</h2>
+          {renewSub && (
+            <p className="text-sm text-slate-500 mt-1">
+              {renewSub.used} of {renewSub.sitesAllowed} websites · {Date.parse(renewSub.expiresAt) > Date.now() ? 'expires' : 'expired'} {shortDate(renewSub.expiresAt)}
+            </p>
+          )}
+        </div>
+        {error && (
+          <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 p-3 text-sm">
+            {error}
+          </p>
+        )}
+        {renewSub && billing.enabled ? (
+          paymentBlock(renewSub.plan, renewSub.id)
+        ) : (
+          <p className="text-sm text-slate-500">{renewSub ? 'Online payments are not available right now. Please try again later.' : 'This plan does not exist in your account.'}</p>
+        )}
+      </section>
+    );
+  }
+
   if (SHOW_LIMIT_SCREEN_FIRST && used >= max) {
     return (
       <section className={`${card} p-6 sm:p-8 text-center space-y-3`} aria-label="Website limit reached">
@@ -243,9 +576,70 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
 
   const host = `${name || 'yourname'}.${extension}`;
   const freeUsed = used >= max;
-  const selectable = (p: WebsitePlan) => (p.id === 'free' ? p.available && !freeUsed : PAYMENTS_ENABLED && p.available !== undefined);
-  const chosenPlan = WEBSITE_PLANS.find((p) => p.id === plan && selectable(p)) || null;
-  const chosen = chosenPlan || WEBSITE_PLANS[0];
+  const paymentsOn = Boolean(billing?.enabled) || PAYMENTS_ENABLED;
+  const freeDef = WEBSITE_PLANS.find((p) => p.id === 'free')!;
+  const options: PlanOption[] = [
+    {
+      id: 'free',
+      kind: 'free',
+      name: freeDef.name,
+      price: freeDef.price,
+      period: freeDef.period,
+      tagline: freeDef.tagline,
+      features: freeDef.features,
+      canPick: freeDef.available && !freeUsed,
+      badge: freeUsed ? 'Free limit used' : '',
+      diskMb: 5120,
+    },
+    ...(billing?.subscriptions || [])
+      .filter((x) => x.status === 'active' && x.used < x.sitesAllowed && Date.parse(x.expiresAt) > Date.now())
+      .map((x) => ({
+        id: `slot:${x.id}`,
+        kind: 'slot' as const,
+        name: `Your ${x.planName} plan`,
+        price: 'Included',
+        period: `${x.used} of ${x.sitesAllowed} used`,
+        tagline: `Already paid · renews ${shortDate(x.expiresAt)}`,
+        features: [`${Math.round(x.diskMb / 1024)} GB storage`, 'PHP 8.3 + MySQL', 'Free SSL (HTTPS)', 'No extra payment'],
+        canPick: true,
+        badge: '',
+        diskMb: x.diskMb,
+        subscriptionId: x.id,
+      })),
+    ...(billing?.enabled && billing.plans?.length
+      ? billing.plans.map((bp) => ({
+          id: bp.id,
+          kind: 'paid' as const,
+          name: bp.name,
+          price: money(currency, Number(bp.prices[currency]?.['1'] || 0)),
+          period: 'per month',
+          tagline: `${money(currency, Number(bp.prices[currency]?.['12'] || 0))} for 12 months`,
+          features: [
+            `${bp.sites} website${bp.sites > 1 ? 's' : ''} per purchase`,
+            `${Math.round(bp.diskMb / 1024)} GB storage per website`,
+            `${bp.databases} MySQL databases`,
+            'Free SSL (HTTPS)',
+            'File Manager & FTP',
+          ],
+          canPick: true,
+          badge: '',
+          diskMb: bp.diskMb,
+        }))
+      : WEBSITE_PLANS.filter((p) => p.id !== 'free').map((p) => ({
+          id: p.id,
+          kind: 'paid' as const,
+          name: p.name,
+          price: p.price,
+          period: p.period,
+          tagline: p.tagline,
+          features: p.features,
+          canPick: false,
+          badge: 'Coming soon',
+          diskMb: 0,
+        }))),
+  ];
+  const chosenPlan = options.find((o) => o.id === plan && o.canPick) || null;
+  const chosen = chosenPlan || options[0];
 
   return (
     <section className={`${card} overflow-hidden`} aria-label="Create a website">
@@ -344,15 +738,14 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
               <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">Choose your plan</h2>
               <p className="text-sm text-slate-500 mt-1">
                 {freeUsed
-                  ? `You have used your free website${max > 1 ? 's' : ''}. ${PAYMENTS_ENABLED ? 'Choose a paid plan to create another website.' : 'Paid plans are coming soon; delete a website in Hosting Accounts to create a new free one.'}`
+                  ? `You have used your free website${max > 1 ? 's' : ''}. ${paymentsOn ? 'Choose a paid plan to create another website.' : 'Paid plans are coming soon; delete a website in Hosting Accounts to create a new free one.'}`
                   : 'Choose a plan for this website. Paid plans add more storage and features.'}
               </p>
             </div>
             <div role="radiogroup" aria-label="Plan" className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {WEBSITE_PLANS.map((p) => {
-                const canPick = selectable(p);
+              {options.map((p) => {
+                const { canPick, badge } = p;
                 const selected = chosenPlan?.id === p.id;
-                const badge = canPick ? '' : p.id === 'free' ? 'Free limit used' : 'Coming soon';
                 return (
                   <button
                     key={p.id}
@@ -416,21 +809,27 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
         {step === 2 && (
           <div className="space-y-5 max-w-2xl">
             <div>
-              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">Review and create</h2>
-              <p className="text-sm text-slate-500 mt-1">Your website will be ready in a few seconds.</p>
+              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">{chosen.kind === 'paid' ? 'Review and pay' : 'Review and create'}</h2>
+              <p className="text-sm text-slate-500 mt-1">
+                {chosen.kind === 'paid' ? 'Your website is created right after the payment is confirmed.' : 'Your website will be ready in a few seconds.'}
+              </p>
             </div>
             <dl className="rounded-2xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
               {[
                 { icon: Globe, label: 'Website address', value: `https://${host}` },
-                { icon: Crown, label: 'Plan', value: `${chosen.name} · ${chosen.price} ${chosen.period}` },
-                { icon: HardDrive, label: 'Storage', value: '5 GB for all your files (HTML, PHP, images, PDF, video…)' },
+                { icon: Crown, label: 'Plan', value: chosen.kind === 'paid' ? chosen.name : `${chosen.name} · ${chosen.price} ${chosen.period}` },
+                {
+                  icon: HardDrive,
+                  label: 'Storage',
+                  value: `${Math.round((chosen.diskMb || 5120) / 1024)} GB for all your files (HTML, PHP, images, PDF, video…)`,
+                },
                 { icon: Server, label: 'Includes', value: 'PHP 8.3, MySQL, File Manager and FTP' },
                 { icon: Lock, label: 'Security', value: 'Free SSL (HTTPS) included' },
               ].map((row) => (
                 <div key={row.label} className="flex items-start gap-3 px-4 py-3.5 bg-white dark:bg-slate-900">
                   <row.icon className="w-4 h-4 mt-0.5 text-indigo-500 shrink-0" />
-                  <dt className="text-sm text-slate-500 w-32 sm:w-40 shrink-0">{row.label}</dt>
-                  <dd className="text-sm font-bold break-all min-w-0">{row.value}</dd>
+                  <dt className="text-sm text-slate-500 w-24 sm:w-40 shrink-0">{row.label}</dt>
+                  <dd className="text-sm font-bold break-words [overflow-wrap:anywhere] min-w-0">{row.value}</dd>
                 </div>
               ))}
             </dl>
@@ -439,6 +838,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
                 <XCircle className="w-4 h-4 mt-0.5 shrink-0" /> {error}
               </p>
             )}
+            {chosen.kind === 'paid' && chosenPlan && paymentBlock(chosen.id)}
             <div className="flex justify-between gap-2">
               <button
                 type="button"
@@ -448,16 +848,17 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
               >
                 <ArrowLeft className="w-4 h-4" /> Back
               </button>
+              {chosen.kind !== 'paid' && (
               <button
                 type="button"
-                disabled={busy || !chosenPlan || chosen.id !== 'free'}
-                title={chosen.id !== 'free' ? 'Online payment is not available yet' : undefined}
+                disabled={busy || !chosenPlan}
                 onClick={() => void create()}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-sm font-extrabold shadow-lg shadow-indigo-600/25 disabled:opacity-60"
               >
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
                 {busy ? 'Creating your website…' : 'Create Website'}
               </button>
+              )}
             </div>
           </div>
         )}

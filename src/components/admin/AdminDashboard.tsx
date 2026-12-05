@@ -44,6 +44,7 @@ import AdminStaticSitesPanel, { AdminStaticSitesIcon } from './AdminStaticSitesP
 import AdminServersPanel, { AdminServersIcon } from './AdminServersPanel';
 import AdminPhpSitesPanel, { AdminPhpSitesIcon } from './AdminPhpSitesPanel';
 import AdminBlogSeoPanel from './AdminBlogSeoPanel';
+import AdminPaymentsPanel, { AdminPaymentsIcon } from './AdminPaymentsPanel';
 import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -134,6 +135,7 @@ type AdminTab = 'overview' | 'users' | 'hosting' | 'domains' | 'plans' | 'ticket
 const ADMIN_STATIC_SITES_TAB = 'staticSites' as string as AdminTab;
 const ADMIN_SERVERS_TAB = 'servers' as string as AdminTab;
 const ADMIN_PHP_TAB = 'phpSites' as string as AdminTab;
+const ADMIN_PAYMENTS_TAB = 'payments' as string as AdminTab;
 
 /** Readable URL for each admin section on the setup host: /<slug> (Overview = plain /). */
 const ADMIN_TAB_SLUGS: Record<string, string> = {
@@ -143,6 +145,7 @@ const ADMIN_TAB_SLUGS: Record<string, string> = {
   staticSites: 'static-websites',
   servers: 'servers',
   phpSites: 'php-websites',
+  payments: 'payments',
   domains: 'domains',
   plans: 'plans',
   tickets: 'support',
@@ -580,6 +583,7 @@ export function AdminDashboard() {
         { id: ADMIN_STATIC_SITES_TAB, label: 'Static Websites', icon: AdminStaticSitesIcon },
         { id: ADMIN_SERVERS_TAB, label: 'Servers', icon: AdminServersIcon },
         { id: ADMIN_PHP_TAB, label: 'PHP Websites', icon: AdminPhpSitesIcon },
+        { id: ADMIN_PAYMENTS_TAB, label: 'Payments', icon: AdminPaymentsIcon },
         { id: 'domains', label: 'Domains & SSL', icon: Globe, badge: domains.length },
       ],
     },
@@ -1587,6 +1591,7 @@ export function AdminDashboard() {
           {tab === ADMIN_STATIC_SITES_TAB && <AdminStaticSitesPanel onNotify={notify} />}
           {tab === ADMIN_SERVERS_TAB && <AdminServersPanel onNotify={notify} />}
           {tab === ADMIN_PHP_TAB && <AdminPhpSitesPanel onNotify={notify} />}
+          {tab === ADMIN_PAYMENTS_TAB && <AdminPaymentsPanel onNotify={notify} />}
 
           {tab === 'tickets' && (
             <SupportDeskPanel tickets={tickets} setTickets={updateTickets} search={search} onNotify={notify} />

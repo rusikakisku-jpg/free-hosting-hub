@@ -4281,6 +4281,8 @@ function publicPhpSite(row, node) {
     ftpHost: node ? phpFtpHost(node) : '',
     server: node ? node.name : '',
     createdAt: row.created_at,
+    plan: row.plan || 'free',
+    subscriptionId: row.subscription_id || '',
   };
 }
 
@@ -4377,7 +4379,7 @@ async function handlePhpSitesApi(request, env, url) {
       try {
         reserved = await db
           .prepare(
-            "INSERT INTO php_sites (id, email, node_id, hestia_user, host, status, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 'creating', ?, ? WHERE (SELECT COUNT(*) FROM php_sites WHERE email = ? AND status != 'failed') < ?",
+            "INSERT INTO php_sites (id, email, node_id, hestia_user, host, status, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 'creating', ?, ? WHERE (SELECT COUNT(*) FROM php_sites WHERE email = ? AND status != 'failed' AND plan = 'free') < ?",
           )
           .bind(id, email, node.id, hestiaUser, host, nowIso(), nowIso(), email, maxSites)
           .run();
@@ -4614,7 +4616,7 @@ async function handleAdminPhpApi(request, env, url) {
 
 // Clean section URLs: setup host /users, /servers, ... → admin console page;
 // /dashboard/<section>/ → client dashboard page. Only these fixed section names are accepted.
-const ADMIN_CLEAN_SECTIONS = new Set(['users', 'hosting-accounts', 'static-websites', 'servers', 'php-websites', 'domains', 'plans', 'support', 'blogs', 'settings']);
+const ADMIN_CLEAN_SECTIONS = new Set(['users', 'hosting-accounts', 'static-websites', 'servers', 'php-websites', 'payments', 'domains', 'plans', 'support', 'blogs', 'settings']);
 const DASHBOARD_CLEAN_SECTIONS = new Set(['hosting', 'domains', 'apps', 'databases', 'file-manager', 'email', 'cron-jobs', 'backups', 'support', 'plans', 'profile', 'security']);
 
 async function serveCleanSectionPage(request, env, url, host) {
@@ -5971,6 +5973,805 @@ footer .brand{color:#fff}footer nav{display:flex;flex-wrap:wrap;gap:10px 22px}fo
 </html>`;
 }
 
+// ---------------------------------------------------------------------------
+// Billing: paid plans for websites, controlled from the admin console (setup host → Payments).
+//   Gateways: Cashfree (India: UPI, cards, net banking, wallets; INR) and PayPal (international; USD).
+//   Model: each purchase is a subscription with N website slots (admin sets N per plan; 1 = per-website plan),
+//   paid for 1 or 12 months at a time (no automatic debit). Expired subscriptions are suspended after the grace days.
+// Security:
+//   - prices always come from the server settings, never from the browser;
+//   - a payment counts only after the server confirms it with the gateway (Cashfree order API / signed webhook,
+//     PayPal server-side capture) and the amount + currency match the order;
+//   - every order is fulfilled once (status moves created → paid → fulfilled in single SQL updates);
+//   - gateway secrets are stored encrypted and never sent to the browser;
+//   - signed-in, verified users only; rate limits; optional Turnstile; admin APIs on the setup host only.
+// ---------------------------------------------------------------------------
+
+const BILLING_KV_KEY = 'billing_settings';
+const BILLING_PERIODS = [1, 12];
+const BILLING_GATEWAYS = ['cashfree', 'paypal'];
+const CASHFREE_API_VERSION = '2025-01-01';
+let billingSchemaReady = false;
+
+const BILLING_DEFAULTS = {
+  enabled: false,
+  graceDays: 7,
+  plans: {
+    starter: { enabled: true, name: 'Starter', sites: 3, diskMb: 10240, databases: 5, inr: { 1: 49, 12: 499 }, usd: { 1: 1.99, 12: 19.99 } },
+    pro: { enabled: true, name: 'Pro', sites: 10, diskMb: 30720, databases: 20, inr: { 1: 99, 12: 999 }, usd: { 1: 3.99, 12: 39.99 } },
+  },
+  gateways: {
+    cashfree: { enabled: false, mode: 'sandbox', appId: '', secretEnc: '' },
+    paypal: { enabled: false, mode: 'sandbox', clientId: '', secretEnc: '' },
+  },
+};
+
+async function ensureBillingSchema(db) {
+  if (billingSchemaReady) return;
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS billing_orders (id TEXT PRIMARY KEY, email TEXT NOT NULL, kind TEXT NOT NULL, plan TEXT NOT NULL, months INTEGER NOT NULL, gateway TEXT NOT NULL, currency TEXT NOT NULL, amount TEXT NOT NULL, host TEXT NOT NULL DEFAULT '', subscription_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'created', gateway_order_id TEXT NOT NULL DEFAULT '', payment_ref TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, paid_at TEXT NOT NULL DEFAULT '')",
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_billing_orders_email ON billing_orders (email)'),
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS billing_subscriptions (id TEXT PRIMARY KEY, email TEXT NOT NULL, plan TEXT NOT NULL, sites_allowed INTEGER NOT NULL, disk_mb INTEGER NOT NULL, databases INTEGER NOT NULL, starts_at TEXT NOT NULL, expires_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', order_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_billing_subs_email ON billing_subscriptions (email)'),
+  ]);
+  for (const col of ["plan TEXT NOT NULL DEFAULT 'free'", "subscription_id TEXT NOT NULL DEFAULT ''"]) {
+    try {
+      await db.prepare(`ALTER TABLE php_sites ADD COLUMN ${col}`).run();
+    } catch {
+      // Column already exists
+    }
+  }
+  billingSchemaReady = true;
+}
+
+function billingNum(value, min, max, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+}
+
+/** Settings merged over the defaults and sanitised (secrets stay encrypted). */
+async function loadBillingSettings(db) {
+  let saved = {};
+  try {
+    saved = (await getKvJson(db, BILLING_KV_KEY)) || {};
+  } catch {
+    saved = {};
+  }
+  const plans = {};
+  for (const [id, def] of Object.entries(BILLING_DEFAULTS.plans)) {
+    const p = (saved.plans && saved.plans[id]) || {};
+    const price = (src, dft, max) => ({ 1: billingNum(src?.[1], 0, max, dft[1]), 12: billingNum(src?.[12], 0, max * 12, dft[12]) });
+    plans[id] = {
+      enabled: p.enabled === undefined ? def.enabled : Boolean(p.enabled),
+      name: String(p.name || def.name).slice(0, 40),
+      sites: Math.floor(billingNum(p.sites, 1, 100, def.sites)),
+      diskMb: Math.floor(billingNum(p.diskMb, 512, 204800, def.diskMb)),
+      databases: Math.floor(billingNum(p.databases, 1, 100, def.databases)),
+      inr: price(p.inr, def.inr, 100000),
+      usd: price(p.usd, def.usd, 2000),
+    };
+  }
+  const g = saved.gateways || {};
+  return {
+    enabled: Boolean(saved.enabled),
+    graceDays: Math.floor(billingNum(saved.graceDays, 0, 60, BILLING_DEFAULTS.graceDays)),
+    plans,
+    gateways: {
+      cashfree: {
+        enabled: Boolean(g.cashfree?.enabled),
+        mode: g.cashfree?.mode === 'production' ? 'production' : 'sandbox',
+        appId: String(g.cashfree?.appId || ''),
+        secretEnc: String(g.cashfree?.secretEnc || ''),
+      },
+      paypal: {
+        enabled: Boolean(g.paypal?.enabled),
+        mode: g.paypal?.mode === 'live' ? 'live' : 'sandbox',
+        clientId: String(g.paypal?.clientId || ''),
+        secretEnc: String(g.paypal?.secretEnc || ''),
+      },
+    },
+  };
+}
+
+function billingGatewayReady(settings, id) {
+  const gw = settings.gateways[id];
+  if (!gw || !gw.enabled || !gw.secretEnc) return false;
+  return id === 'cashfree' ? Boolean(gw.appId) : Boolean(gw.clientId);
+}
+
+function billingPrice(settings, planId, months, currency) {
+  const plan = settings.plans[planId];
+  if (!plan || !plan.enabled || !BILLING_PERIODS.includes(months)) return null;
+  const value = currency === 'INR' ? plan.inr[months] : plan.usd[months];
+  if (!(value > 0)) return null;
+  return currency === 'INR' ? String(Math.round(value)) : Number(value).toFixed(2);
+}
+
+function billingPackageName(planId) {
+  return `fhh-${planId}`;
+}
+
+function billingAddMonths(fromIso, months) {
+  const d = new Date(fromIso);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString();
+}
+
+// ---------------- gateways ----------------
+
+function cashfreeBase(mode) {
+  return mode === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
+}
+
+async function cashfreeRequest(env, settings, method, path, body, idempotencyKey) {
+  const gw = settings.gateways.cashfree;
+  const secret = await decryptSecretValue(env, gw.secretEnc);
+  const headers = {
+    'x-client-id': gw.appId,
+    'x-client-secret': secret,
+    'x-api-version': CASHFREE_API_VERSION,
+    'content-type': 'application/json',
+    accept: 'application/json',
+  };
+  if (idempotencyKey) headers['x-idempotency-key'] = idempotencyKey;
+  const res = await fetch(`${cashfreeBase(gw.mode)}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, ok: res.ok, data };
+}
+
+function paypalBase(mode) {
+  return mode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+}
+
+async function paypalToken(env, settings) {
+  const gw = settings.gateways.paypal;
+  const secret = await decryptSecretValue(env, gw.secretEnc);
+  const res = await fetch(`${paypalBase(gw.mode)}/v1/oauth2/token`, {
+    method: 'POST',
+    headers: { authorization: `Basic ${btoa(`${gw.clientId}:${secret}`)}`, 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    body: 'grant_type=client_credentials',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) throw new Error('PayPal sign-in failed. Check the PayPal client ID and secret.');
+  return data.access_token;
+}
+
+async function paypalRequest(env, settings, method, path, body, requestId) {
+  const token = await paypalToken(env, settings);
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json', prefer: 'return=representation' };
+  if (requestId) headers['paypal-request-id'] = requestId;
+  const res = await fetch(`${paypalBase(settings.gateways.paypal.mode)}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, ok: res.ok, data };
+}
+
+/** Asks the gateway whether the order is paid with the exact amount. Returns { paid, ref, pending, error }. */
+async function billingConfirmWithGateway(env, settings, order) {
+  if (order.gateway === 'cashfree') {
+    const r = await cashfreeRequest(env, settings, 'GET', `/orders/${encodeURIComponent(order.id)}`);
+    if (!r.ok) return { paid: false, pending: true, error: `Cashfree status check failed (${r.status}).` };
+    const d = r.data || {};
+    if (d.order_status !== 'PAID') return { paid: false, pending: d.order_status === 'ACTIVE', error: d.order_status === 'EXPIRED' ? 'Payment window expired.' : '' };
+    const amountOk = Math.abs(Number(d.order_amount) - Number(order.amount)) < 0.005 && String(d.order_currency || 'INR').toUpperCase() === order.currency;
+    if (!amountOk) return { paid: false, pending: false, error: 'Paid amount does not match the order.' };
+    return { paid: true, ref: String(d.cf_order_id || order.id) };
+  }
+  if (order.gateway === 'paypal') {
+    const pid = order.gateway_order_id;
+    if (!pid) return { paid: false, pending: false, error: 'Missing PayPal order.' };
+    let r = await paypalRequest(env, settings, 'GET', `/v2/checkout/orders/${encodeURIComponent(pid)}`);
+    if (!r.ok) return { paid: false, pending: true, error: `PayPal status check failed (${r.status}).` };
+    let d = r.data || {};
+    if (d.status === 'APPROVED') {
+      r = await paypalRequest(env, settings, 'POST', `/v2/checkout/orders/${encodeURIComponent(pid)}/capture`, {}, `capture-${order.id}`);
+      d = r.data || {};
+    }
+    if (d.status !== 'COMPLETED') return { paid: false, pending: ['CREATED', 'SAVED', 'APPROVED', 'PAYER_ACTION_REQUIRED'].includes(d.status), error: '' };
+    const unit = (d.purchase_units || [])[0] || {};
+    const capture = ((unit.payments || {}).captures || [])[0] || {};
+    const amount = capture.amount || unit.amount || {};
+    const amountOk =
+      capture.status === 'COMPLETED' &&
+      Math.abs(Number(amount.value) - Number(order.amount)) < 0.005 &&
+      String(amount.currency_code || '').toUpperCase() === order.currency &&
+      (unit.custom_id === undefined || unit.custom_id === order.id);
+    if (!amountOk) return { paid: false, pending: false, error: 'Paid amount does not match the order.' };
+    return { paid: true, ref: String(capture.id || pid) };
+  }
+  return { paid: false, pending: false, error: 'Unknown payment method.' };
+}
+
+// ---------------- websites for paid plans ----------------
+
+/** Creates a PHP website on the hosting server for a paid subscription (same steps as the free create). */
+async function billingProvisionSite(env, settings, email, host, subscription) {
+  const db = env.DB;
+  await ensureStaticSchema(db);
+  await ensurePhpSchema(db);
+  if (await db.prepare('SELECT 1 AS t FROM static_sites WHERE host = ?').bind(host).first()) throw new Error(`${host} is already taken.`);
+  const node = await pickPhpNode(env);
+  if (!node) throw new Error('No hosting server has free space right now.');
+  const pkg = billingPackageName(subscription.plan);
+  await nodeApiCall(env, node, 'ensure_package', { name: pkg, diskMb: Number(subscription.disk_mb), databases: Number(subscription.databases) });
+  const id = newId('php');
+  const now = new Date().toISOString();
+  let hestiaUser = randomHestiaUser();
+  let inserted = null;
+  for (let i = 0; i < 3 && !inserted; i += 1) {
+    try {
+      inserted = await db
+        .prepare(
+          "INSERT INTO php_sites (id, email, node_id, hestia_user, host, status, plan, subscription_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 'creating', ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM php_sites WHERE subscription_id = ? AND status != 'failed') < ?",
+        )
+        .bind(id, email, node.id, hestiaUser, host, subscription.plan, subscription.id, now, now, subscription.id, Number(subscription.sites_allowed))
+        .run();
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (/php_sites\.host/i.test(msg)) throw new Error(`${host} is already taken.`);
+      if (/hestia_user/i.test(msg)) {
+        hestiaUser = randomHestiaUser();
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!inserted?.meta?.changes) throw new Error('All websites of this plan are already in use.');
+  const ftpPassword = randomPhpPassword();
+  let created;
+  try {
+    created = await nodeApiCall(env, node, 'create_site', { user: hestiaUser, password: randomPhpPassword(24), ftpPassword, domain: host, package: pkg });
+  } catch (err) {
+    await db.prepare('DELETE FROM php_sites WHERE id = ?').bind(id).run();
+    throw err;
+  }
+  let record;
+  try {
+    record = await cfDnsRequest(env, 'POST', '', { type: 'A', name: host, content: node.ip, proxied: true, ttl: 1, comment: 'fhh php site (paid)' });
+  } catch (err) {
+    await nodeApiCall(env, node, 'delete', { user: hestiaUser }).catch(() => null);
+    await db.prepare('DELETE FROM php_sites WHERE id = ?').bind(id).run();
+    throw err;
+  }
+  await db
+    .prepare("UPDATE php_sites SET status = 'active', ftp_user = ?, ftp_pass_enc = ?, cf_record_id = ?, updated_at = ? WHERE id = ?")
+    .bind(String(created.ftpUser || `${hestiaUser}_ftp`), await encryptSecretValue(env, ftpPassword), String(record.id || ''), new Date().toISOString(), id)
+    .run();
+  try {
+    await nodeApiCall(env, node, 'fs', {
+      user: hestiaUser,
+      domain: host,
+      action: 'write',
+      args: { path: 'index.html', content: fmBase64Encode(encoder.encode(siteWelcomeHtml(host, 'php'))) },
+    });
+  } catch {
+    // Keep the default page
+  }
+  const row = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(id).first();
+  return { site: { ...publicPhpSite(row, node), plan: subscription.plan }, ftpPassword };
+}
+
+async function billingSetSubscriptionSites(env, subscriptionId, action) {
+  const db = env.DB;
+  const rows = await db.prepare("SELECT * FROM php_sites WHERE subscription_id = ? AND status IN ('active', 'suspended')").bind(subscriptionId).all();
+  for (const row of rows.results || []) {
+    const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(row.node_id).first();
+    if (!node) continue;
+    try {
+      await nodeApiCall(env, node, action === 'suspend' ? 'suspend' : 'unsuspend', { user: row.hestia_user });
+      await db
+        .prepare('UPDATE php_sites SET status = ?, status_reason = ?, updated_at = ? WHERE id = ?')
+        .bind(action === 'suspend' ? 'suspended' : 'active', action === 'suspend' ? 'Plan expired. Renew it in Hosting Accounts.' : '', new Date().toISOString(), row.id)
+        .run();
+    } catch {
+      // Retried by the next maintenance run
+    }
+  }
+}
+
+/** Marks a confirmed payment and delivers it once. Returns the updated order row (+ site for new websites). */
+async function billingFulfill(env, settings, order, ref) {
+  const db = env.DB;
+  const now = new Date().toISOString();
+  const won = await db
+    .prepare("UPDATE billing_orders SET status = 'paid', payment_ref = ?, paid_at = ?, updated_at = ? WHERE id = ? AND status = 'created'")
+    .bind(String(ref || ''), now, now, order.id)
+    .run();
+  if (!won.meta?.changes) {
+    return { order: await db.prepare('SELECT * FROM billing_orders WHERE id = ?').bind(order.id).first() };
+  }
+  try {
+    if (order.kind === 'renew') {
+      const sub = await db.prepare('SELECT * FROM billing_subscriptions WHERE id = ? AND email = ?').bind(order.subscription_id, order.email).first();
+      if (!sub) throw new Error('Subscription not found.');
+      const base = Date.parse(sub.expires_at) > Date.now() ? sub.expires_at : now;
+      await db
+        .prepare("UPDATE billing_subscriptions SET expires_at = ?, status = 'active', updated_at = ? WHERE id = ?")
+        .bind(billingAddMonths(base, Number(order.months)), now, sub.id)
+        .run();
+      if (sub.status === 'suspended') await billingSetSubscriptionSites(env, sub.id, 'unsuspend');
+      await db.prepare("UPDATE billing_orders SET status = 'fulfilled', updated_at = ? WHERE id = ?").bind(now, order.id).run();
+      return { order: await db.prepare('SELECT * FROM billing_orders WHERE id = ?').bind(order.id).first() };
+    }
+    const plan = settings.plans[order.plan] || BILLING_DEFAULTS.plans[order.plan];
+    const subId = order.subscription_id || newId('sub');
+    if (!order.subscription_id) {
+      await db
+        .prepare(
+          "INSERT INTO billing_subscriptions (id, email, plan, sites_allowed, disk_mb, databases, starts_at, expires_at, status, order_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+        )
+        .bind(subId, order.email, order.plan, plan.sites, plan.diskMb, plan.databases, now, billingAddMonths(now, Number(order.months)), order.id, now, now)
+        .run();
+      await db.prepare('UPDATE billing_orders SET subscription_id = ?, updated_at = ? WHERE id = ?').bind(subId, now, order.id).run();
+    }
+    const sub = await db.prepare('SELECT * FROM billing_subscriptions WHERE id = ?').bind(subId).first();
+    const made = await billingProvisionSite(env, settings, order.email, order.host, sub);
+    await db.prepare("UPDATE billing_orders SET status = 'fulfilled', error = '', updated_at = ? WHERE id = ?").bind(new Date().toISOString(), order.id).run();
+    return { order: await db.prepare('SELECT * FROM billing_orders WHERE id = ?').bind(order.id).first(), ...made };
+  } catch (err) {
+    // Paid, but the website could not be created: the plan stays active so the user (or the admin) can retry.
+    await db
+      .prepare("UPDATE billing_orders SET status = 'needs_attention', error = ?, updated_at = ? WHERE id = ?")
+      .bind(String(err?.message || err).slice(0, 300), new Date().toISOString(), order.id)
+      .run();
+    return { order: await db.prepare('SELECT * FROM billing_orders WHERE id = ?').bind(order.id).first() };
+  }
+}
+
+async function billingCheckAndFulfill(env, settings, order) {
+  if (order.status !== 'created') return { order };
+  const result = await billingConfirmWithGateway(env, settings, order);
+  if (!result.paid) {
+    if (!result.pending && result.error) {
+      await env.DB.prepare("UPDATE billing_orders SET status = 'failed', error = ?, updated_at = ? WHERE id = ? AND status = 'created'")
+        .bind(result.error, new Date().toISOString(), order.id)
+        .run();
+    }
+    return { order: await env.DB.prepare('SELECT * FROM billing_orders WHERE id = ?').bind(order.id).first(), pending: result.pending, error: result.error };
+  }
+  return billingFulfill(env, settings, order, result.ref);
+}
+
+function publicOrder(o) {
+  if (!o) return null;
+  return {
+    id: o.id,
+    kind: o.kind,
+    plan: o.plan,
+    months: Number(o.months),
+    gateway: o.gateway,
+    currency: o.currency,
+    amount: o.amount,
+    host: o.host,
+    status: o.status,
+    error: o.status === 'needs_attention' || o.status === 'failed' ? o.error : '',
+    createdAt: o.created_at,
+  };
+}
+
+// ---------------- user API ----------------
+
+async function handleBillingApi(request, env, url) {
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensurePhpSchema(db);
+  await ensureBillingSchema(db);
+  const settings = await loadBillingSettings(db);
+
+  // Cashfree payment webhook (server to server, signed with the Cashfree secret key).
+  if (url.pathname === '/api/billing/webhook/cashfree') {
+    if (request.method !== 'POST') return jsonResponse({ ok: false }, 405);
+    const raw = await request.text();
+    const ts = String(request.headers.get('x-webhook-timestamp') || '');
+    const sig = String(request.headers.get('x-webhook-signature') || '');
+    const gw = settings.gateways.cashfree;
+    const secret = gw.secretEnc ? await decryptSecretValue(env, gw.secretEnc) : '';
+    if (!secret || !ts || !sig || raw.length > 65536) return jsonResponse({ ok: false }, 401);
+    const tsMs = ts.length > 11 ? Number(ts) : Number(ts) * 1000;
+    if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 15 * 60 * 1000) return jsonResponse({ ok: false }, 401);
+    const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(ts + raw)));
+    let expected = '';
+    for (const b of mac) expected += String.fromCharCode(b);
+    expected = btoa(expected);
+    if (expected.length !== sig.length || !timingSafeEqualStr(expected, sig)) return jsonResponse({ ok: false }, 401);
+    let event = {};
+    try {
+      event = JSON.parse(raw);
+    } catch {
+      return jsonResponse({ ok: false }, 400);
+    }
+    const orderId = String(event?.data?.order?.order_id || '');
+    const order = orderId ? await db.prepare("SELECT * FROM billing_orders WHERE id = ? AND gateway = 'cashfree'").bind(orderId).first() : null;
+    if (order) await billingCheckAndFulfill(env, settings, order); // always re-checked with the Cashfree API
+    return jsonResponse({ ok: true });
+  }
+
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+
+  const freeRows = await db.prepare("SELECT COUNT(*) AS n FROM php_sites WHERE email = ? AND status != 'failed' AND plan = 'free'").bind(email).first();
+  const subsList = async () => {
+    const rows = await db
+      .prepare(
+        "SELECT s.*, (SELECT COUNT(*) FROM php_sites p WHERE p.subscription_id = s.id AND p.status != 'failed') AS used FROM billing_subscriptions s WHERE s.email = ? AND s.status != 'cancelled' ORDER BY s.created_at DESC",
+      )
+      .bind(email)
+      .all();
+    return (rows.results || []).map((s) => ({
+      id: s.id,
+      plan: s.plan,
+      planName: settings.plans[s.plan]?.name || s.plan,
+      sitesAllowed: Number(s.sites_allowed),
+      used: Number(s.used || 0),
+      diskMb: Number(s.disk_mb),
+      expiresAt: s.expires_at,
+      status: s.status,
+    }));
+  };
+
+  if (url.pathname === '/api/billing/config' && request.method === 'GET') {
+    const gateways = [];
+    if (billingGatewayReady(settings, 'cashfree')) {
+      gateways.push({ id: 'cashfree', label: 'UPI, cards, net banking & wallets', region: 'India', currency: 'INR', mode: settings.gateways.cashfree.mode });
+    }
+    if (billingGatewayReady(settings, 'paypal')) {
+      gateways.push({ id: 'paypal', label: 'PayPal & international cards', region: 'International', currency: 'USD', mode: settings.gateways.paypal.mode });
+    }
+    const siteSettings = (await getKvJson(db, 'site_settings').catch(() => null)) || {};
+    return jsonResponse({
+      ok: true,
+      enabled: settings.enabled && gateways.length > 0,
+      gateways,
+      plans: Object.entries(settings.plans)
+        .filter(([, p]) => p.enabled)
+        .map(([id, p]) => ({ id, name: p.name, sites: p.sites, diskMb: p.diskMb, databases: p.databases, prices: { INR: p.inr, USD: p.usd } })),
+      periods: BILLING_PERIODS,
+      freeUsed: Number(freeRows?.n || 0),
+      freeMax: phpMaxSites(env),
+      subscriptions: await subsList(),
+      turnstileSiteKey: turnstileRequired(env, siteSettings) ? String(siteSettings.turnstileSiteKey) : '',
+    });
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+
+  const checkHost = async (label, extension) => {
+    if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/.test(label) || label.includes('--')) return { error: 'Name must be 3–32 characters: letters, numbers and single hyphens.' };
+    if (STATIC_RESERVED_LABELS.has(label)) return { error: 'This name is reserved. Please choose another one.' };
+    if (!staticSiteDomains(env).includes(extension)) return { error: 'Please choose one of the available domains.' };
+    const host = `${label}.${extension}`;
+    await ensureStaticSchema(db);
+    const taken =
+      (await db.prepare('SELECT 1 AS t FROM static_sites WHERE host = ?').bind(host).first()) ||
+      (await db.prepare('SELECT 1 AS t FROM php_sites WHERE host = ?').bind(host).first()) ||
+      (await db.prepare("SELECT 1 AS t FROM billing_orders WHERE host = ? AND status IN ('created', 'paid') AND email != ? AND created_at > ?").bind(host, email, new Date(Date.now() - 3600 * 1000).toISOString()).first());
+    return taken ? { error: `${host} is already taken.` } : { host };
+  };
+
+  if (url.pathname === '/api/billing/checkout') {
+    const limited = await enforceRateLimits(db, [
+      { bucket: `billing:checkout:${email}`, limit: 15, windowSeconds: 3600 },
+      { bucket: `billing:checkout:ip:${getClientIp(request) || 'unknown'}`, limit: 30, windowSeconds: 3600 },
+    ]);
+    if (limited) return limited;
+    if (!settings.enabled) return jsonResponse({ ok: false, error: 'Online payments are not available right now.' }, 503);
+    const siteSettings = (await getKvJson(db, 'site_settings').catch(() => null)) || {};
+    if (!(await verifyTurnstile(env, siteSettings, body.turnstileToken, getClientIp(request)))) {
+      return jsonResponse({ ok: false, error: 'Please complete the security check and try again.' }, 400);
+    }
+    const gateway = String(body.gateway || '');
+    if (!BILLING_GATEWAYS.includes(gateway) || !billingGatewayReady(settings, gateway)) return jsonResponse({ ok: false, error: 'Please choose a payment method.' }, 400);
+    const months = Number(body.months);
+    const currency = gateway === 'cashfree' ? 'INR' : 'USD';
+    let kind = 'new';
+    let planId = String(body.plan || '');
+    let host = '';
+    let subscriptionId = '';
+    if (body.renewSubscriptionId) {
+      const sub = await db.prepare("SELECT * FROM billing_subscriptions WHERE id = ? AND email = ? AND status != 'cancelled'").bind(String(body.renewSubscriptionId), email).first();
+      if (!sub) return jsonResponse({ ok: false, error: 'Plan not found.' }, 404);
+      kind = 'renew';
+      planId = sub.plan;
+      subscriptionId = sub.id;
+    } else {
+      const checked = await checkHost(String(body.subdomain || '').trim().toLowerCase(), String(body.extension || '').trim().toLowerCase());
+      if (checked.error) return jsonResponse({ ok: false, error: checked.error }, 400);
+      host = checked.host;
+    }
+    const amount = billingPrice(settings, planId, months, currency);
+    if (!amount) return jsonResponse({ ok: false, error: 'This plan or billing period is not available.' }, 400);
+    let phone = String(body.phone || '').replace(/[\s-]/g, '');
+    if (gateway === 'cashfree') {
+      phone = phone.replace(/^\+?91/, '');
+      if (!/^[6-9]\d{9}$/.test(phone)) return jsonResponse({ ok: false, error: 'Please enter a valid 10-digit Indian mobile number.' }, 400);
+    }
+    const id = `fhh_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`;
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        "INSERT INTO billing_orders (id, email, kind, plan, months, gateway, currency, amount, host, subscription_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created', ?, ?)",
+      )
+      .bind(id, email, kind, planId, months, gateway, currency, amount, host, subscriptionId, now, now)
+      .run();
+    const returnUrl = `https://${STATIC_MAIN_ROOT}/dashboard/domains/?payment=return&order=${id}`;
+    const planName = settings.plans[planId]?.name || planId;
+    try {
+      if (gateway === 'cashfree') {
+        const customerId = `c${(await blogHash(email)).slice(0, 30)}`;
+        const r = await cashfreeRequest(
+          env,
+          settings,
+          'POST',
+          '/orders',
+          {
+            order_id: id,
+            order_amount: Number(amount),
+            order_currency: 'INR',
+            customer_details: { customer_id: customerId, customer_email: email, customer_phone: phone },
+            order_meta: { return_url: returnUrl, notify_url: `https://${STATIC_MAIN_ROOT}/api/billing/webhook/cashfree` },
+            order_note: `${planName} plan, ${months} month${months > 1 ? 's' : ''}`,
+          },
+          id,
+        );
+        if (!r.ok || !r.data?.payment_session_id) throw new Error(r.data?.message || `Cashfree error (${r.status}).`);
+        await db.prepare('UPDATE billing_orders SET gateway_order_id = ?, updated_at = ? WHERE id = ?').bind(String(r.data.cf_order_id || ''), now, id).run();
+        return jsonResponse({ ok: true, orderId: id, gateway, paymentSessionId: r.data.payment_session_id, mode: settings.gateways.cashfree.mode });
+      }
+      const r = await paypalRequest(
+        env,
+        settings,
+        'POST',
+        '/v2/checkout/orders',
+        {
+          intent: 'CAPTURE',
+          purchase_units: [
+            { reference_id: id, custom_id: id, description: `${planName} plan, ${months} month${months > 1 ? 's' : ''}`, amount: { currency_code: 'USD', value: amount } },
+          ],
+          payment_source: {
+            paypal: {
+              experience_context: {
+                brand_name: BLOG_SITE_NAME,
+                user_action: 'PAY_NOW',
+                shipping_preference: 'NO_SHIPPING',
+                return_url: returnUrl,
+                cancel_url: `${returnUrl}&cancelled=1`,
+              },
+            },
+          },
+        },
+        id,
+      );
+      const approve = (r.data?.links || []).find((l) => l.rel === 'payer-action' || l.rel === 'approve');
+      if (!r.ok || !r.data?.id || !approve?.href) throw new Error(r.data?.message || `PayPal error (${r.status}).`);
+      await db.prepare('UPDATE billing_orders SET gateway_order_id = ?, updated_at = ? WHERE id = ?').bind(String(r.data.id), now, id).run();
+      return jsonResponse({ ok: true, orderId: id, gateway, approveUrl: approve.href });
+    } catch (err) {
+      await db.prepare("UPDATE billing_orders SET status = 'failed', error = ?, updated_at = ? WHERE id = ?").bind(String(err?.message || err).slice(0, 300), now, id).run();
+      return jsonResponse({ ok: false, error: 'Could not start the payment. Please try again or choose another payment method.' }, 502);
+    }
+  }
+
+  if (url.pathname === '/api/billing/verify') {
+    const limited = await enforceRateLimits(db, [{ bucket: `billing:verify:${email}`, limit: 120, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const order = await db.prepare('SELECT * FROM billing_orders WHERE id = ? AND email = ?').bind(String(body.orderId || ''), email).first();
+    if (!order) return jsonResponse({ ok: false, error: 'Order not found.' }, 404);
+    const result = order.status === 'created' ? await billingCheckAndFulfill(env, settings, order) : { order };
+    const site = result.site
+      ? result.site
+      : result.order?.host
+        ? await db.prepare('SELECT * FROM php_sites WHERE host = ? AND email = ?').bind(result.order.host, email).first().then(async (row) => (row ? { ...publicPhpSite(row, await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(row.node_id).first()), plan: row.plan } : null))
+        : null;
+    return jsonResponse({ ok: true, order: publicOrder(result.order), pending: Boolean(result.pending), site, ftpPassword: result.ftpPassword || '' });
+  }
+
+  if (url.pathname === '/api/billing/use-slot') {
+    const limited = await enforceRateLimits(db, [{ bucket: `billing:slot:${email}`, limit: 10, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    const sub = await db.prepare("SELECT * FROM billing_subscriptions WHERE id = ? AND email = ? AND status = 'active'").bind(String(body.subscriptionId || ''), email).first();
+    if (!sub) return jsonResponse({ ok: false, error: 'Plan not found or not active.' }, 404);
+    if (Date.parse(sub.expires_at) < Date.now()) return jsonResponse({ ok: false, error: 'This plan has expired. Please renew it first.' }, 400);
+    const checked = await checkHost(String(body.subdomain || '').trim().toLowerCase(), String(body.extension || '').trim().toLowerCase());
+    if (checked.error) return jsonResponse({ ok: false, error: checked.error }, 400);
+    try {
+      const made = await billingProvisionSite(env, settings, email, checked.host, sub);
+      return jsonResponse({ ok: true, site: made.site, ftpPassword: made.ftpPassword });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err).slice(0, 300) }, 400);
+    }
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+function timingSafeEqualStr(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// ---------------- admin API ----------------
+
+async function handleAdminBillingApi(request, env, url) {
+  const adminPayload = await verifyAdminCookie(request, env);
+  if (!adminPayload) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'D1 database binding (DB) not attached yet.' }, 503);
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensurePhpSchema(db);
+  await ensureBillingSchema(db);
+  const settings = await loadBillingSettings(db);
+  const maskSecret = async (enc) => {
+    if (!enc) return '';
+    const plain = await decryptSecretValue(env, enc);
+    return plain ? `•••• ${plain.slice(-4)}` : '';
+  };
+
+  if (url.pathname === '/api/admin/billing' && request.method === 'GET') {
+    const [orders, subs] = await Promise.all([
+      db.prepare('SELECT * FROM billing_orders ORDER BY created_at DESC LIMIT 200').all(),
+      db.prepare("SELECT s.*, (SELECT COUNT(*) FROM php_sites p WHERE p.subscription_id = s.id AND p.status != 'failed') AS used FROM billing_subscriptions s ORDER BY s.created_at DESC LIMIT 200").all(),
+    ]);
+    return jsonResponse({
+      ok: true,
+      settings: {
+        enabled: settings.enabled,
+        graceDays: settings.graceDays,
+        plans: settings.plans,
+        gateways: {
+          cashfree: { enabled: settings.gateways.cashfree.enabled, mode: settings.gateways.cashfree.mode, appId: settings.gateways.cashfree.appId, secret: await maskSecret(settings.gateways.cashfree.secretEnc) },
+          paypal: { enabled: settings.gateways.paypal.enabled, mode: settings.gateways.paypal.mode, clientId: settings.gateways.paypal.clientId, secret: await maskSecret(settings.gateways.paypal.secretEnc) },
+        },
+      },
+      webhookUrl: `https://${STATIC_MAIN_ROOT}/api/billing/webhook/cashfree`,
+      returnUrl: `https://${STATIC_MAIN_ROOT}/dashboard/domains/`,
+      orders: (orders.results || []).map((o) => ({ ...publicOrder(o), email: o.email, error: o.error, paymentRef: o.payment_ref, subscriptionId: o.subscription_id, paidAt: o.paid_at })),
+      subscriptions: (subs.results || []).map((s) => ({ id: s.id, email: s.email, plan: s.plan, sitesAllowed: Number(s.sites_allowed), used: Number(s.used || 0), expiresAt: s.expires_at, status: s.status, createdAt: s.created_at })),
+    });
+  }
+
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+
+  if (url.pathname === '/api/admin/billing/settings') {
+    const next = {
+      enabled: Boolean(body.enabled),
+      graceDays: Math.floor(billingNum(body.graceDays, 0, 60, settings.graceDays)),
+      plans: {},
+      gateways: { cashfree: { ...settings.gateways.cashfree }, paypal: { ...settings.gateways.paypal } },
+    };
+    for (const id of Object.keys(BILLING_DEFAULTS.plans)) {
+      const p = body.plans?.[id] || {};
+      const cur = settings.plans[id];
+      const price = (src, dft, max) => ({ 1: billingNum(src?.[1], 0, max, dft[1]), 12: billingNum(src?.[12], 0, max * 12, dft[12]) });
+      next.plans[id] = {
+        enabled: p.enabled === undefined ? cur.enabled : Boolean(p.enabled),
+        name: String(p.name || cur.name).trim().slice(0, 40) || cur.name,
+        sites: Math.floor(billingNum(p.sites, 1, 100, cur.sites)),
+        diskMb: Math.floor(billingNum(p.diskMb, 512, 204800, cur.diskMb)),
+        databases: Math.floor(billingNum(p.databases, 1, 100, cur.databases)),
+        inr: price(p.inr, cur.inr, 100000),
+        usd: price(p.usd, cur.usd, 2000),
+      };
+    }
+    const cf = body.gateways?.cashfree || {};
+    next.gateways.cashfree.enabled = Boolean(cf.enabled);
+    next.gateways.cashfree.mode = cf.mode === 'production' ? 'production' : 'sandbox';
+    if (cf.appId !== undefined) next.gateways.cashfree.appId = String(cf.appId).trim().slice(0, 200);
+    if (cf.clearSecret) next.gateways.cashfree.secretEnc = '';
+    if (String(cf.secret || '').trim()) next.gateways.cashfree.secretEnc = await encryptSecretValue(env, String(cf.secret).trim().slice(0, 500));
+    const pp = body.gateways?.paypal || {};
+    next.gateways.paypal.enabled = Boolean(pp.enabled);
+    next.gateways.paypal.mode = pp.mode === 'live' ? 'live' : 'sandbox';
+    if (pp.clientId !== undefined) next.gateways.paypal.clientId = String(pp.clientId).trim().slice(0, 200);
+    if (pp.clearSecret) next.gateways.paypal.secretEnc = '';
+    if (String(pp.secret || '').trim()) next.gateways.paypal.secretEnc = await encryptSecretValue(env, String(pp.secret).trim().slice(0, 500));
+    await setKvJson(db, BILLING_KV_KEY, next);
+    return jsonResponse({ ok: true });
+  }
+
+  if (url.pathname === '/api/admin/billing/test') {
+    const gateway = String(body.gateway || '');
+    try {
+      if (gateway === 'cashfree') {
+        if (!settings.gateways.cashfree.appId || !settings.gateways.cashfree.secretEnc) return jsonResponse({ ok: false, error: 'Save the App ID and Secret key first.' }, 400);
+        const r = await cashfreeRequest(env, settings, 'GET', '/orders/fhh_connection_test');
+        if (r.status === 401 || r.status === 403) return jsonResponse({ ok: false, error: 'Cashfree rejected the keys (check App ID, Secret key and sandbox/production).' }, 400);
+        return jsonResponse({ ok: true, message: `Cashfree ${settings.gateways.cashfree.mode} keys work.` });
+      }
+      if (gateway === 'paypal') {
+        if (!settings.gateways.paypal.clientId || !settings.gateways.paypal.secretEnc) return jsonResponse({ ok: false, error: 'Save the Client ID and Secret first.' }, 400);
+        await paypalToken(env, settings);
+        return jsonResponse({ ok: true, message: `PayPal ${settings.gateways.paypal.mode} keys work.` });
+      }
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err).slice(0, 200) }, 400);
+    }
+    return jsonResponse({ ok: false, error: 'Unknown gateway.' }, 400);
+  }
+
+  if (url.pathname === '/api/admin/billing/order') {
+    const order = await db.prepare('SELECT * FROM billing_orders WHERE id = ?').bind(String(body.orderId || '')).first();
+    if (!order) return jsonResponse({ ok: false, error: 'Order not found.' }, 404);
+    if (body.action === 'recheck') {
+      const r = await billingCheckAndFulfill(env, settings, order);
+      return jsonResponse({ ok: true, order: publicOrder(r.order) });
+    }
+    if (body.action === 'retry') {
+      if (order.status !== 'needs_attention' || !order.subscription_id || !order.host) return jsonResponse({ ok: false, error: 'Nothing to retry for this order.' }, 400);
+      const sub = await db.prepare('SELECT * FROM billing_subscriptions WHERE id = ?').bind(order.subscription_id).first();
+      try {
+        await billingProvisionSite(env, settings, order.email, order.host, sub);
+        await db.prepare("UPDATE billing_orders SET status = 'fulfilled', error = '', updated_at = ? WHERE id = ?").bind(new Date().toISOString(), order.id).run();
+        return jsonResponse({ ok: true });
+      } catch (err) {
+        await db.prepare('UPDATE billing_orders SET error = ?, updated_at = ? WHERE id = ?').bind(String(err?.message || err).slice(0, 300), new Date().toISOString(), order.id).run();
+        return jsonResponse({ ok: false, error: String(err?.message || err).slice(0, 300) }, 400);
+      }
+    }
+    return jsonResponse({ ok: false, error: 'Unknown action.' }, 400);
+  }
+
+  if (url.pathname === '/api/admin/billing/subscription') {
+    const sub = await db.prepare('SELECT * FROM billing_subscriptions WHERE id = ?').bind(String(body.subscriptionId || '')).first();
+    if (!sub) return jsonResponse({ ok: false, error: 'Subscription not found.' }, 404);
+    const now = new Date().toISOString();
+    if (body.action === 'extend') {
+      const days = Math.floor(billingNum(body.days, 1, 3660, 0));
+      if (!days) return jsonResponse({ ok: false, error: 'Days: 1 to 3660.' }, 400);
+      const base = Date.parse(sub.expires_at) > Date.now() ? Date.parse(sub.expires_at) : Date.now();
+      await db.prepare("UPDATE billing_subscriptions SET expires_at = ?, status = 'active', updated_at = ? WHERE id = ?").bind(new Date(base + days * 86400000).toISOString(), now, sub.id).run();
+      if (sub.status === 'suspended') await billingSetSubscriptionSites(env, sub.id, 'unsuspend');
+      return jsonResponse({ ok: true });
+    }
+    if (body.action === 'suspend' || body.action === 'unsuspend') {
+      await db.prepare('UPDATE billing_subscriptions SET status = ?, updated_at = ? WHERE id = ?').bind(body.action === 'suspend' ? 'suspended' : 'active', now, sub.id).run();
+      await billingSetSubscriptionSites(env, sub.id, body.action);
+      return jsonResponse({ ok: true });
+    }
+    return jsonResponse({ ok: false, error: 'Unknown action.' }, 400);
+  }
+
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** Cron: suspend websites of plans expired longer than the grace days; close abandoned orders. */
+async function runBillingMaintenance(env) {
+  if (!env.DB) return;
+  const db = env.DB;
+  await ensureD1Schema(db);
+  await ensurePhpSchema(db);
+  await ensureBillingSchema(db);
+  const settings = await loadBillingSettings(db);
+  const cutoff = new Date(Date.now() - settings.graceDays * 86400000).toISOString();
+  const expired = await db.prepare("SELECT id FROM billing_subscriptions WHERE status = 'active' AND expires_at < ? LIMIT 20").bind(cutoff).all();
+  for (const s of expired.results || []) {
+    await db.prepare("UPDATE billing_subscriptions SET status = 'suspended', updated_at = ? WHERE id = ? AND status = 'active'").bind(new Date().toISOString(), s.id).run();
+    await billingSetSubscriptionSites(env, s.id, 'suspend');
+  }
+  await db
+    .prepare("UPDATE billing_orders SET status = 'expired', updated_at = ? WHERE status = 'created' AND created_at < ?")
+    .bind(new Date().toISOString(), new Date(Date.now() - 24 * 3600 * 1000).toISOString())
+    .run();
+}
+
 const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -5981,6 +6782,14 @@ const worker = {
     // Blog (server-rendered, SEO), sitemap.xml, ads.txt, AdSense code and the admin blog SEO API.
     const blogResponse = await maybeServeBlog(request, env, url, host);
     if (blogResponse) return blogResponse;
+    // Billing: paid plans (user API, Cashfree webhook) and the admin Payments API (setup host only).
+    if (url.pathname === '/api/billing' || url.pathname.startsWith('/api/billing/')) {
+      return handleBillingApi(request, env, url);
+    }
+    if (url.pathname === '/api/admin/billing' || url.pathname.startsWith('/api/admin/billing/')) {
+      if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+      return handleAdminBillingApi(request, env, url);
+    }
     // New static websites are switched off (new websites are created on the hosting server).
     if (url.pathname === '/api/sites/create' && !STATIC_NEW_SITES_ENABLED) {
       return jsonResponse({ ok: false, error: 'New websites are now created on our hosting server. Please use Create Website.' }, 403);
@@ -6045,6 +6854,11 @@ const worker = {
       return handleAdminNodesApi(request, env, url);
     }
 
+    if (url.pathname === '/api/php/create' && env.DB) {
+      await ensureD1Schema(env.DB);
+      await ensurePhpSchema(env.DB);
+      await ensureBillingSchema(env.DB);
+    }
     if (url.pathname === '/api/php/create' && request.method === 'POST' && !PAID_PLANS_ENABLED) {
       const wanted = await request.clone().json().then((b) => String(b?.plan || 'free')).catch(() => 'free');
       if (wanted !== 'free') return jsonResponse({ ok: false, error: 'Paid plans are coming soon. Please choose the Free plan.' }, 402);
@@ -6127,6 +6941,7 @@ const worker = {
   // Cron trigger (wrangler.jsonc "triggers.crons"): server health alerts.
   async scheduled(event, env, ctx) {
     ctx.waitUntil(runNodeHealthChecks(env).catch(() => undefined));
+    ctx.waitUntil(runBillingMaintenance(env).catch(() => undefined));
   },
 };
 
