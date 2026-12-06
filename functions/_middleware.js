@@ -8135,6 +8135,42 @@ async function handlePhpFileManagerProApi(request, env, url) {
   return jsonResponse({ ok: false, error: 'Not found' }, 404);
 }
 
+// ---------------------------------------------------------------------------
+// Public plans (GET /api/public/plans, no sign-in): the one source for prices and features shown on the website
+// (home page, pricing page, dashboard Plans, Create Website). Paid plans come from Admin → Payments → "Paid plans
+// & prices"; the free plan comes from the server's real free limits. Nothing secret is returned.
+// ---------------------------------------------------------------------------
+const PUBLIC_FREE_DISK_MB = 5120; // the Hestia "free" package quota
+
+async function handlePublicPlansApi(request, env) {
+  if (request.method !== 'GET') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  let settings = { enabled: false, plans: BILLING_DEFAULTS.plans };
+  let paymentsOn = false;
+  if (env.DB) {
+    try {
+      settings = await loadBillingSettings(env.DB);
+      paymentsOn = Boolean(settings.enabled) && BILLING_GATEWAYS.some((id) => billingGatewayReady(settings, id));
+    } catch {
+      // Defaults
+    }
+  }
+  return jsonResponse({
+    ok: true,
+    paymentsOn,
+    free: { sites: phpMaxSites(env), diskMb: PUBLIC_FREE_DISK_MB, databases: PHP_FREE_DATABASES_PER_SITE },
+    plans: Object.entries(settings.plans || {})
+      .filter(([, p]) => p && p.enabled !== false)
+      .map(([id, p]) => ({
+        id,
+        name: String(p.name || id),
+        sites: Number(p.sites),
+        diskMb: Number(p.diskMb),
+        databases: Number(p.databases),
+        prices: { INR: { 1: Number(p.inr?.[1] || 0), 12: Number(p.inr?.[12] || 0) }, USD: { 1: Number(p.usd?.[1] || 0), 12: Number(p.usd?.[12] || 0) } },
+      })),
+  });
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -9432,6 +9468,10 @@ export async function onRequest(context) {
   if (url.pathname === '/api/php/create' && request.method === 'POST' && !PAID_PLANS_ENABLED) {
     const wanted = await request.clone().json().then((b) => String(b?.plan || 'free')).catch(() => 'free');
     if (wanted !== 'free') return jsonResponse({ ok: false, error: 'Paid plans are coming soon. Please choose the Free plan.' }, 402);
+  }
+  // Public plans and prices (as set in Admin → Payments), shown everywhere on the website.
+  if (url.pathname === '/api/public/plans') {
+    return handlePublicPlansApi(request, env);
   }
   if (url.pathname === '/api/php/check') {
     return handlePhpCheckApi(request, env, url);

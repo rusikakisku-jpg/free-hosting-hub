@@ -6,12 +6,17 @@ import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast } from '@/lib/fastData';
 import { WEBSITE_PLANS } from '@/config/websitePlans';
 import { PAYMENTS_ENABLED } from '@/config/features';
+import { formatMoney, freePlanFeatures, paidPlanFeatures, usePublicPlans } from '@/lib/publicPlans';
+
+/** Plans and prices from the admin console, the same as the public website. false = the earlier plan list. */
+const USE_LIVE_PLANS = true;
 
 /**
  * Plans page: plans are chosen for each website (no account-wide subscription). Shows how many free websites are
  * used; each plan button opens the Create Website wizard with that plan.
  */
 export default function PlansPanel() {
+  const publicPlans = usePublicPlans();
   const [usage, setUsage] = useState<{ used: number; max: number } | null>(null);
   // Live prices and the payments switch from the admin console.
   const [billing, setBilling] = useState<{
@@ -65,6 +70,31 @@ export default function PlansPanel() {
     };
   });
 
+  // Same plans, prices and features as the home and pricing pages (Admin → Payments → "Paid plans & prices").
+  const freeDef = WEBSITE_PLANS.find((x) => x.id === 'free')!;
+  const livePlans = [
+    { ...freeDef, price: formatMoney(currency, 0), period: '/ forever', tagline: 'No credit card needed.', features: freePlanFeatures(publicPlans.free), live: true },
+    ...publicPlans.plans.map((lp) => {
+      const fromBilling = billing?.enabled ? billing.plans?.find((x) => x.id === lp.id) : undefined;
+      return {
+        id: lp.id as 'free' | 'starter' | 'pro',
+        name: lp.name,
+        price: formatMoney(currency, Number(lp.prices[currency]?.[1] || 0)),
+        period: '/ month',
+        tagline: (() => {
+          const m = Number(lp.prices[currency]?.[1] || 0);
+          const y = Number(lp.prices[currency]?.[12] || 0);
+          const save = m > 0 && y > 0 ? Math.round((1 - y / (m * 12)) * 100) : 0;
+          return `or ${formatMoney(currency, y)} for 12 months${save > 0 ? ` (save ${save}%)` : ''}`;
+        })(),
+        features: paidPlanFeatures(lp),
+        available: Boolean(fromBilling),
+        live: Boolean(fromBilling),
+      };
+    }),
+  ];
+  const shownPlans = USE_LIVE_PLANS ? livePlans : plans;
+
   return (
     <div className="space-y-6">
       <div>
@@ -89,7 +119,7 @@ export default function PlansPanel() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {plans.map((p) => {
+        {shownPlans.map((p) => {
           const isFree = p.id === 'free';
           const canCreate = isFree ? !freeUsed : paymentsOn && p.live;
           const label = isFree ? (freeUsed ? 'Free limit used' : 'Create free website') : canCreate ? `Create with ${p.name}` : 'Coming soon';

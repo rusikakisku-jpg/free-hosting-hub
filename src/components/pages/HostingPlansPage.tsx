@@ -2,6 +2,7 @@ import React from 'react';
 import Link from 'next/link';
 import { ArrowRight, CheckCircle2, Clock, Crown, Zap } from 'lucide-react';
 import { staticHosting } from '@/config/staticHosting';
+import PlanCards from '@/components/plans/PlanCards';
 
 const { freeSiteDomain, signupHref } = staticHosting;
 
@@ -23,6 +24,9 @@ const plannedFeatures = [
   'Pay monthly or yearly (UPI, cards, PayPal)',
 ];
 
+/** Pricing cards from the admin console (same prices and features as the dashboard). false = the earlier fixed cards. */
+const USE_LIVE_PLANS = true;
+
 export default function HostingPlansPage() {
   return (
     <>
@@ -41,6 +45,15 @@ export default function HostingPlansPage() {
         </div>
       </section>
 
+      {USE_LIVE_PLANS && (
+        <section className="py-16">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+            <PlanCards signupHref={signupHref} />
+            <p className="text-center text-xs text-slate-500">Prices in Indian rupees. Each website has its own plan — there is no account subscription.</p>
+          </div>
+        </section>
+      )}
+      {!USE_LIVE_PLANS && (
       <section className="py-16">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="rounded-3xl border border-indigo-500/40 bg-white dark:bg-slate-900 p-8 shadow-xl shadow-indigo-500/10 flex flex-col gap-6">
@@ -98,6 +111,7 @@ export default function HostingPlansPage() {
           </div>
         </div>
       </section>
+      )}
     </>
   );
 }

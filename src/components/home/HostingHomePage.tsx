@@ -26,12 +26,15 @@ import { FaqAccordion } from '@/components/FaqAccordion';
 import { RevealOnScroll } from '@/components/RevealOnScroll';
 import { staticHosting } from '@/config/staticHosting';
 import { TECH_LOGOS } from '@/components/home/techLogos';
+import PlanCards from '@/components/plans/PlanCards';
 
 /**
  * Premium homepage design for the free STATIC hosting offer.
  * Plan values (domain, limits) come from src/config/staticHosting.ts.
  */
 const { freeSiteDomain: DOMAIN, limits: LIMITS, signupHref: SIGNUP } = staticHosting;
+/** Pricing cards from the admin console (same prices and features as the dashboard). false = the earlier fixed cards. */
+const USE_LIVE_PLANS = true;
 
 const techStack = ['HTML5', 'CSS3', 'JavaScript', 'React', 'Vue', 'Angular', 'Svelte', 'Astro', 'Tailwind CSS', 'Bootstrap', 'Hugo', 'Jekyll'];
 
@@ -579,8 +582,11 @@ export default function HostingHomePage() {
       {/* ============================ PRICING ============================ */}
       <section className="relative py-20 sm:py-28 bg-slate-50 dark:bg-slate-900/40 border-y border-slate-200 dark:border-slate-800 overflow-hidden">
         <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-[30rem] w-[50rem] rounded-full bg-indigo-500/10 blur-[100px] pointer-events-none" aria-hidden="true" />
-        <div className="relative max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
-          <SectionHeading eyebrow="Pricing" title="Simple pricing. Start at $0." text="Start free. Upgrade a website when you need more." />
+        <div className={`relative ${USE_LIVE_PLANS ? 'max-w-6xl' : 'max-w-5xl'} mx-auto px-4 sm:px-6 lg:px-8`}>
+          <SectionHeading eyebrow="Pricing" title={USE_LIVE_PLANS ? 'Simple pricing. Start free.' : 'Simple pricing. Start at $0.'} text="Start free. Upgrade a website when you need more." />
+          {USE_LIVE_PLANS ? (
+            <PlanCards signupHref={SIGNUP} />
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
             <RevealOnScroll>
               <div className="h-full rounded-[1.75rem] p-px bg-gradient-to-b from-indigo-500 via-sky-400 to-cyan-300 shadow-2xl shadow-indigo-500/20">
@@ -648,6 +654,7 @@ export default function HostingHomePage() {
               </div>
             </RevealOnScroll>
           </div>
+          )}
         </div>
       </section>
 

@@ -1428,6 +1428,14 @@ export function AdminDashboard() {
           {/* TAB 4: PROFESSIONAL PLANS & QUOTAS (SYNCED TO MAIN SITE) */}
           {tab === 'plans' && (
             <div className="space-y-4">
+              <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 px-4 py-3 text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Note:</strong> the website now shows plans and prices from <strong>Payments → Paid plans &amp; prices</strong> (Home, Pricing, Dashboard and Create Website). The values on this older page are not shown on the website.
+                </span>
+                <a href="/payments" className="font-bold text-amber-800 dark:text-amber-200 underline">
+                  Open Payments &rarr;
+                </a>
+              </div>
               <div className="rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-slate-700 dark:text-slate-200">
                   Changes saved here update <strong>Home (/)</strong>, <strong>Free Hosting (/free-hosting/)</strong>, and <strong>Premium Hosting (/premium-hosting/)</strong> live.

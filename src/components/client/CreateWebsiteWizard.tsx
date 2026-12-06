@@ -24,6 +24,10 @@ import {
 import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast } from '@/lib/fastData';
 import { WEBSITE_PLANS, WebsitePlan } from '@/config/websitePlans';
+import { freePlanFeatures, paidPlanFeatures, usePublicPlans } from '@/lib/publicPlans';
+
+/** Plan prices and features from the admin console, the same as the public website. false = the earlier fixed list. */
+const USE_LIVE_PLANS = true;
 import { PAYMENTS_ENABLED } from '@/config/features';
 import TurnstileWidget from '@/components/TurnstileWidget';
 import qrcode from 'qrcode-generator';
@@ -161,6 +165,7 @@ function CopyRow({ label, value, secret = false }: { label: string; value: strin
 }
 
 export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => void }) {
+  const publicPlans = usePublicPlans();
   const [info, setInfo] = useState<PhpInfo | null>(null);
   const [step, setStep] = useState(0);
   const [name, setName] = useState('');
@@ -769,7 +774,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
       price: freeDef.price,
       period: freeDef.period,
       tagline: freeDef.tagline,
-      features: freeDef.features,
+      features: USE_LIVE_PLANS ? freePlanFeatures(publicPlans.free) : freeDef.features,
       canPick: freeDef.available && !freeUsed,
       badge: freeUsed ? 'Free limit used' : '',
       diskMb: 5120,
@@ -797,18 +802,33 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
           price: money(currency, Number(bp.prices[currency]?.['1'] || 0)),
           period: 'per month',
           tagline: `${money(currency, Number(bp.prices[currency]?.['12'] || 0))} for 12 months`,
-          features: [
-            `${bp.sites} website${bp.sites > 1 ? 's' : ''} per purchase`,
-            `${Math.round(bp.diskMb / 1024)} GB storage per website`,
-            `${bp.databases} MySQL databases`,
-            'Free SSL (HTTPS)',
-            'File Manager & FTP',
-          ],
+          features: USE_LIVE_PLANS
+            ? paidPlanFeatures({ id: bp.id, name: bp.name, sites: bp.sites, diskMb: bp.diskMb, databases: bp.databases, prices: { INR: { 1: 0, 12: 0 }, USD: { 1: 0, 12: 0 } } })
+            : [
+                `${bp.sites} website${bp.sites > 1 ? 's' : ''} per purchase`,
+                `${Math.round(bp.diskMb / 1024)} GB storage per website`,
+                `${bp.databases} MySQL databases`,
+                'Free SSL (HTTPS)',
+                'File Manager & FTP',
+              ],
           canPick: true,
           badge: '',
           diskMb: bp.diskMb,
         }))
-      : WEBSITE_PLANS.filter((p) => p.id !== 'free').map((p) => ({
+      : USE_LIVE_PLANS
+        ? publicPlans.plans.map((lp) => ({
+            id: lp.id,
+            kind: 'paid' as const,
+            name: lp.name,
+            price: money(currency, Number(lp.prices[currency as 'INR' | 'USD']?.[1] || 0)),
+            period: 'per month',
+            tagline: `or ${money(currency, Number(lp.prices[currency as 'INR' | 'USD']?.[12] || 0))} for 12 months`,
+            features: paidPlanFeatures(lp),
+            canPick: false,
+            badge: 'Coming soon',
+            diskMb: 0,
+          }))
+        : WEBSITE_PLANS.filter((p) => p.id !== 'free').map((p) => ({
           id: p.id,
           kind: 'paid' as const,
           name: p.name,

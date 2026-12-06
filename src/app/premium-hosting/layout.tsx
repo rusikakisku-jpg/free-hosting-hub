@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
-  title: 'Pricing — Free PHP Hosting, Paid Plans from ₹49',
+  title: 'Pricing — Free PHP Hosting & Paid Plans',
   description:
     'Free PHP & MySQL hosting for one website. Starter and Pro plans add more websites, storage and automatic daily backups.',
   openGraph: {
