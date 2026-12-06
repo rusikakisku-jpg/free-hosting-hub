@@ -42,8 +42,14 @@ export default function ContactPage() {
         setFormError(data.error || 'Could not send your message. Please try again.');
         return;
       }
+      // Any other failure: say so instead of showing "Message Received".
+      if (!res.ok) {
+        setFormError(`Could not send your message right now. Please try again later or email ${siteConfig.email.support}.`);
+        return;
+      }
     } catch {
-      // Non-blocking fallback
+      setFormError(`Could not send your message (network error). Please try again or email ${siteConfig.email.support}.`);
+      return;
     }
     setSubmitted(true);
   };

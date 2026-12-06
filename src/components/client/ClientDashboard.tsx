@@ -3343,7 +3343,7 @@ export default function ClientDashboard({
                       <h1 className="text-2xl font-extrabold flex items-center gap-2">
                         Support Center
                         <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
-                          24/7 Live Desk
+                          Ticket support
                         </span>
                       </h1>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">

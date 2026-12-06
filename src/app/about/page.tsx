@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Globe, HeartHandshake, Server, ShieldCheck } from 'lucide-react';
 import { PageHeader } from '@/components/PageHeader';
+import AboutContent from '@/components/legal/AboutContent';
 
 export const metadata: Metadata = {
   title: 'About Us',
@@ -8,7 +9,8 @@ export const metadata: Metadata = {
     'Learn how Free Hosting Hub delivers fast, ad-free web hosting to developers, students, and creators around the world.',
 };
 
-export default function AboutPage() {
+// Earlier version, kept for reference (some of its claims were not accurate).
+function LegacyAboutPage() {
   return (
     <>
       <PageHeader
@@ -58,4 +60,8 @@ export default function AboutPage() {
       </section>
     </>
   );
+}
+
+export default function AboutPage() {
+  return <AboutContent />;
 }
