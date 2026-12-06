@@ -6,6 +6,9 @@ import { Globe, Mail, ShieldCheck } from 'lucide-react';
 import { Logo } from './Logo';
 import { useSiteStore } from '@/lib/siteStore';
 
+/** Badges under the brand text (Free SSL, Zero Forced Ads, support email). false = hidden. */
+const SHOW_FOOTER_BADGES = false;
+
 export function Footer() {
   const { store } = useSiteStore();
 
@@ -22,6 +25,7 @@ export function Footer() {
             <p className="text-xs sm:text-sm text-slate-400 max-w-md leading-relaxed">
               Free Hosting Hub offers free, ad-free PHP &amp; MySQL website hosting with free SSL, backups, custom domains and Cloudflare&apos;s global network.
             </p>
+            {SHOW_FOOTER_BADGES && (
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-semibold text-emerald-400">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -41,6 +45,7 @@ export function Footer() {
                 </Link>
               )}
             </div>
+            )}
           </div>
 
           {/* Hosting */}

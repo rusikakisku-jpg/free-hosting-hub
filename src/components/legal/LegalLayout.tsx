@@ -5,6 +5,9 @@ import { legal, legalPages } from '@/config/legal';
 
 /** Shared layout of the legal pages: header, table of contents, sections and links to the other policies. */
 
+/** Side column with "On this page" and "All policies". false = hidden (content uses the full width). */
+const SHOW_SIDE_NAV = false;
+
 export interface LegalSection {
   id: string;
   title: string;
@@ -46,6 +49,7 @@ export function LegalLayout({
 
       <section className="py-10 sm:py-14">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12">
+          {SHOW_SIDE_NAV && (
           <aside className="lg:col-span-4 xl:col-span-3">
             <div className="lg:sticky lg:top-24 space-y-5">
               <nav aria-label="On this page" className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
@@ -79,8 +83,9 @@ export function LegalLayout({
               </nav>
             </div>
           </aside>
+          )}
 
-          <article className="lg:col-span-8 xl:col-span-9 min-w-0 space-y-10 text-sm sm:text-[15px] text-slate-700 dark:text-slate-300 leading-relaxed [overflow-wrap:anywhere]">
+          <article className={`${SHOW_SIDE_NAV ? 'lg:col-span-8 xl:col-span-9' : 'lg:col-span-12 max-w-4xl'} min-w-0 space-y-10 text-sm sm:text-[15px] text-slate-700 dark:text-slate-300 leading-relaxed [overflow-wrap:anywhere]`}>
             {sections.map((s, i) => (
               <section key={s.id} id={s.id} className="scroll-mt-24 space-y-3">
                 <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
