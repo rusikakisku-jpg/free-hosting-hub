@@ -7683,6 +7683,108 @@ async function runPhpDomainsCleanup(env) {
   }
 }
 
+// ===================== Change the hosting (= FTP) password =====================
+// POST /api/php/ftp-password {siteId, mode: 'generate' | 'custom', password?}
+// The hosting login and the FTP login are the same, so this changes both. The user either gets a new strong random
+// password or sets their own (checked here and again on the node). A security email (without the password) is sent.
+const FTP_PASSWORD_RE = /^[A-Za-z0-9!@#%^*_+=.-]{12,64}$/;
+const FTP_WEAK_PARTS = ['password', 'qwerty', '123456', 'abcdef', 'admin', 'welcome', 'letmein', 'iloveyou', 'freehosting', 'sitelive'];
+
+/** Returns an error message, or '' when the password is strong enough. */
+function ftpPasswordProblem(pw, site) {
+  if (typeof pw !== 'string' || pw.length < 12) return 'Use at least 12 characters.';
+  if (pw.length > 64) return 'Use at most 64 characters.';
+  if (!FTP_PASSWORD_RE.test(pw)) return 'Use only letters, numbers and these symbols: ! @ # % ^ * _ + = . -';
+  if (!/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/[0-9]/.test(pw)) return 'Use upper case and lower case letters and at least one number.';
+  const lower = pw.toLowerCase();
+  if (FTP_WEAK_PARTS.some((w) => lower.includes(w))) return 'This password is too easy to guess.';
+  if (/(.)\1{3,}/.test(pw)) return 'Do not repeat the same character 4 times.';
+  const label = String(site.host || '').split('.')[0].toLowerCase();
+  const user = String(site.hestia_user || '').toLowerCase();
+  if ((label.length >= 4 && lower.includes(label)) || (user && lower.includes(user))) return 'Do not use your website name or username in the password.';
+  return '';
+}
+
+async function handlePhpFtpPasswordApi(request, env) {
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
+  await ensureD1Schema(env.DB);
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  await ensurePhpSchema(db);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
+  }
+  const site = await db.prepare("SELECT * FROM php_sites WHERE id = ? AND email = ? AND status != 'failed'").bind(String(body.siteId || ''), email).first();
+  if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+  if (site.status !== 'active') return jsonResponse({ ok: false, error: 'The website must be active to change its password.' }, 400);
+  const mode = body.mode === 'custom' ? 'custom' : 'generate';
+  let password;
+  if (mode === 'custom') {
+    password = String(body.password ?? '');
+    const problem = ftpPasswordProblem(password, site);
+    if (problem) return jsonResponse({ ok: false, error: problem }, 400);
+    try {
+      if (site.ftp_pass_enc && (await decryptSecretValue(env, site.ftp_pass_enc)) === password) {
+        return jsonResponse({ ok: false, error: 'This is already your current password. Choose a new one.' }, 400);
+      }
+    } catch {
+      // Old password not readable: fine
+    }
+  } else {
+    password = randomPhpPassword(20);
+  }
+  // Rules are checked first (no server work); only real changes count towards the limits.
+  const limited = await enforceRateLimits(db, [
+    { bucket: `php:ftppw:${email}`, limit: 10, windowSeconds: 3600 },
+    { bucket: `php:ftppw:site:${site.id}`, limit: 20, windowSeconds: 86400 },
+  ]);
+  if (limited) return limited;
+  const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(site.node_id).first();
+  if (!node) return jsonResponse({ ok: false, error: 'Hosting server not found.' }, 404);
+  try {
+    await nodeApiCall(env, node, 'set_ftp_password', { user: site.hestia_user, domain: site.host, password, ...(site.ftp_user ? { ftpUser: site.ftp_user } : {}) });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+  }
+  const now = new Date().toISOString();
+  await db.prepare('UPDATE php_sites SET ftp_pass_enc = ?, updated_at = ? WHERE id = ?').bind(await encryptSecretValue(env, password), now, site.id).run();
+  // Security notice (never contains the password).
+  if (hasEmailProvider(env)) {
+    try {
+      const settings = (await getKvJson(db, 'site_settings').catch(() => null)) || {};
+      const cf = request.cf || {};
+      const where = [cf.city, cf.country].filter(Boolean).join(', ') || 'unknown location';
+      const ip = getClientIp(request);
+      const e = escapeHtml;
+      const username = site.ftp_user || `${site.hestia_user}_ftp`;
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"></head>
+<body bgcolor="#eef2f7" style="margin:0;background:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef2f7"><tr><td align="center" style="padding:24px 10px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px">
+<tr><td style="padding:0 6px 12px;font-size:16px;font-weight:800">Free Hosting Hub</td></tr>
+<tr><td bgcolor="#ffffff" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:18px;overflow:hidden">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td bgcolor="#3730a3" style="background:#3730a3;padding:22px 26px;color:#ffffff;font-size:21px;line-height:27px;font-weight:800">Your hosting password was changed</td></tr>
+<tr><td style="padding:22px 26px;font-size:15px;line-height:23px;color:#1e293b">
+<p style="margin:0 0 12px">The hosting / FTP password of <b>${e(site.host)}</b> (username <b style="font-family:Consolas,Menlo,monospace">${e(username)}</b>) was just changed${mode === 'generate' ? ' to a new random password' : ''}.</p>
+<p style="margin:0 0 12px;color:#475569;font-size:13px">Time: ${e(new Date().toUTCString())} · From: ${e(where)} (IP ${e(ip)})</p>
+<p style="margin:0 0 12px">Update the password in your FTP app (for example FileZilla). The new password is shown in your dashboard → Hosting Accounts → FTP Login.</p>
+<p style="margin:0;padding:12px 14px;background:#fef2f2;border:1px solid #fecaca;border-radius:12px;color:#7f1d1d;font-size:14px"><b>Was this not you?</b> Sign in now, change your account password and generate a new hosting password.</p>
+<p style="margin:18px 0 0"><a href="https://${STATIC_MAIN_ROOT}/dashboard/hosting/" style="display:inline-block;background:#4338ca;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:10px">Open dashboard</a></p>
+</td></tr></table></td></tr></table></td></tr></table></body></html>`;
+      const text = `The hosting / FTP password of ${site.host} (username ${username}) was changed on ${new Date().toUTCString()} from ${where} (IP ${ip}). If this was not you, sign in and change your passwords: https://${STATIC_MAIN_ROOT}/dashboard/hosting/`;
+      await sendTransactionalEmail(env, settings, { to: email, toName: email.split('@')[0], subject: `Security: hosting password changed for ${site.host}`, html, text });
+    } catch {
+      // Email is optional
+    }
+  }
+  return jsonResponse({ ok: true, ftpPassword: password, message: 'Password changed. The old password no longer works.' });
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -8991,6 +9093,10 @@ const worker = {
       return handleStaticFileReadApi(request, env, url);
     }
 
+    // Change the hosting (= FTP) password: generate or choose (own websites only).
+    if (url.pathname === '/api/php/ftp-password') {
+      return handlePhpFtpPasswordApi(request, env);
+    }
     // Website backups and custom domains of PHP websites (own websites only).
     if (/^\/api\/php\/(backups\/(list|create|restore|delete|download)|domains\/(list|add|check|remove))$/.test(url.pathname)) {
       return handlePhpBackupsDomainsApi(request, env, url);

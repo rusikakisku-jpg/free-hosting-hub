@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { goToDashboardSection } from '@/lib/dashboardNav';
 import PhpDomainsPanel from '@/components/client/PhpDomainsPanel';
+import FtpPasswordChanger from '@/components/client/FtpPasswordChanger';
 import { Archive as BackupsIcon } from 'lucide-react';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 
@@ -474,6 +475,14 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
                     <p className="text-sm text-slate-500 flex items-center gap-2">
                       <Loader2 className="w-4 h-4 animate-spin" /> Loading…
                     </p>
+                  )}
+                  {login && isPhp && (
+                    <FtpPasswordChanger
+                      siteId={site.id}
+                      siteHost={site.host}
+                      username={login.user}
+                      onChanged={(password) => setFtp((prev) => ({ ...prev, [site.id]: { ...prev[site.id], password } }))}
+                    />
                   )}
                 </div>
               )}
