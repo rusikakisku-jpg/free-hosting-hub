@@ -118,6 +118,21 @@ export function Footer() {
                 </Link>
               </li>
               <li>
+                <Link href="/refund-policy/" className="inline-block py-0.5 hover:text-white transition">
+                  Refund Policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/cookie-policy/" className="inline-block py-0.5 hover:text-white transition">
+                  Cookie Policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/copyright/" className="inline-block py-0.5 hover:text-white transition">
+                  Copyright
+                </Link>
+              </li>
+              <li>
                 <Link href="/abuse/" className="inline-block py-0.5 hover:text-white transition">
                   Report Abuse
                 </Link>

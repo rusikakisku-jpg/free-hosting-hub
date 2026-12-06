@@ -1,3 +1,4 @@
+import AcceptableUseContent from '@/components/legal/AcceptableUseContent';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ShieldAlert } from 'lucide-react';
@@ -8,7 +9,8 @@ export const metadata: Metadata = {
   description: 'Acceptable Use Policy and instructions to report phishing, malware, or copyright abuse on Free Hosting Hub.',
 };
 
-export default function AbusePage() {
+// Earlier version, kept for reference.
+function LegacyAbusePage() {
   return (
     <section className="py-14 sm:py-20">
       <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
@@ -52,4 +54,8 @@ export default function AbusePage() {
       </div>
     </section>
   );
+}
+
+export default function AbusePage() {
+  return <AcceptableUseContent />;
 }

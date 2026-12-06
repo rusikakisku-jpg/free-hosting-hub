@@ -1,3 +1,4 @@
+import TermsContent from '@/components/legal/TermsContent';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 
@@ -6,7 +7,8 @@ export const metadata: Metadata = {
   description: 'Terms of Service governing the use of Free Hosting Hub web hosting and services.',
 };
 
-export default function TermsPage() {
+// Earlier version, kept for reference.
+function LegacyTermsPage() {
   return (
     <section className="py-14 sm:py-20">
       <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
@@ -55,4 +57,8 @@ export default function TermsPage() {
       </div>
     </section>
   );
+}
+
+export default function TermsPage() {
+  return <TermsContent />;
 }

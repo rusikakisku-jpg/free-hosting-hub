@@ -1,3 +1,4 @@
+import PrivacyContent from '@/components/legal/PrivacyContent';
 import type { Metadata } from 'next';
 import { siteConfig } from '@/config/site';
 
@@ -6,7 +7,8 @@ export const metadata: Metadata = {
   description: 'How Free Hosting Hub collects, protects, and handles account and telemetry data.',
 };
 
-export default function PrivacyPage() {
+// Earlier version, kept for reference.
+function LegacyPrivacyPage() {
   return (
     <section className="py-14 sm:py-20">
       <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
@@ -42,4 +44,8 @@ export default function PrivacyPage() {
       </div>
     </section>
   );
+}
+
+export default function PrivacyPage() {
+  return <PrivacyContent />;
 }
