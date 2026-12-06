@@ -4,21 +4,22 @@ import { ArrowRight, CheckCircle2, Database, Globe, HardDrive, Lock, ShieldCheck
 import { freePlanSpecs } from '@/data/hosting';
 import { DomainCheckerWidget } from '@/components/DomainCheckerWidget';
 import FreeStaticHostingPage from '@/components/pages/FreeStaticHostingPage';
+import FreePhpHostingPage from '@/components/pages/FreePhpHostingPage';
 
 export const metadata: Metadata = {
-  title: 'Free Static Website Hosting — Free SSL, Custom Domains & No Ads',
+  title: 'Free PHP & MySQL Hosting — 5 GB, Free SSL, Backups & No Ads',
   description:
-    'Host your HTML, CSS and JavaScript website for free: upload files, a folder or a ZIP, get a free subdomain with HTTPS and connect your own domain. No ads.',
+    'Free PHP 8.3 and MySQL hosting: 5 GB SSD, File Manager, FTP, phpMyAdmin, backups, free SSL, a free subdomain and your own domain. No ads.',
   openGraph: {
     type: 'website',
     siteName: 'Free Hosting Hub',
-    title: 'Free Static Website Hosting — Free Hosting Hub',
-    description: 'Upload your HTML, CSS and JavaScript website and go live for free with HTTPS and your own domain. No ads.',
+    title: 'Free PHP & MySQL Hosting — Free Hosting Hub',
+    description: 'PHP 8.3, MySQL, 5 GB SSD, backups and free SSL for your website. No ads.',
   },
   twitter: {
     card: 'summary',
-    title: 'Free Static Website Hosting — Free Hosting Hub',
-    description: 'Upload your HTML, CSS and JavaScript website and go live for free with HTTPS and your own domain. No ads.',
+    title: 'Free PHP & MySQL Hosting — Free Hosting Hub',
+    description: 'PHP 8.3, MySQL, 5 GB SSD, backups and free SSL for your website. No ads.',
   },
 };
 
@@ -118,4 +119,6 @@ function LegacyFreeHostingPage() {
 
 void LegacyFreeHostingPage;
 
-export default FreeStaticHostingPage;
+// The static-only page (FreeStaticHostingPage) is kept for easy rollback.
+void FreeStaticHostingPage;
+export default FreePhpHostingPage;

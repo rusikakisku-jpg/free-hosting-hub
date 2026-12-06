@@ -1,19 +1,19 @@
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
-  title: 'Pricing — Free Static Hosting, Premium Coming Soon',
+  title: 'Pricing — Free PHP Hosting, Paid Plans from ₹49',
   description:
-    'Free static website hosting with free SSL and custom domains. Premium plans with more websites and storage are coming soon.',
+    'Free PHP & MySQL hosting for one website. Starter and Pro plans add more websites, storage and automatic daily backups.',
   openGraph: {
     type: 'website',
     siteName: 'Free Hosting Hub',
     title: 'Pricing — Free Hosting Hub',
-    description: 'Free static website hosting today. Premium plans with more websites and storage are coming soon.',
+    description: 'Free PHP & MySQL hosting. Paid plans with more websites, storage and daily backups.',
   },
   twitter: {
     card: 'summary',
     title: 'Pricing — Free Hosting Hub',
-    description: 'Free static website hosting today. Premium plans with more websites and storage are coming soon.',
+    description: 'Free PHP & MySQL hosting. Paid plans with more websites, storage and daily backups.',
   },
 };
 

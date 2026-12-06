@@ -25,7 +25,7 @@ export default function AboutPage() {
             {
               icon: Server,
               title: 'Clustered Cloud Reliability',
-              desc: 'Our hosting infrastructure distributes web traffic, MySQL databases, and Anycast DNS across resilient server clusters for consistent 99.9% uptime.',
+              desc: 'Websites run on our own Linux hosting server with PHP 8.3 and MySQL, monitored around the clock, and are delivered through Cloudflare\'s global network with DDoS protection.',
             },
             {
               icon: HeartHandshake,

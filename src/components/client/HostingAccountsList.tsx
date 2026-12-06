@@ -23,6 +23,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { goToDashboardSection } from '@/lib/dashboardNav';
+import PhpDomainsPanel from '@/components/client/PhpDomainsPanel';
+import { Archive as BackupsIcon } from 'lucide-react';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
 
 /**
@@ -146,6 +148,8 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState('');
   const [open, setOpen] = useState<{ id: string; panel: 'ftp' | 'domains' } | null>(null);
+  // Custom domains of PHP websites (own panel).
+  const [phpDomainsOpen, setPhpDomainsOpen] = useState<string | null>(null);
   const [ftp, setFtp] = useState<Record<string, { host: string; user: string; password: string }>>({});
   const [usage, setUsage] = useState<Record<string, { used: number; quota: number }>>({});
   const [domainInput, setDomainInput] = useState('');
@@ -420,6 +424,21 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
                       <Link2 className="w-3.5 h-3.5" /> Domains
                     </button>
                   )}
+                  {isPhp && (
+                    <button
+                      type="button"
+                      disabled={!active}
+                      onClick={() => setPhpDomainsOpen(phpDomainsOpen === site.id ? null : site.id)}
+                      className={`${actionBtn} ${phpDomainsOpen === site.id ? 'border-indigo-400 text-indigo-600 dark:text-indigo-400' : ''}`}
+                    >
+                      <Link2 className="w-3.5 h-3.5" /> Domains
+                    </button>
+                  )}
+                  {isPhp && (
+                    <button type="button" onClick={() => goToDashboardSection('backups', `?site=${encodeURIComponent(site.host)}`)} className={actionBtn}>
+                      <BackupsIcon className="w-3.5 h-3.5" /> Backups
+                    </button>
+                  )}
                   {paid && renewDue && (
                     <button
                       type="button"
@@ -535,6 +554,8 @@ export default function HostingAccountsList({ onCountChange }: { onCountChange?:
                   })}
                 </div>
               )}
+
+              {isPhp && phpDomainsOpen === site.id && <PhpDomainsPanel siteId={site.id} siteHost={site.host} />}
             </li>
           );
         })}

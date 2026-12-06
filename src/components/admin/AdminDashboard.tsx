@@ -49,6 +49,8 @@ import AdminLoginHistoryPanel, { AdminLoginHistoryIcon } from './AdminLoginHisto
 import AdminMalwarePanel, { AdminMalwareIcon } from './AdminMalwarePanel';
 import AdminTrafficPanel, { AdminTrafficIcon } from './AdminTrafficPanel';
 import AdminActivityPanel, { AdminActivityIcon } from './AdminActivityPanel';
+import AdminBackupsPanel, { AdminBackupsIcon } from './AdminBackupsPanel';
+import AdminOverviewPanel from './AdminOverviewPanel';
 import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -145,6 +147,9 @@ const ADMIN_LOGINS_TAB = 'loginHistory' as string as AdminTab;
 const ADMIN_MALWARE_TAB = 'malwareScanner' as string as AdminTab;
 const ADMIN_TRAFFIC_TAB = 'websiteTraffic' as string as AdminTab;
 const ADMIN_ACTIVITY_TAB = 'userActivity' as string as AdminTab;
+const ADMIN_BACKUPS_TAB = 'websiteBackups' as string as AdminTab;
+/** The old Overview used sample charts; AdminOverviewPanel shows real numbers. */
+const SHOW_LEGACY_ADMIN_OVERVIEW = false;
 
 /** Readable URL for each admin section on the setup host: /<slug> (Overview = plain /). */
 const ADMIN_TAB_SLUGS: Record<string, string> = {
@@ -160,6 +165,7 @@ const ADMIN_TAB_SLUGS: Record<string, string> = {
   malwareScanner: 'malware-scanner',
   websiteTraffic: 'website-traffic',
   userActivity: 'user-activity',
+  websiteBackups: 'backups',
   domains: 'domains',
   plans: 'plans',
   tickets: 'support',
@@ -600,6 +606,7 @@ export function AdminDashboard() {
         { id: ADMIN_STATIC_SITES_TAB, label: 'Static Websites', icon: AdminStaticSitesIcon },
         { id: ADMIN_SERVERS_TAB, label: 'Servers', icon: AdminServersIcon },
         { id: ADMIN_MALWARE_TAB, label: 'Malware Scanner', icon: AdminMalwareIcon },
+        { id: ADMIN_BACKUPS_TAB, label: 'Backups', icon: AdminBackupsIcon },
         { id: ADMIN_PHP_TAB, label: 'PHP Websites', icon: AdminPhpSitesIcon },
         { id: ADMIN_PAYMENTS_TAB, label: 'Payment Methods', icon: AdminPaymentsIcon },
         { id: ADMIN_ORDERS_TAB, label: 'Orders & Subscriptions', icon: AdminOrdersIcon },
@@ -974,7 +981,9 @@ export function AdminDashboard() {
           )}
 
           {/* TAB 1: OVERVIEW (BEST GRAPHIC UI) */}
-          {tab === 'overview' && (
+          {tab === 'overview' && !SHOW_LEGACY_ADMIN_OVERVIEW && <AdminOverviewPanel onGo={(slug) => setTab(ADMIN_TAB_FROM_SLUG[slug] || 'overview')} />}
+          {tab === ADMIN_BACKUPS_TAB && <AdminBackupsPanel onNotify={notify} />}
+          {tab === 'overview' && SHOW_LEGACY_ADMIN_OVERVIEW && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 {[

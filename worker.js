@@ -2795,6 +2795,7 @@ async function handleAdminApi(request, env, url) {
       env.DB.prepare('SELECT id, name, email, domain, plan, status, provider, avatar_url, created_at FROM auth_users ORDER BY created_at DESC').all(),
     ]);
 
+    const fhhUsage = await adminUsersUsageMaps(env);
     const registeredSignups = (authUsersResult.results || []).map((u) => ({
       id: u.id,
       name: u.name,
@@ -2802,9 +2803,9 @@ async function handleAdminApi(request, env, url) {
       domain: '',
       plan: u.plan || 'Free Forever',
       status: u.status || 'active',
-      diskUsedMb: 0,
+      diskUsedMb: Math.round(fhhUsage.disk.get(String(u.email || '').toLowerCase()) || 0),
       diskQuotaMb: 5120,
-      bandwidthGb: 0,
+      bandwidthGb: Math.round(((fhhUsage.traffic.get(String(u.email || '').toLowerCase()) || 0) / 1e9) * 100) / 100,
       country: 'Global',
       joinedAt: String(u.created_at || '').slice(0, 10),
       registeredAt: String(u.created_at || ''),
@@ -4634,6 +4635,7 @@ ADMIN_CLEAN_SECTIONS.add('login-history');
 ADMIN_CLEAN_SECTIONS.add('malware-scanner');
 ADMIN_CLEAN_SECTIONS.add('website-traffic');
 ADMIN_CLEAN_SECTIONS.add('user-activity');
+ADMIN_CLEAN_SECTIONS.add('backups');
 const DASHBOARD_CLEAN_SECTIONS = new Set(['hosting', 'domains', 'apps', 'databases', 'file-manager', 'email', 'cron-jobs', 'backups', 'support', 'plans', 'profile', 'security']);
 DASHBOARD_CLEAN_SECTIONS.add('login-history');
 DASHBOARD_CLEAN_SECTIONS.add('statistics');
@@ -7246,6 +7248,441 @@ async function fetchWithTrafficAndActivity(originalFetch, self, request, env, ct
   return response;
 }
 
+// ===================== Website backups, custom domains for PHP websites, real overview data =====================
+// Backups: the hosting node keeps them (/backup/fhh/<user>, helper fhh-backup.py): files of public_html + every MySQL
+// database. Free accounts: manual backups, newest 2 kept. Paid accounts: automatic daily backups (7 kept) + 3 manual.
+// Downloads use a link signed with the node's API secret (valid 10 minutes) and go straight from the node.
+// Custom domains: Cloudflare for SaaS custom hostname (custom origin = the website's own *.sitelive365.com host) +
+// the domain as a web alias on the node. Only with CF_SAAS_ZONE_ID + CF_SAAS_API_TOKEN configured.
+const PHP_MAX_CUSTOM_DOMAINS_PER_SITE = 1; // Hestia package WEB_ALIASES = 1
+let phpDomainsReady = false;
+
+async function ensurePhpDomainsTable(db) {
+  if (phpDomainsReady) return;
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS php_site_domains (hostname TEXT PRIMARY KEY, site_id TEXT NOT NULL, site_host TEXT NOT NULL, email TEXT NOT NULL, cf_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', verification_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_php_site_domains_site ON php_site_domains (site_id)'),
+  ]);
+  phpDomainsReady = true;
+}
+
+function publicPhpDomain(row) {
+  let v = {};
+  try {
+    v = JSON.parse(row.verification_json || '{}') || {};
+  } catch {
+    v = {};
+  }
+  return {
+    hostname: row.hostname,
+    siteId: row.site_id,
+    siteHost: row.site_host,
+    status: row.status,
+    cnameName: row.hostname,
+    cnameTarget: row.site_host,
+    ownershipTxtName: v.ownershipTxtName || '',
+    ownershipTxtValue: v.ownershipTxtValue || '',
+    sslStatus: v.sslStatus || '',
+    hostnameStatus: v.hostnameStatus || '',
+    errors: Array.isArray(v.errors) ? v.errors : [],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** Signed one-time-ish download link (10 minutes) served directly by the node. */
+async function backupDownloadUrl(env, node, user, id) {
+  const secret = await decryptSecretValue(env, node.api_secret_enc);
+  if (!node.api_url || !secret) throw new Error('This server is not connected.');
+  const exp = String(Math.floor(Date.now() / 1000) + 600);
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`dl|${user}|${id}|${exp}`))));
+  const origin = new URL(node.api_url).origin;
+  return `${origin}/_fhh/dl?u=${encodeURIComponent(user)}&id=${encodeURIComponent(id)}&exp=${exp}&sig=${sig}`;
+}
+
+/** Shared backup actions for one website row (used by the user API and the admin API). */
+async function backupAction(env, site, node, action, body) {
+  if (action === 'list') {
+    const r = await nodeApiCall(env, node, 'backup_list', { user: site.hestia_user });
+    return { ok: true, site: { id: site.id, host: site.host, plan: site.plan || 'free' }, ...r };
+  }
+  if (action === 'create') {
+    await nodeApiCall(env, node, 'backup_create', { user: site.hestia_user });
+    return { ok: true, message: 'Backup started. It appears in the list in a minute.' };
+  }
+  const id = String(body.id || '');
+  if (!/^[0-9]{8}-[0-9]{6}$/.test(id)) return { ok: false, status: 400, error: 'Invalid backup.' };
+  if (action === 'restore') {
+    const what = String(body.what || '');
+    if (!['files', 'databases', 'all'].includes(what)) return { ok: false, status: 400, error: 'Choose what to restore.' };
+    await nodeApiCall(env, node, 'backup_restore', { user: site.hestia_user, id, what });
+    return { ok: true, message: 'Restore started. Your website is put back to this backup in a minute.' };
+  }
+  if (action === 'delete') {
+    await nodeApiCall(env, node, 'backup_delete', { user: site.hestia_user, id });
+    return { ok: true, message: 'Backup deleted.' };
+  }
+  if (action === 'download') {
+    return { ok: true, url: await backupDownloadUrl(env, node, site.hestia_user, id) };
+  }
+  return { ok: false, status: 404, error: 'Not found' };
+}
+
+/** User: /api/php/backups/{list,create,restore,delete,download}  ·  /api/php/domains/{list,add,check,remove} */
+async function handlePhpBackupsDomainsApi(request, env, url) {
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
+  await ensureD1Schema(env.DB);
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  await ensurePhpSchema(db);
+  await ensureBillingSchema(db);
+  await ensurePhpDomainsTable(db);
+  let body = {};
+  if (request.method === 'POST') {
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
+    }
+  } else if (request.method !== 'GET') {
+    return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  }
+  const siteId = String(body.siteId || url.searchParams.get('siteId') || '');
+  const [, , , group, action] = url.pathname.split('/'); // '', 'api', 'php', <group>, <action>
+  const writeAction = action !== 'list';
+  if (writeAction && request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+
+  if (group === 'domains' && (action === 'check' || action === 'remove')) {
+    const hostname = String(body.hostname || '').trim().toLowerCase();
+    const row = await db.prepare('SELECT * FROM php_site_domains WHERE hostname = ? AND email = ?').bind(hostname, email).first();
+    if (!row) return jsonResponse({ ok: false, error: 'Domain not found.' }, 404);
+    const site = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(row.site_id).first();
+    const node = site ? await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(site.node_id).first() : null;
+    if (action === 'remove') {
+      if (row.cf_id && staticCustomDomainsEnabled(env)) {
+        await cfSaasRequest(env, 'DELETE', `/${encodeURIComponent(row.cf_id)}`).catch(() => undefined);
+      }
+      if (site && node) await nodeApiCall(env, node, 'domain_alias', { user: site.hestia_user, domain: site.host, alias: hostname, action: 'remove' }).catch(() => undefined);
+      await db.prepare('DELETE FROM php_site_domains WHERE hostname = ?').bind(hostname).run();
+      return jsonResponse({ ok: true, message: `${hostname} was removed.` });
+    }
+    if (!staticCustomDomainsEnabled(env)) return jsonResponse({ ok: false, error: 'Custom domains are not available yet.' }, 503);
+    const limited = await enforceRateLimits(db, [{ bucket: `php:domaincheck:${email}`, limit: 120, windowSeconds: 3600 }]);
+    if (limited) return limited;
+    try {
+      const result = await cfSaasRequest(env, 'GET', `/${encodeURIComponent(row.cf_id)}`);
+      const verification = staticVerificationFromCf(result, env);
+      const status = verification.hostnameStatus === 'active' && verification.sslStatus === 'active' ? 'active' : 'pending';
+      await db.prepare('UPDATE php_site_domains SET status = ?, verification_json = ?, updated_at = ? WHERE hostname = ?').bind(status, JSON.stringify(verification), new Date().toISOString(), hostname).run();
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+    return jsonResponse({ ok: true, domain: publicPhpDomain(await db.prepare('SELECT * FROM php_site_domains WHERE hostname = ?').bind(hostname).first()) });
+  }
+
+  const site = await db.prepare("SELECT * FROM php_sites WHERE id = ? AND email = ? AND status != 'failed'").bind(siteId, email).first();
+  if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+  const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(site.node_id).first();
+  if (!node) return jsonResponse({ ok: false, error: 'Hosting server not found.' }, 404);
+
+  if (group === 'backups') {
+    if (writeAction) {
+      const rules = { create: [{ bucket: `php:backup:${email}`, limit: 6, windowSeconds: 86400 }], restore: [{ bucket: `php:restore:${email}`, limit: 10, windowSeconds: 86400 }] };
+      const limited = await enforceRateLimits(db, rules[action] || [{ bucket: `php:backupact:${email}`, limit: 60, windowSeconds: 3600 }]);
+      if (limited) return limited;
+    }
+    try {
+      const out = await backupAction(env, site, node, action, body);
+      return jsonResponse(out, out.status || (out.ok ? 200 : 400));
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+  }
+
+  if (group === 'domains') {
+    const enabled = staticCustomDomainsEnabled(env);
+    if (action === 'list') {
+      const rows = (await db.prepare('SELECT * FROM php_site_domains WHERE site_id = ? ORDER BY created_at').bind(site.id).all()).results || [];
+      return jsonResponse({ ok: true, enabled, maxPerSite: PHP_MAX_CUSTOM_DOMAINS_PER_SITE, siteHost: site.host, domains: rows.map(publicPhpDomain) });
+    }
+    if (action === 'add') {
+      if (!enabled) return jsonResponse({ ok: false, error: 'Custom domains are not available yet.' }, 503);
+      if (site.status !== 'active') return jsonResponse({ ok: false, error: 'The website must be active to connect a domain.' }, 400);
+      const limited = await enforceRateLimits(db, [{ bucket: `php:domainadd:${email}`, limit: 20, windowSeconds: 86400 }]);
+      if (limited) return limited;
+      const hostname = String(body.domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
+      if (!/^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(hostname)) {
+        return jsonResponse({ ok: false, error: 'Please enter a valid domain, e.g. www.mybrand.com' }, 400);
+      }
+      const ownDomains = [STATIC_MAIN_ROOT, ...staticSiteDomains(env)];
+      if (ownDomains.some((d) => hostname === d || hostname.endsWith(`.${d}`)) || hostname.endsWith('.fhhubs.com')) {
+        return jsonResponse({ ok: false, error: 'This domain cannot be used.' }, 400);
+      }
+      const count = await db.prepare('SELECT COUNT(*) AS n FROM php_site_domains WHERE site_id = ?').bind(site.id).first();
+      if (Number(count?.n || 0) >= PHP_MAX_CUSTOM_DOMAINS_PER_SITE) {
+        return jsonResponse({ ok: false, error: `You can connect up to ${PHP_MAX_CUSTOM_DOMAINS_PER_SITE} domains to one website.` }, 400);
+      }
+      try {
+        await ensureStaticSchema(db);
+        if (await db.prepare('SELECT hostname FROM static_site_domains WHERE hostname = ?').bind(hostname).first()) {
+          return jsonResponse({ ok: false, error: 'This domain is already connected to a website.' }, 409);
+        }
+      } catch {
+        // No static websites table
+      }
+      const nowIso = new Date().toISOString();
+      try {
+        await db
+          .prepare("INSERT INTO php_site_domains (hostname, site_id, site_host, email, cf_id, status, verification_json, created_at, updated_at) VALUES (?, ?, ?, ?, '', 'pending', '{}', ?, ?)")
+          .bind(hostname, site.id, site.host, email, nowIso, nowIso)
+          .run();
+      } catch (err) {
+        if (/UNIQUE/i.test(String(err?.message || err))) return jsonResponse({ ok: false, error: 'This domain is already connected to a website.' }, 409);
+        throw err;
+      }
+      let cfId = '';
+      try {
+        await nodeApiCall(env, node, 'domain_alias', { user: site.hestia_user, domain: site.host, alias: hostname, action: 'add' });
+        const result = await cfSaasRequest(env, 'POST', '', {
+          hostname,
+          custom_origin_server: site.host,
+          ssl: { method: 'http', type: 'dv', settings: { min_tls_version: '1.2' } },
+        });
+        cfId = String(result.id || '');
+        const verification = staticVerificationFromCf(result, env);
+        const status = verification.hostnameStatus === 'active' && verification.sslStatus === 'active' ? 'active' : 'pending';
+        await db.prepare('UPDATE php_site_domains SET cf_id = ?, status = ?, verification_json = ?, updated_at = ? WHERE hostname = ?').bind(cfId, status, JSON.stringify(verification), new Date().toISOString(), hostname).run();
+      } catch (err) {
+        if (cfId) await cfSaasRequest(env, 'DELETE', `/${encodeURIComponent(cfId)}`).catch(() => undefined);
+        await nodeApiCall(env, node, 'domain_alias', { user: site.hestia_user, domain: site.host, alias: hostname, action: 'remove' }).catch(() => undefined);
+        await db.prepare('DELETE FROM php_site_domains WHERE hostname = ?').bind(hostname).run();
+        return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+      }
+      return jsonResponse({ ok: true, domain: publicPhpDomain(await db.prepare('SELECT * FROM php_site_domains WHERE hostname = ?').bind(hostname).first()) });
+    }
+  }
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** Admin: GET /api/admin/backups (all websites), /api/admin/backups/{list,create,restore,delete,download}, GET /api/admin/overview */
+async function handleAdminBackupsOverviewApi(request, env, url) {
+  if (!(await verifyAdminCookie(request, env))) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  if (!db) return jsonResponse({ ok: false, error: 'Database is not connected.' }, 503);
+  await ensureD1Schema(db);
+  await ensureNodesSchema(db);
+  await ensurePhpSchema(db);
+  await ensureBillingSchema(db);
+  await ensurePhpDomainsTable(db);
+
+  if (url.pathname === '/api/admin/overview' && request.method === 'GET') {
+    return jsonResponse(await adminOverviewData(env, db));
+  }
+
+  if (url.pathname === '/api/admin/backups' && request.method === 'GET') {
+    const sites = (await db.prepare("SELECT id, host, email, hestia_user, node_id, plan, status FROM php_sites WHERE status != 'failed' ORDER BY host").all()).results || [];
+    const nodes = (await db.prepare("SELECT * FROM nodes WHERE api_url != '' AND api_secret_enc != ''").all()).results || [];
+    const byUser = new Map();
+    const errors = [];
+    for (const node of nodes) {
+      try {
+        const r = await nodeApiCall(env, node, 'backup_overview', {});
+        for (const [u, v] of Object.entries(r.accounts || {})) byUser.set(`${node.id}:${u}`, v);
+      } catch (err) {
+        errors.push(`${node.name}: ${String(err?.message || err)}`);
+      }
+    }
+    return jsonResponse({
+      ok: true,
+      errors,
+      sites: sites.map((s) => {
+        const b = byUser.get(`${s.node_id}:${s.hestia_user}`) || {};
+        return { id: s.id, host: s.host, email: s.email, plan: s.plan || 'free', status: s.status, automatic: (s.plan || 'free') !== 'free', count: Number(b.count || 0), lastAt: b.lastAt || '', totalSize: Number(b.totalSize || 0), running: Boolean(b.running), lastFailed: Boolean(b.lastFailed) };
+      }),
+    });
+  }
+
+  const m = url.pathname.match(/^\/api\/admin\/backups\/(list|create|restore|delete|download)$/);
+  if (m) {
+    let body = {};
+    if (request.method === 'POST') {
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
+      }
+    } else if (m[1] !== 'list') {
+      return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+    }
+    const site = await db.prepare('SELECT * FROM php_sites WHERE id = ?').bind(String(body.siteId || url.searchParams.get('siteId') || '')).first();
+    if (!site) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+    const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(site.node_id).first();
+    if (!node) return jsonResponse({ ok: false, error: 'Hosting server not found.' }, 404);
+    try {
+      const out = await backupAction(env, site, node, m[1], body);
+      return jsonResponse(out, out.status || (out.ok ? 200 : 400));
+    } catch (err) {
+      return jsonResponse({ ok: false, error: String(err?.message || err) }, 502);
+    }
+  }
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+/** Real numbers for the admin overview (replaces the old sample charts). */
+async function adminOverviewData(env, db) {
+  const nowIso = new Date().toISOString();
+  const days = 30;
+  const since = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
+  const dayKeys = [];
+  for (let i = days - 1; i >= 0; i -= 1) dayKeys.push(new Date(Date.now() - i * 86400000).toISOString().slice(0, 10));
+  const q = async (sql, ...binds) => {
+    try {
+      return (await db.prepare(sql).bind(...binds).all()).results || [];
+    } catch {
+      return [];
+    }
+  };
+  const one = async (sql, ...binds) => (await q(sql, ...binds))[0] || {};
+  const [users, signups, sites, orders, revenue, nodes, traffic, online, tickets, malware, logins] = await Promise.all([
+    one("SELECT COUNT(*) AS total, SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS d7, SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS d30, SUM(CASE WHEN status = 'suspended' THEN 1 ELSE 0 END) AS suspended FROM auth_users", new Date(Date.now() - 7 * 86400000).toISOString(), new Date(Date.now() - 30 * 86400000).toISOString()),
+    q('SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM auth_users WHERE created_at >= ? GROUP BY day', since),
+    one("SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active, SUM(CASE WHEN status = 'inactive' THEN 1 ELSE 0 END) AS paused, SUM(CASE WHEN status = 'suspended' THEN 1 ELSE 0 END) AS suspended, SUM(CASE WHEN plan = 'free' THEN 1 ELSE 0 END) AS free, SUM(CASE WHEN plan != 'free' THEN 1 ELSE 0 END) AS paid FROM php_sites WHERE status != 'failed'"),
+    one("SELECT COUNT(*) AS total, SUM(CASE WHEN status IN ('paid', 'fulfilled') THEN 1 ELSE 0 END) AS paid, SUM(CASE WHEN status = 'created' THEN 1 ELSE 0 END) AS pending, SUM(CASE WHEN status = 'awaiting_approval' THEN 1 ELSE 0 END) AS approval FROM billing_orders"),
+    q("SELECT substr(created_at, 1, 10) AS day, currency, SUM(CAST(amount AS REAL)) AS amount FROM billing_orders WHERE status IN ('paid', 'fulfilled') AND created_at >= ? GROUP BY day, currency", since),
+    q('SELECT id, name, last_seen_at, status FROM nodes'),
+    one('SELECT SUM(page_views) AS pv, SUM(visitors) AS uv FROM site_traffic_daily WHERE day = ?', nowIso.slice(0, 10)),
+    one('SELECT COUNT(*) AS n FROM site_traffic_live WHERE last_seen > ?', Date.now() - 5 * 60000),
+    getKvJson(db, 'admin_tickets')
+      .then((list) => ({ open: (Array.isArray(list) ? list : []).filter((t) => t && (t.status === 'open' || t.status === 'in_progress')).length }))
+      .catch(() => ({ open: 0 })),
+    one("SELECT COUNT(*) AS n FROM malware_detections WHERE status = 'quarantined'"),
+    one("SELECT SUM(CASE WHEN result = 'success' THEN 1 ELSE 0 END) AS ok, SUM(CASE WHEN result = 'failed' THEN 1 ELSE 0 END) AS failed FROM login_history WHERE created_at >= ?", new Date(Date.now() - 86400000).toISOString()),
+  ]);
+  const signupMap = new Map(signups.map((r) => [r.day, Number(r.n || 0)]));
+  const revMap = new Map();
+  const revTotals = {};
+  for (const r of revenue) {
+    const cur = String(r.currency || 'INR');
+    revMap.set(`${r.day}|${cur}`, Number(r.amount || 0));
+    revTotals[cur] = (revTotals[cur] || 0) + Number(r.amount || 0);
+  }
+  const currencies = Object.keys(revTotals).length ? Object.keys(revTotals) : ['INR'];
+  const fiveMin = Date.now() - 10 * 60000;
+  return {
+    ok: true,
+    updatedAt: nowIso,
+    users: { total: Number(users.total || 0), new7d: Number(users.d7 || 0), new30d: Number(users.d30 || 0), suspended: Number(users.suspended || 0) },
+    signups: dayKeys.map((d) => ({ day: d, count: signupMap.get(d) || 0 })),
+    websites: { total: Number(sites.total || 0), active: Number(sites.active || 0), paused: Number(sites.paused || 0), suspended: Number(sites.suspended || 0), free: Number(sites.free || 0), paid: Number(sites.paid || 0) },
+    orders: { total: Number(orders.total || 0), paid: Number(orders.paid || 0), pending: Number(orders.pending || 0), awaitingApproval: Number(orders.approval || 0) },
+    revenue: { currencies, totals30d: revTotals, series: Object.fromEntries(currencies.map((c) => [c, dayKeys.map((d) => ({ day: d, amount: revMap.get(`${d}|${c}`) || 0 }))])) },
+    servers: nodes.map((n) => ({ id: n.id, name: n.name, online: Boolean(n.last_seen_at && new Date(n.last_seen_at).getTime() > fiveMin), status: n.status })),
+    traffic: { pageViewsToday: Number(traffic.pv || 0), visitorsToday: Number(traffic.uv || 0), onlineNow: Number(online.n || 0) },
+    support: { open: Number(tickets.open || 0) },
+    security: { quarantined: Number(malware.n || 0), logins24h: Number(logins.ok || 0), failedLogins24h: Number(logins.failed || 0) },
+  };
+}
+
+/** Admin users table: real disk use (from the nodes, cached 10 minutes) and traffic of the last 30 days per email. */
+async function adminUsersUsageMaps(env) {
+  const disk = new Map();
+  const traffic = new Map();
+  try {
+    const db = env.DB;
+    await ensurePhpSchema(db);
+    const cached = await getKvJson(db, 'admin_usage_cache').catch(() => null);
+    let usage = cached?.at && Date.now() - new Date(cached.at).getTime() < 10 * 60000 ? cached.usage : null;
+    if (!usage) {
+      usage = {};
+      const nodes = (await db.prepare("SELECT * FROM nodes WHERE api_url != '' AND api_secret_enc != ''").all()).results || [];
+      for (const node of nodes) {
+        try {
+          const r = await nodeApiCall(env, node, 'accounts_usage', {});
+          for (const [u, v] of Object.entries(r.accounts || {})) usage[`${node.id}:${u}`] = Number(v.diskUsedMb || 0);
+        } catch {
+          // Node offline: no disk numbers for it
+        }
+      }
+      await setKvJson(db, 'admin_usage_cache', { at: new Date().toISOString(), usage }).catch(() => undefined);
+    }
+    const sites = (await db.prepare("SELECT email, host, hestia_user, node_id FROM php_sites WHERE status != 'failed'").all()).results || [];
+    for (const s of sites) {
+      const k = String(s.email || '').toLowerCase();
+      disk.set(k, (disk.get(k) || 0) + Number(usage[`${s.node_id}:${s.hestia_user}`] || 0));
+    }
+    try {
+      const since = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
+      const rows = (await db.prepare('SELECT p.email AS email, SUM(t.bytes) AS bytes FROM site_traffic_daily t JOIN php_sites p ON p.host = t.host WHERE t.day >= ? GROUP BY p.email').bind(since).all()).results || [];
+      for (const r of rows) traffic.set(String(r.email || '').toLowerCase(), Number(r.bytes || 0));
+    } catch {
+      // No traffic table yet
+    }
+  } catch {
+    // Usage numbers are optional
+  }
+  return { disk, traffic };
+}
+
+/** Requests for a customer's own domain connected to a PHP website (paused page, traffic, pass to the origin). */
+async function maybeServePhpCustomDomain(env, ctx, request, host) {
+  if (!env.DB || !host || host === ADMIN_HOST || host === STATIC_MAIN_ROOT || host === `www.${STATIC_MAIN_ROOT}`) return null;
+  if (staticSiteDomains(env).some((d) => host === d || host.endsWith(`.${d}`)) || host.endsWith(`.${STATIC_MAIN_ROOT}`) || host.endsWith('.fhhubs.com') || host.endsWith('.workers.dev') || host === 'localhost') return null;
+  try {
+    await ensurePhpDomainsTable(env.DB);
+    const row = await env.DB.prepare("SELECT d.status AS dstatus, p.status AS pstatus, p.host AS site_host FROM php_site_domains d JOIN php_sites p ON p.id = d.site_id WHERE d.hostname = ?").bind(host).first();
+    if (!row) return null;
+    let response;
+    if (row.pstatus === 'inactive') response = inactiveSitePage(host);
+    else if (row.pstatus === 'suspended') response = staticHtmlPage('Site suspended', 'This website has been suspended.', 403);
+    else if (row.pstatus !== 'active') response = staticHtmlPage('Setting up…', 'This website is being set up. Please try again in a minute.', 503);
+    else response = await fetch(request); // custom hostname origin = the website's own host (Cloudflare for SaaS)
+    await recordSiteTraffic(env, ctx, request, response, row.site_host);
+    return response;
+  } catch {
+    return null;
+  }
+}
+
+/** Hourly: remove custom domains whose website no longer exists (Cloudflare + database). */
+async function runPhpDomainsCleanup(env) {
+  const db = env.DB;
+  if (!db) return;
+  await ensurePhpSchema(db);
+  await ensurePhpDomainsTable(db);
+  const last = await getKvJson(db, 'php_domains_cleanup_at').catch(() => null);
+  if (last?.at && Date.now() - new Date(last.at).getTime() < 55 * 60000) return;
+  await setKvJson(db, 'php_domains_cleanup_at', { at: new Date().toISOString() });
+  const orphans = (await db.prepare("SELECT d.* FROM php_site_domains d LEFT JOIN php_sites p ON p.id = d.site_id WHERE p.id IS NULL OR p.status = 'failed'").all()).results || [];
+  for (const d of orphans) {
+    if (d.cf_id && staticCustomDomainsEnabled(env)) {
+      try {
+        await cfSaasRequest(env, 'DELETE', `/${encodeURIComponent(d.cf_id)}`);
+      } catch {
+        continue; // retried next hour
+      }
+    }
+    await db.prepare('DELETE FROM php_site_domains WHERE hostname = ?').bind(d.hostname).run();
+  }
+  // Pending domains: refresh their status every hour so they turn active without the user clicking "Check".
+  if (staticCustomDomainsEnabled(env)) {
+    const pending = (await db.prepare("SELECT * FROM php_site_domains WHERE status != 'active' AND cf_id != '' LIMIT 50").all()).results || [];
+    for (const row of pending) {
+      try {
+        const result = await cfSaasRequest(env, 'GET', `/${encodeURIComponent(row.cf_id)}`);
+        const verification = staticVerificationFromCf(result, env);
+        const status = verification.hostnameStatus === 'active' && verification.sslStatus === 'active' ? 'active' : 'pending';
+        await db.prepare('UPDATE php_site_domains SET status = ?, verification_json = ?, updated_at = ? WHERE hostname = ?').bind(status, JSON.stringify(verification), new Date().toISOString(), row.hostname).run();
+      } catch {
+        // try again later
+      }
+    }
+  }
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -8479,6 +8916,11 @@ const worker = {
     if (url.pathname === '/api/account/login-history') {
       return handleAccountLoginHistoryApi(request, env);
     }
+    // Admin overview (real numbers) and website backups (setup host only).
+    if (url.pathname === '/api/admin/overview' || url.pathname === '/api/admin/backups' || url.pathname.startsWith('/api/admin/backups/')) {
+      if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+      return handleAdminBackupsOverviewApi(request, env, url);
+    }
     // Website traffic and account activity (user: own data only; admin: setup host only).
     if (url.pathname === '/api/account/traffic' || url.pathname === '/api/account/activity') {
       return handleAccountTrafficApi(request, env, url);
@@ -8549,6 +8991,10 @@ const worker = {
       return handleStaticFileReadApi(request, env, url);
     }
 
+    // Website backups and custom domains of PHP websites (own websites only).
+    if (/^\/api\/php\/(backups\/(list|create|restore|delete|download)|domains\/(list|add|check|remove))$/.test(url.pathname)) {
+      return handlePhpBackupsDomainsApi(request, env, url);
+    }
     if (url.pathname === '/api/php' || url.pathname.startsWith('/api/php/')) {
       return handlePhpSitesApi(request, env, url);
     }
@@ -8616,6 +9062,7 @@ const worker = {
     ctx.waitUntil(runBillingMaintenance(env).catch(() => undefined));
     ctx.waitUntil(runMalwareSync(env).catch(() => undefined));
     ctx.waitUntil(runInactivityJob(env).catch(() => undefined));
+    ctx.waitUntil(runPhpDomainsCleanup(env).catch(() => undefined));
   },
 };
 
@@ -8623,6 +9070,14 @@ const worker = {
 const fhhFetchBeforeTraffic = worker.fetch;
 worker.fetch = function fetchWithTraffic(request, env, ctx) {
   return fetchWithTrafficAndActivity(fhhFetchBeforeTraffic, worker, request, env, ctx);
+};
+
+// Customer domains connected to PHP websites are answered before everything else.
+const fhhFetchBeforeCustomDomains = worker.fetch;
+worker.fetch = async function fetchWithCustomDomains(request, env, ctx) {
+  const customDomainResponse = await maybeServePhpCustomDomain(env, ctx, request, new URL(request.url).hostname.toLowerCase());
+  if (customDomainResponse) return customDomainResponse;
+  return fhhFetchBeforeCustomDomains(request, env, ctx);
 };
 
 export default worker;

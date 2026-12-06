@@ -28,6 +28,7 @@ import { faqs, oneClickApps } from '@/data/hosting';
 import type { Metadata } from 'next';
 import StaticHomePage from '@/components/home/StaticHomePage';
 import PremiumHomePage from '@/components/home/PremiumHomePage';
+import HostingHomePage from '@/components/home/HostingHomePage';
 
 // Current offer: free STATIC website hosting. The previous PHP/MySQL homepage is kept below as
 // LegacyHomePage — to show it again, put `export default` back in front of it and remove the export at the end.
@@ -541,4 +542,6 @@ void LegacyHomePage;
 // Previous simple static homepage, kept for easy rollback.
 void StaticHomePage;
 
-export default PremiumHomePage;
+// Homepage for PHP & MySQL hosting (the static-only PremiumHomePage is kept above for easy rollback).
+void PremiumHomePage;
+export default HostingHomePage;

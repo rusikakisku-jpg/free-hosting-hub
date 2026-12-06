@@ -20,7 +20,7 @@ export function Footer() {
               <Logo showBadge inverted />
             </Link>
             <p className="text-xs sm:text-sm text-slate-400 max-w-md leading-relaxed">
-              Free Hosting Hub offers free, ad-free static website hosting with free SSL, custom domains and Cloudflare&apos;s global network.
+              Free Hosting Hub offers free, ad-free PHP &amp; MySQL website hosting with free SSL, backups, custom domains and Cloudflare&apos;s global network.
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-semibold text-emerald-400">

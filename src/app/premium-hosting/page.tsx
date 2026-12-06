@@ -5,6 +5,7 @@ import { Crown, ShieldCheck, Sparkles } from 'lucide-react';
 import { comparisonRows } from '@/data/hosting';
 import { PlansGrid } from '@/components/PlansGrid';
 import PremiumComingSoonPage from '@/components/pages/PremiumComingSoonPage';
+import HostingPlansPage from '@/components/pages/HostingPlansPage';
 
 // The previous paid-plans page is kept as LegacyPremiumHostingPage; paid plans are not offered yet.
 function LegacyPremiumHostingPage() {
@@ -112,4 +113,6 @@ function LegacyPremiumHostingPage() {
 
 void LegacyPremiumHostingPage;
 
-export default PremiumComingSoonPage;
+// The earlier "coming soon" pricing page is kept for easy rollback.
+void PremiumComingSoonPage;
+export default HostingPlansPage;

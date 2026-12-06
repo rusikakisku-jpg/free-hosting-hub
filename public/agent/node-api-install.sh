@@ -49,7 +49,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "5"
+VERSION = "6"
 SECRET = open("/etc/fhh/node-api.secret").read().strip().encode()
 BIN = "/usr/local/hestia/bin/"
 MAX_BODY = 15 * 1024 * 1024  # file manager uploads (10 MB file as base64)
@@ -217,6 +217,8 @@ def op_delete(args):
     code, out = run("v-delete-user", user, "yes")
     if code != 0 and "doesn't exist" not in out:
         raise ApiError(f"v-delete-user failed ({code}): {out}")
+    # Backups of a deleted account are deleted too (nothing is left behind).
+    shutil.rmtree(os.path.join("/backup/fhh", user), ignore_errors=True)
     return {}
 
 
@@ -506,6 +508,199 @@ def op_malware_action(args):
     return {"id": qid, "status": done}
 
 
+# ---------------- Website backups (helper /usr/local/sbin/fhh-backup.py) and custom domain aliases ----------------
+BACKUP_ROOT = "/backup/fhh"
+BACKUP_HELPER = "/usr/local/sbin/fhh-backup.py"
+RE_BACKUP_ID = re.compile(r"^[0-9]{8}-[0-9]{6}$")
+DL_MAX_SECONDS = 900
+
+
+def _backup_dir(user):
+    return os.path.join(BACKUP_ROOT, user)
+
+
+def _backup_items(user):
+    base = _backup_dir(user)
+    items = []
+    if os.path.isdir(base):
+        for name in os.listdir(base):
+            if name.endswith(".json") and RE_BACKUP_ID.match(name[:-5]):
+                meta = _read_json(os.path.join(base, name), None)
+                if isinstance(meta, dict):
+                    if meta.get("status") == "running" and not os.path.exists(os.path.join(base, ".lock")):
+                        meta["status"] = "failed"
+                        meta["error"] = meta.get("error") or "interrupted"
+                    items.append({k: meta.get(k) for k in ("id", "kind", "status", "createdAt", "finishedAt", "size", "error", "domains", "databases")})
+    return sorted(items, key=lambda m: m["id"], reverse=True)
+
+
+def _is_paid_user(user):
+    info = list_json("v-list-user", user).get(user, {})
+    return str(info.get("PACKAGE", "")).startswith("fhh-")
+
+
+BACKUP_LOCK = threading.Lock()
+
+
+def _backup_busy(user):
+    """A backup is running (helper lock) or was just started (pending marker, < 2 minutes old)."""
+    base = _backup_dir(user)
+    if os.path.exists(os.path.join(base, ".lock")):
+        return True
+    pending = os.path.join(base, ".pending")
+    try:
+        return time.time() - os.path.getmtime(pending) < 120
+    except OSError:
+        return False
+
+
+def _spawn_helper(*args):
+    subprocess.Popen(["/usr/bin/python3", "-I", BACKUP_HELPER, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
+
+
+def op_backup_list(args):
+    user = need(args, "user", RE_USER)
+    paid = _is_paid_user(user)
+    restore_state = _read_json(os.path.join(_backup_dir(user), "restore.json"), {})
+    return {
+        "backups": _backup_items(user),
+        "running": _backup_busy(user),
+        "restore": restore_state if isinstance(restore_state, dict) else {},
+        "policy": {"paid": paid, "automatic": paid, "keepAuto": 7 if paid else 0, "keepManual": 3 if paid else 2},
+    }
+
+
+def op_backup_create(args):
+    user = need(args, "user", RE_USER)
+    if not os.path.isdir(f"/home/{user}"):
+        raise ApiError("site not found")
+    if not os.path.isfile(BACKUP_HELPER):
+        raise ApiError("backups are not installed on this server")
+    with BACKUP_LOCK:
+        if _backup_busy(user):
+            raise ApiError("a backup is already running")
+        os.makedirs(_backup_dir(user), mode=0o700, exist_ok=True)
+        with open(os.path.join(_backup_dir(user), ".pending"), "w") as f:
+            f.write(str(int(time.time())))
+        _spawn_helper("create", user, "manual")
+    return {"started": True}
+
+
+def op_backup_restore(args):
+    user = need(args, "user", RE_USER)
+    bid = need(args, "id", RE_BACKUP_ID)
+    what = args.get("what")
+    if what not in ("files", "databases", "all"):
+        raise ApiError("invalid restore type")
+    archive = os.path.join(_backup_dir(user), bid + ".tar")
+    if not os.path.isfile(archive):
+        raise ApiError("backup not found")
+    state = _read_json(os.path.join(_backup_dir(user), "restore.json"), {})
+    if isinstance(state, dict) and state.get("status") == "running":
+        raise ApiError("a restore is already running")
+    _spawn_helper("restore", user, bid, what)
+    return {"started": True}
+
+
+def op_backup_delete(args):
+    user = need(args, "user", RE_USER)
+    bid = need(args, "id", RE_BACKUP_ID)
+    base = _backup_dir(user)
+    meta = _read_json(os.path.join(base, bid + ".json"), None)
+    if not isinstance(meta, dict):
+        raise ApiError("backup not found")
+    if meta.get("status") == "running":
+        raise ApiError("this backup is still running")
+    for ext in (".tar", ".json"):
+        try:
+            os.remove(os.path.join(base, bid + ext))
+        except OSError:
+            pass
+    return {"deleted": bid}
+
+
+def op_backup_overview(args):
+    """Admin: number, newest date and total size of backups for every account on this node."""
+    out = {}
+    if os.path.isdir(BACKUP_ROOT):
+        for user in os.listdir(BACKUP_ROOT):
+            if not RE_USER.match(user):
+                continue
+            items = _backup_items(user)
+            ok = [i for i in items if i.get("status") == "ok"]
+            out[user] = {
+                "count": len(ok),
+                "lastAt": ok[0]["createdAt"] if ok else "",
+                "totalSize": sum(int(i.get("size") or 0) for i in ok),
+                "running": os.path.exists(os.path.join(_backup_dir(user), ".lock")),
+                "lastFailed": bool(items and items[0].get("status") == "failed"),
+            }
+    return {"accounts": out}
+
+
+def backup_download_signature(user, bid, exp):
+    return hmac.new(SECRET, f"dl|{user}|{bid}|{exp}".encode(), hashlib.sha256).hexdigest()
+
+
+def serve_backup_download(handler):
+    """GET /_fhh/dl?u=&id=&exp=&sig=  (link signed by the controller, valid for at most 15 minutes)."""
+    from urllib.parse import parse_qs, urlparse
+    q = parse_qs(urlparse(handler.path).query)
+    user = (q.get("u") or [""])[0]
+    bid = (q.get("id") or [""])[0]
+    exp = (q.get("exp") or [""])[0]
+    sig = (q.get("sig") or [""])[0]
+    now = int(time.time())
+    if not RE_USER.match(user) or not RE_BACKUP_ID.match(bid) or not exp.isdigit() or not re.match(r"^[a-f0-9]{64}$", sig):
+        return handler.reply(400, {"ok": False, "error": "bad link"})
+    if int(exp) < now or int(exp) > now + DL_MAX_SECONDS + 60:
+        return handler.reply(410, {"ok": False, "error": "this download link has expired"})
+    if not hmac.compare_digest(backup_download_signature(user, bid, exp), sig):
+        return handler.reply(403, {"ok": False, "error": "forbidden"})
+    path = os.path.join(_backup_dir(user), bid + ".tar")
+    if not os.path.isfile(path):
+        return handler.reply(404, {"ok": False, "error": "backup not found"})
+    size = os.path.getsize(path)
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/x-tar")
+    handler.send_header("Content-Length", str(size))
+    handler.send_header("Content-Disposition", f'attachment; filename="backup-{user}-{bid}.tar"')
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.connection.settimeout(300)
+    with open(path, "rb") as f:
+        shutil.copyfileobj(f, handler.wfile, 1024 * 1024)
+
+
+def op_accounts_usage(args):
+    """Admin: disk used / quota (MB) of every hosting account on this node, in one call."""
+    users = list_json("v-list-users")
+    return {"accounts": {u: {"diskUsedMb": info.get("U_DISK", "0"), "diskQuotaMb": info.get("DISK_QUOTA", ""), "package": info.get("PACKAGE", ""), "suspended": info.get("SUSPENDED", "no")} for u, info in users.items() if RE_USER.match(u)}}
+
+
+RE_ALIAS = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$")
+
+
+def op_domain_alias(args):
+    """Add or remove a customer's own domain as an alias of the website (custom domains)."""
+    user = need(args, "user", RE_USER)
+    domain = need(args, "domain", RE_DOMAIN)
+    alias = need(args, "alias", RE_ALIAS)
+    action = args.get("action")
+    if action not in ("add", "remove"):
+        raise ApiError("invalid action")
+    if alias == domain:
+        raise ApiError("invalid alias")
+    current = list_json("v-list-web-domain", user, domain).get(domain, {})
+    aliases = [a for a in str(current.get("ALIAS", "")).split(",") if a]
+    if action == "add":
+        if alias not in aliases:
+            must("v-add-web-domain-alias", user, domain, alias, "yes")
+    elif alias in aliases:
+        must("v-delete-web-domain-alias", user, domain, alias, "yes")
+    return {"alias": alias, "action": action}
+
+
 OPS = {
     "ping": (op_ping, False),
     "create_site": (op_create_site, True),
@@ -524,6 +719,13 @@ OPS = {
     "malware_status": (op_malware_status, False),
     "malware_scan": (op_malware_scan, False),
     "malware_action": (op_malware_action, False),
+    "backup_list": (op_backup_list, False),
+    "backup_create": (op_backup_create, False),
+    "backup_restore": (op_backup_restore, False),
+    "backup_delete": (op_backup_delete, False),
+    "backup_overview": (op_backup_overview, False),
+    "domain_alias": (op_domain_alias, True),
+    "accounts_usage": (op_accounts_usage, False),
 }
 
 
@@ -554,6 +756,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path.startswith("/_fhh/dl?"):
+            return serve_backup_download(self)
         self.reply(405, {"ok": False, "error": "method not allowed"})
 
     def do_POST(self):
@@ -874,6 +1078,257 @@ if __name__ == "__main__":
 FHHFSEOF
 chown root:root /usr/local/sbin/fhh-fs-helper.py
 chmod 755 /usr/local/sbin/fhh-fs-helper.py
+
+# Website backups helper (root only) + daily automatic backups of paid accounts (02:40).
+cat > /usr/local/sbin/fhh-backup.py <<'FHHBACKUPEOF'
+#!/usr/bin/python3 -I
+"""Free Hosting Hub website backups (run as root by the Node API or by cron).
+
+  fhh-backup.py create  <user> <manual|auto>    one backup: website files (public_html) + every MySQL database
+  fhh-backup.py restore <user> <id> <files|databases|all>
+  fhh-backup.py auto                              daily: every paid account (package fhh-*)
+
+Backups live in /backup/fhh/<user>/<id>.tar (root only). Each has a status file <id>.json.
+Retention: free accounts keep the newest 2 manual backups; paid accounts keep 7 automatic + 3 manual.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+
+ROOT = "/backup/fhh"
+BIN = "/usr/local/hestia/bin/"
+RE_USER = re.compile(r"^(?:u[a-z0-9]{9}|fhb_[a-z0-9]{6})$")
+RE_ID = re.compile(r"^[0-9]{8}-[0-9]{6}$")
+RE_DB = re.compile(r"^[a-z0-9_]{1,64}$")
+RE_DOMAIN = re.compile(r"^[a-z0-9.-]{1,190}$")
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def hestia_json(cmd, *args):
+    out = subprocess.run([BIN + cmd, *args, "json"], capture_output=True, text=True, timeout=120)
+    try:
+        return json.loads(out.stdout or "{}")
+    except ValueError:
+        return {}
+
+
+def is_paid(user):
+    info = hestia_json("v-list-user", user).get(user, {})
+    return str(info.get("PACKAGE", "")).startswith("fhh-")
+
+
+def write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def user_dir(user):
+    d = os.path.join(ROOT, user)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(ROOT, 0o700)
+    return d
+
+
+def retention(user, base):
+    paid = is_paid(user)
+    keep = {"auto": 7 if paid else 0, "manual": 3 if paid else 2}
+    items = []
+    for name in os.listdir(base):
+        if name.endswith(".json") and RE_ID.match(name[:-5]):
+            try:
+                with open(os.path.join(base, name)) as f:
+                    meta = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if meta.get("status") in ("ok", "failed"):
+                items.append(meta)
+    for kind, n in keep.items():
+        mine = sorted([m for m in items if m.get("kind") == kind], key=lambda m: m["id"], reverse=True)
+        for m in mine[n:]:
+            for ext in (".tar", ".json"):
+                try:
+                    os.remove(os.path.join(base, m["id"] + ext))
+                except OSError:
+                    pass
+
+
+def create(user, kind):
+    base = user_dir(user)
+    lock = os.path.join(base, ".lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        try:
+            os.remove(os.path.join(base, ".pending"))
+        except OSError:
+            pass
+    except FileExistsError:
+        # Stale lock (older than 6 hours) is removed; otherwise another backup is running.
+        if time.time() - os.path.getmtime(lock) < 6 * 3600:
+            print("busy")
+            return 2
+        os.remove(lock)
+        return create(user, kind)
+    bid = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    meta = {"id": bid, "kind": kind, "status": "running", "createdAt": now_iso(), "size": 0, "error": "", "domains": [], "databases": []}
+    status = os.path.join(base, bid + ".json")
+    write_json(status, meta)
+    tmp = os.path.join(base, ".tmp-" + bid)
+    try:
+        os.makedirs(tmp, mode=0o700)
+        web = f"/home/{user}/web"
+        for domain in sorted(os.listdir(web)) if os.path.isdir(web) else []:
+            docroot = os.path.join(web, domain, "public_html")
+            if not RE_DOMAIN.match(domain) or not os.path.isdir(docroot) or os.path.islink(docroot):
+                continue
+            r = subprocess.run(["tar", "-czf", os.path.join(tmp, f"files-{domain}.tar.gz"), "-C", os.path.join(web, domain), "public_html"], capture_output=True, text=True, timeout=7200)
+            if r.returncode not in (0, 1):  # 1 = some files changed while reading (still a valid archive)
+                raise RuntimeError("file archive failed: " + r.stderr.strip()[-200:])
+            meta["domains"].append(domain)
+        for db in sorted(hestia_json("v-list-databases", user).keys()):
+            if not RE_DB.match(db) or not db.startswith(user + "_"):
+                continue
+            out_path = os.path.join(tmp, f"db-{db}.sql.gz")
+            with open(out_path, "wb") as out:
+                dump = subprocess.Popen(["mysqldump", "--single-transaction", "--quick", "--routines", "--triggers", "--default-character-set=utf8mb4", db], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                gz = subprocess.Popen(["gzip", "-6"], stdin=dump.stdout, stdout=out)
+                dump.stdout.close()
+                gz.communicate(timeout=7200)
+                err = dump.stderr.read().decode(errors="replace")
+                dump.wait(timeout=60)
+            if dump.returncode != 0 or gz.returncode != 0:
+                raise RuntimeError(f"database {db} dump failed: {err.strip()[-200:]}")
+            meta["databases"].append(db)
+        with open(os.path.join(tmp, "manifest.json"), "w") as f:
+            json.dump({"user": user, "id": bid, "createdAt": meta["createdAt"], "domains": meta["domains"], "databases": meta["databases"]}, f)
+        final = os.path.join(base, bid + ".tar")
+        with tarfile.open(final + ".part", "w") as t:
+            for name in sorted(os.listdir(tmp)):
+                t.add(os.path.join(tmp, name), arcname=name)
+        os.chmod(final + ".part", 0o600)
+        os.replace(final + ".part", final)
+        meta["size"] = os.path.getsize(final)
+        meta["status"] = "ok"
+        meta["finishedAt"] = now_iso()
+    except Exception as e:  # noqa: BLE001
+        meta["status"] = "failed"
+        meta["error"] = str(e)[:300]
+        try:
+            os.remove(os.path.join(base, bid + ".tar.part"))
+        except OSError:
+            pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        write_json(status, meta)
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+    retention(user, base)
+    return 0 if meta["status"] == "ok" else 1
+
+
+def restore(user, bid, what):
+    base = user_dir(user)
+    archive = os.path.join(base, bid + ".tar")
+    state_path = os.path.join(base, "restore.json")
+    state = {"id": bid, "what": what, "status": "running", "startedAt": now_iso(), "error": "", "restored": []}
+    write_json(state_path, state)
+    tmp = os.path.join(base, ".restore-" + bid)
+    try:
+        if not os.path.isfile(archive):
+            raise RuntimeError("backup not found")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp, mode=0o700)
+        with tarfile.open(archive) as t:
+            members = [m for m in t.getmembers() if m.isfile() and "/" not in m.name and ".." not in m.name]
+            t.extractall(tmp, members=members, filter="data")
+        if what in ("files", "all"):
+            for name in sorted(os.listdir(tmp)):
+                m = re.match(r"^files-([a-z0-9.-]{1,190})\.tar\.gz$", name)
+                if not m:
+                    continue
+                domain = m.group(1)
+                target = f"/home/{user}/web/{domain}/public_html"
+                if not os.path.isdir(target) or os.path.realpath(target) != target:
+                    continue
+                ex = os.path.join(tmp, "x-" + domain)
+                os.makedirs(ex, mode=0o700)
+                r = subprocess.run(["tar", "-xzf", os.path.join(tmp, name), "-C", ex, "--same-owner", "--no-overwrite-dir"], capture_output=True, text=True, timeout=7200)
+                if r.returncode != 0 or not os.path.isdir(os.path.join(ex, "public_html")):
+                    raise RuntimeError("file archive could not be read")
+                r = subprocess.run(["rsync", "-a", "--delete", os.path.join(ex, "public_html") + "/", target + "/"], capture_output=True, text=True, timeout=7200)
+                if r.returncode != 0:
+                    raise RuntimeError("file restore failed: " + r.stderr.strip()[-200:])
+                state["restored"].append(f"files:{domain}")
+        if what in ("databases", "all"):
+            existing = set(hestia_json("v-list-databases", user).keys())
+            for name in sorted(os.listdir(tmp)):
+                m = re.match(r"^db-([a-z0-9_]{1,64})\.sql\.gz$", name)
+                if not m or m.group(1) not in existing or not m.group(1).startswith(user + "_"):
+                    continue
+                with open(os.path.join(tmp, name), "rb") as src:
+                    gz = subprocess.Popen(["gzip", "-dc"], stdin=src, stdout=subprocess.PIPE)
+                    my = subprocess.Popen(["mysql", "--default-character-set=utf8mb4", m.group(1)], stdin=gz.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    gz.stdout.close()
+                    _, err = my.communicate(timeout=7200)
+                    gz.wait(timeout=60)
+                if my.returncode != 0:
+                    raise RuntimeError(f"database {m.group(1)} restore failed: {err.decode(errors='replace').strip()[-200:]}")
+                state["restored"].append(f"db:{m.group(1)}")
+        state["status"] = "ok"
+    except Exception as e:  # noqa: BLE001
+        state["status"] = "failed"
+        state["error"] = str(e)[:300]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        state["finishedAt"] = now_iso()
+        write_json(state_path, state)
+    return 0 if state["status"] == "ok" else 1
+
+
+def auto():
+    users = hestia_json("v-list-users")
+    for user, info in sorted(users.items()):
+        if RE_USER.match(user) and str(info.get("PACKAGE", "")).startswith("fhh-") and info.get("SUSPENDED") != "yes":
+            create(user, "auto")
+    return 0
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[0] == "create" and RE_USER.match(argv[1]) and argv[2] in ("manual", "auto"):
+        return create(argv[1], argv[2])
+    if len(argv) >= 4 and argv[0] == "restore" and RE_USER.match(argv[1]) and RE_ID.match(argv[2]) and argv[3] in ("files", "databases", "all"):
+        return restore(argv[1], argv[2], argv[3])
+    if argv[:1] == ["auto"]:
+        return auto()
+    print(__doc__)
+    return 64
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(main(sys.argv[1:]))
+FHHBACKUPEOF
+chmod 700 /usr/local/sbin/fhh-backup.py
+mkdir -p /backup/fhh && chmod 700 /backup/fhh
+cat > /etc/cron.d/fhh-backups <<'CRONEOF'
+# Free Hosting Hub: daily automatic backups of paid accounts
+40 2 * * * root /usr/bin/python3 -I /usr/local/sbin/fhh-backup.py auto >/dev/null 2>&1
+CRONEOF
+chmod 644 /etc/cron.d/fhh-backups
 
 cat > /etc/systemd/system/fhh-node-api.service <<'EOF'
 [Unit]

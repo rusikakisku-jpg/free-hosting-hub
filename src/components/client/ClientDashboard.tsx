@@ -70,6 +70,8 @@ import FileManagerPanel from '@/components/client/FileManagerPanel';
 import PlansPanel from '@/components/client/PlansPanel';
 import LoginHistoryPanel from '@/components/client/LoginHistoryPanel';
 import StatisticsPanel from '@/components/client/StatisticsPanel';
+import OverviewPanel from '@/components/client/OverviewPanel';
+import BackupsPanel from '@/components/client/BackupsPanel';
 import { BarChart3 as StatisticsIcon } from 'lucide-react';
 import { History as LoginHistoryIcon } from 'lucide-react';
 import { getJsonFast, useSlowFlag } from '@/lib/fastData';
@@ -264,6 +266,9 @@ const SHOW_LEGACY_FILE_MANAGER_UI = false;
  */
 const SHOW_LEGACY_PLANS_UI = false;
 const SHOW_ACCOUNT_PLAN_CHIP = false;
+/** The old Overview and Backups sections used sample workspace data; the real ones are OverviewPanel and BackupsPanel. */
+const SHOW_LEGACY_OVERVIEW = false;
+const SHOW_LEGACY_BACKUPS_UI = false;
 
 /**
  * These sections load their own real hosting data and do not use the dashboard workspace, so they open right away
@@ -1488,7 +1493,7 @@ export default function ClientDashboard({
       id: 'backups',
       label: 'Backups & Logs',
       icon: Archive,
-      badge: workspace.backups.length > 0 ? String(workspace.backups.length) : undefined,
+      badge: SHOW_LEGACY_BACKUPS_UI && workspace.backups.length > 0 ? String(workspace.backups.length) : undefined,
     },
     {
       id: 'support',
@@ -1910,7 +1915,8 @@ export default function ClientDashboard({
               {activeTab === 'hosting' && <HostingCenterPanel />}
               {activeTab === 'sites' && <StaticSitesPanel />}
 
-              {activeTab === 'overview' && (
+              {activeTab === 'overview' && !SHOW_LEGACY_OVERVIEW && <OverviewPanel name={session.name} />}
+              {activeTab === 'overview' && SHOW_LEGACY_OVERVIEW && (
                 <div className="space-y-6">
                   {/* Resource Quotas */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -3197,7 +3203,8 @@ export default function ClientDashboard({
               )}
 
               {/* BACKUPS & LOGS TAB */}
-              {activeTab === 'backups' && (
+              {activeTab === 'backups' && !SHOW_LEGACY_BACKUPS_UI && <BackupsPanel />}
+              {activeTab === 'backups' && SHOW_LEGACY_BACKUPS_UI && (
                 <div className="space-y-6">
                   <div>
                     <h1 className="text-2xl font-extrabold">Backups &amp; Server Logs</h1>

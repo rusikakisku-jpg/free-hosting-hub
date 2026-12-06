@@ -3,7 +3,7 @@ export const siteConfig = {
   shortName: 'FHH',
   tagline: 'Free Website Hosting With PHP, MySQL & No Forced Ads',
   description:
-    'Launch your website for free with Free Hosting Hub. Enjoy 5 GB SSD storage, unlimited bandwidth, PHP 8.3 & MySQL, Free SSL certificates, 400+ one-click apps, and 99.9% uptime — completely free forever.',
+    'Launch your website for free with Free Hosting Hub. Enjoy 5 GB SSD storage, unlimited bandwidth, PHP 8.3 & MySQL, Free SSL certificates, File Manager, FTP and backups — completely free forever.',
   url: 'https://freehostinghub.com',
   email: {
     support: 'support@freehostinghub.com',
