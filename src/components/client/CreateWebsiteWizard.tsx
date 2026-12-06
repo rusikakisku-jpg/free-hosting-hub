@@ -24,7 +24,7 @@ import {
 import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast } from '@/lib/fastData';
 import { WEBSITE_PLANS, WebsitePlan } from '@/config/websitePlans';
-import { freePlanFeatures, paidPlanFeatures, usePublicPlans } from '@/lib/publicPlans';
+import { freePlanFeatures, paidPlanFeatures, priceInAll, usePublicPlans } from '@/lib/publicPlans';
 
 /** Plan prices and features from the admin console, the same as the public website. false = the earlier fixed list. */
 const USE_LIVE_PLANS = true;
@@ -820,9 +820,9 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
             id: lp.id,
             kind: 'paid' as const,
             name: lp.name,
-            price: money(currency, Number(lp.prices[currency as 'INR' | 'USD']?.[1] || 0)),
+            price: priceInAll(publicPlans.display, { INR: lp.prices.INR[1], USD: lp.prices.USD[1] }),
             period: 'per month',
-            tagline: `or ${money(currency, Number(lp.prices[currency as 'INR' | 'USD']?.[12] || 0))} for 12 months`,
+            tagline: `or ${priceInAll(publicPlans.display, { INR: lp.prices.INR[12], USD: lp.prices.USD[12] })} for 12 months`,
             features: paidPlanFeatures(lp),
             canPick: false,
             badge: 'Coming soon',

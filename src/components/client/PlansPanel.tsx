@@ -6,7 +6,7 @@ import { goToDashboardSection } from '@/lib/dashboardNav';
 import { getJsonFast } from '@/lib/fastData';
 import { WEBSITE_PLANS } from '@/config/websitePlans';
 import { PAYMENTS_ENABLED } from '@/config/features';
-import { formatMoney, freePlanFeatures, paidPlanFeatures, usePublicPlans } from '@/lib/publicPlans';
+import { formatMoney, freePlanFeatures, paidPlanFeatures, usePublicPlans, type Currency } from '@/lib/publicPlans';
 
 /** Plans and prices from the admin console, the same as the public website. false = the earlier plan list. */
 const USE_LIVE_PLANS = true;
@@ -72,20 +72,25 @@ export default function PlansPanel() {
 
   // Same plans, prices and features as the home and pricing pages (Admin → Payments → "Paid plans & prices").
   const freeDef = WEBSITE_PLANS.find((x) => x.id === 'free')!;
+  // Currency: the checkout currency when payments are on, otherwise the admin's price display setting.
+  const disp = publicPlans.display;
+  const showCur: Currency = billing?.enabled ? (currency as Currency) : disp.mode === 'both' ? disp.primary : disp.mode;
+  const otherCur: Currency | null = disp.mode === 'both' ? (showCur === 'INR' ? 'USD' : 'INR') : null;
   const livePlans = [
-    { ...freeDef, price: formatMoney(currency, 0), period: '/ forever', tagline: 'No credit card needed.', features: freePlanFeatures(publicPlans.free), live: true },
+    { ...freeDef, price: formatMoney(showCur, 0), period: '/ forever', tagline: `${otherCur ? `${formatMoney(otherCur, 0)} · ` : ''}No credit card needed.`, features: freePlanFeatures(publicPlans.free), live: true },
     ...publicPlans.plans.map((lp) => {
       const fromBilling = billing?.enabled ? billing.plans?.find((x) => x.id === lp.id) : undefined;
       return {
         id: lp.id as 'free' | 'starter' | 'pro',
         name: lp.name,
-        price: formatMoney(currency, Number(lp.prices[currency]?.[1] || 0)),
+        price: formatMoney(showCur, Number(lp.prices[showCur]?.[1] || 0)),
         period: '/ month',
         tagline: (() => {
-          const m = Number(lp.prices[currency]?.[1] || 0);
-          const y = Number(lp.prices[currency]?.[12] || 0);
+          const m = Number(lp.prices[showCur]?.[1] || 0);
+          const y = Number(lp.prices[showCur]?.[12] || 0);
           const save = m > 0 && y > 0 ? Math.round((1 - y / (m * 12)) * 100) : 0;
-          return `or ${formatMoney(currency, y)} for 12 months${save > 0 ? ` (save ${save}%)` : ''}`;
+          const alt = otherCur ? ` · ${formatMoney(otherCur, Number(lp.prices[otherCur]?.[1] || 0))} / month or ${formatMoney(otherCur, Number(lp.prices[otherCur]?.[12] || 0))} for 12 months` : '';
+          return `or ${formatMoney(showCur, y)} for 12 months${save > 0 ? ` (save ${save}%)` : ''}${alt}`;
         })(),
         features: paidPlanFeatures(lp),
         available: Boolean(fromBilling),

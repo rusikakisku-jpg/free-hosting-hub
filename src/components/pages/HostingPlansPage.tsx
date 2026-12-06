@@ -49,7 +49,7 @@ export default function HostingPlansPage() {
         <section className="py-16">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
             <PlanCards signupHref={signupHref} />
-            <p className="text-center text-xs text-slate-500">Prices in Indian rupees. Each website has its own plan — there is no account subscription.</p>
+            <p className="text-center text-xs text-slate-500">You pay in the currency of the payment method you choose (INR for UPI, cards and net banking in India; USD for PayPal). Each website has its own plan — there is no account subscription.</p>
           </div>
         </section>
       )}

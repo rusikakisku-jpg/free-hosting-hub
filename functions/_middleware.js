@@ -8157,6 +8157,7 @@ async function handlePublicPlansApi(request, env) {
   return jsonResponse({
     ok: true,
     paymentsOn,
+    display: await loadPriceDisplay(env.DB),
     free: { sites: phpMaxSites(env), diskMb: PUBLIC_FREE_DISK_MB, databases: PHP_FREE_DATABASES_PER_SITE },
     plans: Object.entries(settings.plans || {})
       .filter(([, p]) => p && p.enabled !== false)
@@ -8169,6 +8170,44 @@ async function handlePublicPlansApi(request, env) {
         prices: { INR: { 1: Number(p.inr?.[1] || 0), 12: Number(p.inr?.[12] || 0) }, USD: { 1: Number(p.usd?.[1] || 0), 12: Number(p.usd?.[12] || 0) } },
       })),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Price display (Admin → Payments → "Prices on the website"): show plan prices in INR and USD (both), or only one.
+//   GET/POST /api/admin/price-display (setup host, admin only). Read by GET /api/public/plans as `display`.
+// The prices themselves are the INR and USD prices of each plan in Admin → Payments → "Paid plans & prices".
+// ---------------------------------------------------------------------------
+const PRICE_DISPLAY_KEY = 'price_display';
+
+async function loadPriceDisplay(db) {
+  let saved = {};
+  try {
+    saved = (db && (await getKvJson(db, PRICE_DISPLAY_KEY))) || {};
+  } catch {
+    saved = {};
+  }
+  const mode = ['both', 'INR', 'USD'].includes(saved.mode) ? saved.mode : 'both';
+  const primary = mode === 'both' ? (saved.primary === 'USD' ? 'USD' : 'INR') : mode;
+  return { mode, primary };
+}
+
+async function handleAdminPriceDisplayApi(request, env) {
+  if (!(await verifyAdminCookie(request, env))) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  if (!db) return jsonResponse({ ok: false, error: 'Database is not connected.' }, 503);
+  await ensureD1Schema(db);
+  if (request.method === 'GET') return jsonResponse({ ok: true, display: await loadPriceDisplay(db) });
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+  if (!['both', 'INR', 'USD'].includes(body.mode)) return jsonResponse({ ok: false, error: 'Choose both, INR or USD.' }, 400);
+  const next = { mode: body.mode, primary: body.mode === 'both' ? (body.primary === 'USD' ? 'USD' : 'INR') : body.mode };
+  await setKvJson(db, PRICE_DISPLAY_KEY, next);
+  return jsonResponse({ ok: true, display: next, message: 'Saved. The website shows the new price format now.' });
 }
 
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
@@ -9402,6 +9441,11 @@ export async function onRequest(context) {
   }
   if (url.pathname === '/api/account/login-history') {
     return handleAccountLoginHistoryApi(request, env);
+  }
+  // Price display on the website: INR, USD or both (setup host only).
+  if (url.pathname === '/api/admin/price-display') {
+    if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+    return handleAdminPriceDisplayApi(request, env);
   }
   // Security & bots settings (setup host only).
   if (url.pathname === '/api/admin/security' || url.pathname === '/api/admin/security/test') {

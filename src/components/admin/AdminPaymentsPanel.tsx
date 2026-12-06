@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Copy, CreditCard, Globe, IndianRupee, Loader2, Plug, QrCode, Receipt, RefreshCw, Save, ShieldCheck, XCircle } from 'lucide-react';
+import PriceDisplaySettings from '@/components/admin/PriceDisplaySettings';
 
 export { CreditCard as AdminPaymentsIcon, Receipt as AdminOrdersIcon };
 
@@ -505,6 +506,8 @@ export default function AdminPaymentsPanel({ onNotify, section = 'methods' }: { 
           </div>
         </section>
       </div>
+
+      <PriceDisplaySettings />
 
       <section className={card} aria-label="Plans and prices">
         <h2 className="font-extrabold mb-1">Paid plans &amp; prices</h2>

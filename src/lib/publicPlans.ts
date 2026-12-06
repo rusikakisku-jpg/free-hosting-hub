@@ -22,8 +22,16 @@ export interface PaidPlanInfo {
   prices: Record<Currency, { 1: number; 12: number }>;
 }
 
+export interface PriceDisplay {
+  /** both = INR and USD shown; INR / USD = only that currency. */
+  mode: 'both' | Currency;
+  /** Currency shown first (big). */
+  primary: Currency;
+}
+
 export interface PublicPlans {
   paymentsOn: boolean;
+  display: PriceDisplay;
   free: { sites: number; diskMb: number; databases: number };
   plans: PaidPlanInfo[];
   loaded: boolean;
@@ -32,6 +40,7 @@ export interface PublicPlans {
 // Same values as the server defaults (worker.js BILLING_DEFAULTS and the free package).
 export const DEFAULT_PUBLIC_PLANS: PublicPlans = {
   paymentsOn: false,
+  display: { mode: 'both', primary: 'INR' },
   free: { sites: 1, diskMb: 5120, databases: 1 },
   plans: [
     { id: 'starter', name: 'Starter', sites: 3, diskMb: 10240, databases: 5, prices: { INR: { 1: 49, 12: 499 }, USD: { 1: 1.99, 12: 19.99 } } },
@@ -47,6 +56,19 @@ export const gb = (mb: number) => {
 
 export function formatMoney(currency: Currency, value: number) {
   return currency === 'INR' ? `₹${Math.round(value).toLocaleString('en-IN')}` : `$${Number(value).toFixed(2)}`;
+}
+
+/** Currencies to show, first = big price. */
+export function displayCurrencies(display: PriceDisplay): Currency[] {
+  if (display.mode !== 'both') return [display.mode];
+  return display.primary === 'USD' ? ['USD', 'INR'] : ['INR', 'USD'];
+}
+
+/** Price text in every shown currency, e.g. "₹49 / $1.99". */
+export function priceInAll(display: PriceDisplay, prices: Record<Currency, number>) {
+  return displayCurrencies(display)
+    .map((c) => formatMoney(c, prices[c]))
+    .join(' / ');
 }
 
 /** Features of the free plan (same wording everywhere). */
@@ -82,8 +104,10 @@ function fetchPlans(): Promise<PublicPlans | null> {
       .then((r) => r.json())
       .then((d) => {
         if (!d || !d.ok || !Array.isArray(d.plans) || !d.free) return null;
+        const mode = d.display?.mode === 'INR' || d.display?.mode === 'USD' ? d.display.mode : 'both';
         cache = {
           paymentsOn: Boolean(d.paymentsOn),
+          display: { mode, primary: mode === 'both' ? (d.display?.primary === 'USD' ? 'USD' : 'INR') : mode },
           free: {
             sites: Number(d.free.sites) || DEFAULT_PUBLIC_PLANS.free.sites,
             diskMb: Number(d.free.diskMb) || DEFAULT_PUBLIC_PLANS.free.diskMb,

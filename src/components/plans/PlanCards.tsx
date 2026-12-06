@@ -1,19 +1,43 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, Check, Clock, Crown, Rocket } from 'lucide-react';
-import { formatMoney, freePlanFeatures, paidPlanFeatures, usePublicPlans } from '@/lib/publicPlans';
+import { type Currency, formatMoney, freePlanFeatures, paidPlanFeatures, usePublicPlans } from '@/lib/publicPlans';
 
 /**
  * Plan cards for the public website (home page and pricing page). Prices and features come from the admin console
  * (Admin → Payments → "Paid plans & prices") through usePublicPlans, so they match the dashboard exactly.
  */
 export default function PlanCards({ signupHref = '/login/?mode=signup' }: { signupHref?: string }) {
-  const { paymentsOn, free, plans } = usePublicPlans();
+  const { paymentsOn, free, plans, display } = usePublicPlans();
+  // Visitors can switch the big price between INR and USD when the admin shows both.
+  const [cur, setCur] = useState<Currency>(display.primary);
+  useEffect(() => setCur(display.primary), [display.primary]);
+  const both = display.mode === 'both';
+  const main: Currency = display.mode === 'both' ? cur : display.mode;
+  const other: Currency = main === 'INR' ? 'USD' : 'INR';
   const cols = plans.length >= 2 ? 'lg:grid-cols-3' : plans.length === 1 ? 'md:grid-cols-2' : 'max-w-md mx-auto';
 
   return (
+    <div className="space-y-6">
+      {both && (
+        <div className="flex justify-center">
+          <div role="group" aria-label="Currency" className="inline-flex p-1 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm">
+            {(['INR', 'USD'] as Currency[]).map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCur(c)}
+                aria-pressed={main === c}
+                className={`px-4 py-2 rounded-xl text-sm font-bold transition ${main === c ? 'bg-indigo-600 text-white shadow' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+              >
+                {c === 'INR' ? '₹ INR' : '$ USD'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     <div className={`grid grid-cols-1 ${plans.length ? 'md:grid-cols-2' : ''} ${cols} gap-6 items-stretch`}>
       {/* Free */}
       <div className="h-full rounded-[1.75rem] p-px bg-gradient-to-b from-indigo-500 via-sky-400 to-cyan-300 shadow-2xl shadow-indigo-500/20">
@@ -25,10 +49,10 @@ export default function PlanCards({ signupHref = '/login/?mode=signup' }: { sign
             <span className="px-2.5 py-1 rounded-full bg-indigo-600 text-white text-[11px] font-bold">Available now</span>
           </div>
           <p className="mt-6 flex items-end gap-2">
-            <span className="text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white">{formatMoney('INR', 0)}</span>
+            <span className="text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white">{formatMoney(main, 0)}</span>
             <span className="pb-1.5 text-slate-500 font-medium">/ forever</span>
           </p>
-          <p className="mt-2 text-sm text-slate-500">No credit card needed.</p>
+          <p className="mt-2 text-sm text-slate-500">{both ? `${formatMoney(other, 0)} · ` : ''}No credit card needed.</p>
           <ul className="mt-7 space-y-3 text-sm text-slate-700 dark:text-slate-300 flex-1">
             {freePlanFeatures(free).map((t) => (
               <li key={t} className="flex items-start gap-3">
@@ -50,8 +74,8 @@ export default function PlanCards({ signupHref = '/login/?mode=signup' }: { sign
 
       {/* Paid plans */}
       {plans.map((p) => {
-        const monthly = p.prices.INR[1];
-        const yearly = p.prices.INR[12];
+        const monthly = p.prices[main][1];
+        const yearly = p.prices[main][12];
         const saving = monthly > 0 && yearly > 0 ? Math.round((1 - yearly / (monthly * 12)) * 100) : 0;
         return (
           <div
@@ -73,12 +97,17 @@ export default function PlanCards({ signupHref = '/login/?mode=signup' }: { sign
               )}
             </div>
             <p className="mt-6 flex items-end gap-2">
-              <span className="text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white">{formatMoney('INR', monthly)}</span>
+              <span className="text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white">{formatMoney(main, monthly)}</span>
               <span className="pb-1.5 text-slate-500 font-medium">/ month</span>
             </p>
             <p className="mt-2 text-sm text-slate-500">
-              or {formatMoney('INR', yearly)} for 12 months{saving > 0 ? ` (save ${saving}%)` : ''}
+              or {formatMoney(main, yearly)} for 12 months{saving > 0 ? ` (save ${saving}%)` : ''}
             </p>
+            {both && (
+              <p className="mt-1 text-xs text-slate-400">
+                {formatMoney(other, p.prices[other][1])} / month · {formatMoney(other, p.prices[other][12])} for 12 months
+              </p>
+            )}
             <ul className="mt-7 space-y-3 text-sm text-slate-700 dark:text-slate-300 flex-1">
               {paidPlanFeatures(p).map((t) => (
                 <li key={t} className="flex items-start gap-3">
@@ -98,6 +127,7 @@ export default function PlanCards({ signupHref = '/login/?mode=signup' }: { sign
           </div>
         );
       })}
+    </div>
     </div>
   );
 }
