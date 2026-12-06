@@ -4636,6 +4636,7 @@ ADMIN_CLEAN_SECTIONS.add('malware-scanner');
 ADMIN_CLEAN_SECTIONS.add('website-traffic');
 ADMIN_CLEAN_SECTIONS.add('user-activity');
 ADMIN_CLEAN_SECTIONS.add('backups');
+ADMIN_CLEAN_SECTIONS.add('security-bots');
 const DASHBOARD_CLEAN_SECTIONS = new Set(['hosting', 'domains', 'apps', 'databases', 'file-manager', 'email', 'cron-jobs', 'backups', 'support', 'plans', 'profile', 'security']);
 DASHBOARD_CLEAN_SECTIONS.add('login-history');
 DASHBOARD_CLEAN_SECTIONS.add('statistics');
@@ -7785,6 +7786,171 @@ async function handlePhpFtpPasswordApi(request, env) {
   return jsonResponse({ ok: true, ftpPassword: password, message: 'Password changed. The old password no longer works.' });
 }
 
+// ===================== Security & bots: captcha secret, captcha on login / website create, HSTS, AI crawlers =====================
+// Admin → Security & Bots. The Turnstile secret can be saved there (AES-GCM encrypted, write-only); the TURNSTILE_SECRET_KEY
+// Worker secret still works and wins when set. Captcha is also required on email sign-in and on free website creation
+// (sign-up, password reset and contact already use it). HSTS is sent on our domains and on hosted websites, and known AI
+// crawlers are refused on hosted websites (*.sitelive365.com). Everything is switchable in the admin panel.
+const SECURITY_DEFAULTS = { hsts: true, hstsMaxAge: 31536000, blockAiOnSites: true, captchaLogin: true, captchaCreate: true };
+const AI_CRAWLER_RE = /GPTBot|ChatGPT-User|OAI-SearchBot|CCBot|ClaudeBot|Claude-Web|Claude-SearchBot|Claude-User|anthropic-ai|Bytespider|PerplexityBot|Perplexity-User|Amazonbot|Applebot-Extended|meta-externalagent|meta-externalfetcher|FacebookBot|cohere-ai|cohere-training-data-crawler|Diffbot|ImagesiftBot|Omgilibot|omgili|YouBot|Timpibot|AI2Bot|Ai2Bot-Dolma|DuckAssistBot|Kangaroo Bot|PanguBot|Scrapy|img2dataset|Webzio-Extended|MistralAI-User|Novellum/i;
+let securityCache = { at: 0, settings: null, secret: '' };
+
+async function getSecuritySettings(env) {
+  if (securityCache.settings && Date.now() - securityCache.at < 60000) return securityCache;
+  const out = { at: Date.now(), settings: { ...SECURITY_DEFAULTS }, secret: '' };
+  try {
+    if (env.DB) {
+      const s = (await getKvJson(env.DB, 'security_settings').catch(() => null)) || {};
+      for (const k of ['hsts', 'blockAiOnSites', 'captchaLogin', 'captchaCreate']) if (typeof s[k] === 'boolean') out.settings[k] = s[k];
+      const age = Math.round(Number(s.hstsMaxAge));
+      if ([86400, 2592000, 15552000, 31536000, 63072000].includes(age)) out.settings.hstsMaxAge = age;
+      const enc = await getKvJson(env.DB, 'turnstile_secret').catch(() => null);
+      if (enc?.value) out.secret = String((await decryptSecretValue(env, enc.value).catch(() => '')) || '');
+    }
+  } catch {
+    // Defaults
+  }
+  securityCache = out;
+  return out;
+}
+
+/** The Worker env, plus the Turnstile secret saved in the admin panel (only when the Worker secret is not set). */
+function envWithTurnstileSecret(env, sec) {
+  if (String(env.TURNSTILE_SECRET_KEY || '').trim() || !sec.secret) return env;
+  return { ...env, TURNSTILE_SECRET_KEY: sec.secret };
+}
+
+function isOwnDomainHost(env, host) {
+  return host === STATIC_MAIN_ROOT || host.endsWith(`.${STATIC_MAIN_ROOT}`) || staticSiteDomains(env).some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+function withSecurityHeaders(response, sec, host) {
+  if (!sec.settings.hsts || response.status === 101 || !response.headers || response.headers.has('strict-transport-security')) return response;
+  const value = `max-age=${sec.settings.hstsMaxAge}${host === STATIC_MAIN_ROOT || host.endsWith(`.${STATIC_MAIN_ROOT}`) ? '; includeSubDomains' : ''}`;
+  try {
+    response.headers.set('strict-transport-security', value);
+    return response;
+  } catch {
+    // Immutable headers (passed-through responses): copy
+    const copy = new Response(response.body, response);
+    copy.headers.set('strict-transport-security', value);
+    return copy;
+  }
+}
+
+async function fetchWithSecurity(inner, request, env, ctx) {
+  const url = new URL(request.url);
+  const host = url.hostname.toLowerCase();
+  const sec = await getSecuritySettings(env);
+  const env2 = envWithTurnstileSecret(env, sec);
+  const own = url.protocol === 'https:' && isOwnDomainHost(env, host);
+  // AI crawlers on hosted websites
+  if (sec.settings.blockAiOnSites && isHostedSiteHost(env, host) && AI_CRAWLER_RE.test(String(request.headers.get('user-agent') || ''))) {
+    const blocked = new Response('AI crawlers are not allowed on this website.', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noai, noimageai' } });
+    await recordSiteTraffic(env2, ctx, request, blocked, host).catch(() => undefined);
+    return own ? withSecurityHeaders(blocked, sec, host) : blocked;
+  }
+  // Captcha on email sign-in and free website creation (only when Turnstile is fully configured)
+  if (request.method === 'POST' && ((url.pathname === '/api/auth/login' && sec.settings.captchaLogin) || (url.pathname === '/api/php/create' && sec.settings.captchaCreate)) && env2.DB) {
+    try {
+      const settings = (await getKvJson(env2.DB, 'site_settings').catch(() => null)) || {};
+      if (turnstileRequired(env2, settings)) {
+        const body = await request.clone().json().catch(() => ({}));
+        if (!(await verifyTurnstile(env2, settings, body?.turnstileToken, getClientIp(request)))) {
+          const failed = captchaFailedResponse();
+          return own ? withSecurityHeaders(failed, sec, host) : failed;
+        }
+      }
+    } catch {
+      // Fall through: the normal handler (and its rate limits) still apply
+    }
+  }
+  const response = await inner(request, env2, ctx);
+  return own ? withSecurityHeaders(response, sec, host) : response;
+}
+
+/** Admin (setup host): GET/POST /api/admin/security, POST /api/admin/security/test */
+async function handleAdminSecurityApi(request, env, url) {
+  if (!(await verifyAdminCookie(request, env))) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  if (!db) return jsonResponse({ ok: false, error: 'Database is not connected.' }, 503);
+  await ensureD1Schema(db);
+  const describe = async () => {
+    securityCache = { at: 0, settings: null, secret: '' };
+    const sec = await getSecuritySettings(env);
+    const site = (await getKvJson(db, 'site_settings').catch(() => null)) || {};
+    const envSecret = Boolean(String(env.TURNSTILE_SECRET_KEY || '').trim());
+    const effectiveSecret = envSecret ? String(env.TURNSTILE_SECRET_KEY).trim() : sec.secret;
+    return {
+      ok: true,
+      settings: sec.settings,
+      captcha: {
+        enabled: site.enableTurnstileCaptcha === true,
+        siteKey: String(site.turnstileSiteKey || ''),
+        secretSource: envSecret ? 'worker' : sec.secret ? 'admin' : 'none',
+        secretMasked: effectiveSecret ? `•••• ${effectiveSecret.slice(-4)}` : '',
+        active: turnstileRequired({ ...env, TURNSTILE_SECRET_KEY: effectiveSecret }, site),
+        forms: ['Sign up', 'Password reset', 'Contact form', ...(sec.settings.captchaLogin ? ['Sign in (email)'] : []), ...(sec.settings.captchaCreate ? ['Create free website'] : []), 'Paid checkout'],
+      },
+    };
+  };
+  if (url.pathname === '/api/admin/security' && request.method === 'GET') return jsonResponse(await describe());
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid request payload.' }, 400);
+  }
+  if (url.pathname === '/api/admin/security/test') {
+    const secret = String(body.secret || '').trim() || String(env.TURNSTILE_SECRET_KEY || '').trim() || (await getSecuritySettings(env)).secret;
+    if (!secret) return jsonResponse({ ok: false, error: 'No secret key saved yet.' }, 400);
+    try {
+      const form = new FormData();
+      form.set('secret', secret);
+      form.set('response', 'fhh-key-test');
+      const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form });
+      const data = await res.json().catch(() => ({}));
+      const codes = Array.isArray(data['error-codes']) ? data['error-codes'] : [];
+      if (codes.includes('invalid-input-secret') || codes.includes('missing-input-secret')) return jsonResponse({ ok: false, error: 'Cloudflare says this secret key is not valid.' }, 400);
+      return jsonResponse({ ok: true, message: 'The secret key is valid.' });
+    } catch {
+      return jsonResponse({ ok: false, error: 'Could not reach Cloudflare. Try again.' }, 502);
+    }
+  }
+  if (url.pathname === '/api/admin/security') {
+    const cur = (await getKvJson(db, 'security_settings').catch(() => null)) || {};
+    const next = { ...SECURITY_DEFAULTS, ...cur };
+    for (const k of ['hsts', 'blockAiOnSites', 'captchaLogin', 'captchaCreate']) if (typeof body[k] === 'boolean') next[k] = body[k];
+    if (body.hstsMaxAge !== undefined) {
+      const age = Math.round(Number(body.hstsMaxAge));
+      if (![86400, 2592000, 15552000, 31536000, 63072000].includes(age)) return jsonResponse({ ok: false, error: 'Invalid HSTS duration.' }, 400);
+      next.hstsMaxAge = age;
+    }
+    await setKvJson(db, 'security_settings', next);
+    // Captcha keys / switch (site_settings is shared with the existing Settings page; only these fields change)
+    if (body.captcha && typeof body.captcha === 'object') {
+      const site = (await getKvJson(db, 'site_settings').catch(() => null)) || {};
+      if (typeof body.captcha.siteKey === 'string') {
+        const key = body.captcha.siteKey.trim();
+        if (key && !/^[0-9A-Za-z_-]{10,100}$/.test(key)) return jsonResponse({ ok: false, error: 'The site key does not look right.' }, 400);
+        site.turnstileSiteKey = key;
+      }
+      if (typeof body.captcha.enabled === 'boolean') site.enableTurnstileCaptcha = body.captcha.enabled;
+      await setKvJson(db, 'site_settings', site);
+      if (typeof body.captcha.secret === 'string' && body.captcha.secret.trim()) {
+        const secret = body.captcha.secret.trim();
+        if (!/^[0-9A-Za-z_.-]{10,200}$/.test(secret)) return jsonResponse({ ok: false, error: 'The secret key does not look right.' }, 400);
+        await setKvJson(db, 'turnstile_secret', { value: await encryptSecretValue(env, secret), at: new Date().toISOString() });
+      }
+      if (body.captcha.removeSecret === true) await setKvJson(db, 'turnstile_secret', {});
+    }
+    const out = await describe();
+    return jsonResponse({ ...out, message: 'Security settings saved.' });
+  }
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -9018,6 +9184,11 @@ const worker = {
     if (url.pathname === '/api/account/login-history') {
       return handleAccountLoginHistoryApi(request, env);
     }
+    // Security & bots settings (setup host only).
+    if (url.pathname === '/api/admin/security' || url.pathname === '/api/admin/security/test') {
+      if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
+      return handleAdminSecurityApi(request, env, url);
+    }
     // Admin overview (real numbers) and website backups (setup host only).
     if (url.pathname === '/api/admin/overview' || url.pathname === '/api/admin/backups' || url.pathname.startsWith('/api/admin/backups/')) {
       if (host !== ADMIN_HOST) return jsonResponse({ ok: false, error: 'Not found' }, 404);
@@ -9184,6 +9355,12 @@ worker.fetch = async function fetchWithCustomDomains(request, env, ctx) {
   const customDomainResponse = await maybeServePhpCustomDomain(env, ctx, request, new URL(request.url).hostname.toLowerCase());
   if (customDomainResponse) return customDomainResponse;
   return fhhFetchBeforeCustomDomains(request, env, ctx);
+};
+
+// Security layer (captcha secret, captcha gates, HSTS, AI crawlers) around everything above.
+const fhhFetchBeforeSecurity = worker.fetch;
+worker.fetch = function fetchWithSecurityLayer(request, env, ctx) {
+  return fetchWithSecurity(fhhFetchBeforeSecurity, request, env, ctx);
 };
 
 export default worker;

@@ -382,7 +382,7 @@ export default function LoginPage() {
             : resetStep === 'verify_otp'
             ? { email: normalizedEmail, code: otpCode.trim() }
             : { email: normalizedEmail, resetToken, newPassword }
-          : { email: normalizedEmail, password, remember: rememberMe };
+          : { email: normalizedEmail, password, remember: rememberMe, turnstileToken };
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -403,7 +403,7 @@ export default function LoginPage() {
         user?: AuthSession;
       };
 
-      if (captchaSiteKey && (mode === 'signup' || (mode === 'reset' && resetStep === 'request'))) {
+      if (captchaSiteKey && (mode === 'signup' || mode === 'login' || (mode === 'reset' && resetStep === 'request'))) {
         setTurnstileResetSignal((n) => n + 1);
       }
 
@@ -1115,7 +1115,7 @@ export default function LoginPage() {
                 )}
               </div>
 
-              {captchaSiteKey && mode === 'signup' && (
+              {captchaSiteKey && (mode === 'signup' || mode === 'login') && (
                 <TurnstileWidget siteKey={captchaSiteKey} onToken={setTurnstileToken} resetSignal={turnstileResetSignal} />
               )}
 

@@ -183,6 +183,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
   const [gateway, setGateway] = useState('');
   const [phone, setPhone] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [createCaptchaReset, setCreateCaptchaReset] = useState(0);
   const [renewId, setRenewId] = useState('');
   const [returnInfo, setReturnInfo] = useState<{ state: 'checking' | 'pending' | 'failed' | 'cancelled' | 'attention' | 'renewed' | 'awaiting'; text: string } | null>(null);
   const [upiPay, setUpiPay] = useState<{ orderId: string; vpa: string; payeeName: string; note: string; amount: string; reference: string; uri: string } | null>(null);
@@ -312,7 +313,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(slotId ? { subscriptionId: slotId, subdomain: name, extension } : { subdomain: name, extension, plan: 'free' }),
+      body: JSON.stringify(slotId ? { subscriptionId: slotId, subdomain: name, extension } : { subdomain: name, extension, plan: 'free', turnstileToken }),
     }).catch(() => null);
     const data = (await res?.json().catch(() => null)) as {
       ok?: boolean;
@@ -328,6 +329,9 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
       void loadBilling();
     } else {
       setError(data?.error || 'Could not create the website. Please try again.');
+      // A captcha token works once: get a fresh one for the next try.
+      setTurnstileToken('');
+      setCreateCaptchaReset((n) => n + 1);
     }
   };
 
@@ -1018,6 +1022,9 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
               </p>
             )}
             {chosen.kind === 'paid' && chosenPlan && paymentBlock(chosen.id)}
+            {chosen.kind === 'free' && billing?.turnstileSiteKey && (
+              <TurnstileWidget siteKey={billing.turnstileSiteKey} onToken={setTurnstileToken} resetSignal={createCaptchaReset} />
+            )}
             <div className="flex justify-between gap-2">
               <button
                 type="button"
@@ -1030,7 +1037,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
               {chosen.kind !== 'paid' && (
               <button
                 type="button"
-                disabled={busy || !chosenPlan}
+                disabled={busy || !chosenPlan || (chosen.kind === 'free' && Boolean(billing?.turnstileSiteKey) && !turnstileToken)}
                 onClick={() => void create()}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-sm font-extrabold shadow-lg shadow-indigo-600/25 disabled:opacity-60"
               >

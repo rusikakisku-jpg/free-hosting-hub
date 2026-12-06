@@ -51,6 +51,7 @@ import AdminTrafficPanel, { AdminTrafficIcon } from './AdminTrafficPanel';
 import AdminActivityPanel, { AdminActivityIcon } from './AdminActivityPanel';
 import AdminBackupsPanel, { AdminBackupsIcon } from './AdminBackupsPanel';
 import AdminOverviewPanel from './AdminOverviewPanel';
+import AdminSecurityPanel, { AdminSecurityIcon } from './AdminSecurityPanel';
 import AdminUserDetailPanel from './AdminUserDetailPanel';
 import { DomainsSslPanel } from './DomainsSslPanel';
 import { SupportDeskPanel } from './SupportDeskPanel';
@@ -148,6 +149,7 @@ const ADMIN_MALWARE_TAB = 'malwareScanner' as string as AdminTab;
 const ADMIN_TRAFFIC_TAB = 'websiteTraffic' as string as AdminTab;
 const ADMIN_ACTIVITY_TAB = 'userActivity' as string as AdminTab;
 const ADMIN_BACKUPS_TAB = 'websiteBackups' as string as AdminTab;
+const ADMIN_SECURITY_TAB = 'securityBots' as string as AdminTab;
 /** The old Overview used sample charts; AdminOverviewPanel shows real numbers. */
 const SHOW_LEGACY_ADMIN_OVERVIEW = false;
 
@@ -166,6 +168,7 @@ const ADMIN_TAB_SLUGS: Record<string, string> = {
   websiteTraffic: 'website-traffic',
   userActivity: 'user-activity',
   websiteBackups: 'backups',
+  securityBots: 'security-bots',
   domains: 'domains',
   plans: 'plans',
   tickets: 'support',
@@ -607,6 +610,7 @@ export function AdminDashboard() {
         { id: ADMIN_SERVERS_TAB, label: 'Servers', icon: AdminServersIcon },
         { id: ADMIN_MALWARE_TAB, label: 'Malware Scanner', icon: AdminMalwareIcon },
         { id: ADMIN_BACKUPS_TAB, label: 'Backups', icon: AdminBackupsIcon },
+        { id: ADMIN_SECURITY_TAB, label: 'Security & Bots', icon: AdminSecurityIcon },
         { id: ADMIN_PHP_TAB, label: 'PHP Websites', icon: AdminPhpSitesIcon },
         { id: ADMIN_PAYMENTS_TAB, label: 'Payment Methods', icon: AdminPaymentsIcon },
         { id: ADMIN_ORDERS_TAB, label: 'Orders & Subscriptions', icon: AdminOrdersIcon },
@@ -983,6 +987,7 @@ export function AdminDashboard() {
           {/* TAB 1: OVERVIEW (BEST GRAPHIC UI) */}
           {tab === 'overview' && !SHOW_LEGACY_ADMIN_OVERVIEW && <AdminOverviewPanel onGo={(slug) => setTab(ADMIN_TAB_FROM_SLUG[slug] || 'overview')} />}
           {tab === ADMIN_BACKUPS_TAB && <AdminBackupsPanel onNotify={notify} />}
+          {tab === ADMIN_SECURITY_TAB && <AdminSecurityPanel onNotify={notify} />}
           {tab === 'overview' && SHOW_LEGACY_ADMIN_OVERVIEW && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
