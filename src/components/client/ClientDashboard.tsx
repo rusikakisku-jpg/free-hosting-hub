@@ -67,6 +67,7 @@ import HostingCenterPanel from '@/components/client/HostingCenterPanel';
 import DomainsManagerPanel from '@/components/client/DomainsManagerPanel';
 import MySQLDatabasesPanel from '@/components/client/MySQLDatabasesPanel';
 import FileManagerPanel from '@/components/client/FileManagerPanel';
+import FileManagerPro from '@/components/client/fm/FileManagerPro';
 import PlansPanel from '@/components/client/PlansPanel';
 import LoginHistoryPanel from '@/components/client/LoginHistoryPanel';
 import StatisticsPanel from '@/components/client/StatisticsPanel';
@@ -259,6 +260,8 @@ const SHOW_LEGACY_DOMAINS_UI = false;
  */
 const SHOW_LEGACY_DATABASES_UI = false;
 const SHOW_LEGACY_FILE_MANAGER_UI = false;
+/** File Manager Pro (copy/move, ZIP, permissions, big uploads, code editor). false = the earlier FileManagerPanel. */
+const USE_FILE_MANAGER_PRO = true;
 
 /**
  * Plans are chosen for each website (Create Website wizard), so the account has no subscription plan.
@@ -2577,7 +2580,7 @@ export default function ClientDashboard({
               )}
 
               {/* PROPER FILE MANAGER TAB */}
-              {activeTab === 'files' && <FileManagerPanel />}
+              {activeTab === 'files' && (USE_FILE_MANAGER_PRO ? <FileManagerPro /> : <FileManagerPanel />)}
               {activeTab === 'files' && SHOW_LEGACY_FILE_MANAGER_UI && (
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">

@@ -49,7 +49,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "6"
+VERSION = "7"
 SECRET = open("/etc/fhh/node-api.secret").read().strip().encode()
 BIN = "/usr/local/hestia/bin/"
 MAX_BODY = 15 * 1024 * 1024  # file manager uploads (10 MB file as base64)
@@ -701,6 +701,41 @@ def op_domain_alias(args):
     return {"alias": alias, "action": action}
 
 
+FSX_HELPER = "/usr/local/sbin/fhh-fsx-helper.py"
+FSX_OPS = {"list", "search", "size", "read_chunk", "write_chunk", "new_file", "copy", "move", "delete", "chmod", "compress", "extract"}
+
+
+def op_fsx(args):
+    """File Manager Pro operation (copy, move, zip, extract, permissions, search, uploads and downloads in
+    pieces). Runs as the site's own Linux user inside its public_html, like op_fs."""
+    user = need(args, "user", RE_USER)
+    domain = need(args, "domain", RE_DOMAIN)
+    action = args.get("action")
+    if action not in FSX_OPS:
+        raise ApiError("invalid action")
+    root = f"/home/{user}/web/{domain}/public_html"
+    if not os.path.isdir(root) or os.path.realpath(root) != root:
+        raise ApiError("site not found")
+    try:
+        pw = pwd.getpwnam(user)
+    except KeyError:
+        raise ApiError("site not found")
+    if pw.pw_uid < 1000:
+        raise ApiError("site not found")
+    payload = json.dumps({"root": root, "op": action, "args": args.get("args") if isinstance(args.get("args"), dict) else {}})
+    result = subprocess.run(
+        ["/usr/bin/setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups", "--reset-env",
+         "/usr/bin/nice", "-n", "10", "/usr/bin/python3", "-I", FSX_HELPER],
+        input=payload, capture_output=True, text=True, timeout=280, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+    try:
+        out = json.loads(result.stdout)
+    except ValueError:
+        raise ApiError("file operation failed")
+    if not out.get("ok"):
+        raise ApiError(str(out.get("error") or "file operation failed")[:600])
+    return out.get("result") or {}
+
+
 OPS = {
     "ping": (op_ping, False),
     "create_site": (op_create_site, True),
@@ -726,6 +761,7 @@ OPS = {
     "backup_overview": (op_backup_overview, False),
     "domain_alias": (op_domain_alias, True),
     "accounts_usage": (op_accounts_usage, False),
+    "fsx": (op_fsx, False),
 }
 
 
@@ -1078,6 +1114,796 @@ if __name__ == "__main__":
 FHHFSEOF
 chown root:root /usr/local/sbin/fhh-fs-helper.py
 chmod 755 /usr/local/sbin/fhh-fs-helper.py
+
+# File Manager Pro helper (copy, move, zip / extract, permissions, search, big uploads): also run as the site's user.
+cat > /usr/local/sbin/fhh-fsx-helper.py <<'FHHFSXEOF'
+#!/usr/bin/env python3
+"""Free Hosting Hub File Manager Pro helper.
+
+Runs as the website's own Linux user (started by the Node API with setpriv), so it can only touch what
+that user may touch. Every path is relative to the site's public_html and is opened one component at a
+time with O_NOFOLLOW, so "..", absolute paths and symlinks can never lead outside public_html.
+Symbolic links are never followed, copied or created (archives too).
+Input: one JSON object on stdin. Output: one JSON object on stdout.
+
+Operations: list, search, size, read_chunk, write_chunk, new_file, copy, move, delete, chmod, compress, extract.
+"""
+import base64
+import json
+import os
+import stat
+import sys
+import tarfile
+import time
+import zipfile
+
+CHUNK_MAX = 4 * 1024 * 1024
+UPLOAD_MAX = 512 * 1024 * 1024
+MAX_ENTRIES = 5000
+WALK_MAX = 50000
+COPY_MAX_BYTES = 2 * 1024 * 1024 * 1024
+ARCHIVE_MAX_BYTES = 1024 * 1024 * 1024
+ARCHIVE_MAX_ENTRIES = 30000
+SEARCH_MAX = 500
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+PART_PREFIX = ".fhh-up-"
+TOKEN_CHARS = set("0123456789abcdef")
+
+
+class Fail(Exception):
+    pass
+
+
+def parts_of(path):
+    if not isinstance(path, str) or len(path) > 1024 or "\x00" in path or "\\" in path:
+        raise Fail("invalid path")
+    parts = [p for p in path.strip("/").split("/") if p != ""]
+    for p in parts:
+        if p in (".", "..") or len(p.encode()) > 255:
+            raise Fail("invalid path")
+    return parts
+
+
+def valid_name(name):
+    return isinstance(name, str) and name not in ("", ".", "..") and "/" not in name and "\\" not in name \
+        and "\x00" not in name and len(name.encode()) <= 255
+
+
+def open_dir(root_fd, parts):
+    """Opens the directory parts (relative to root_fd) without following any symlink."""
+    fd = os.dup(root_fd)
+    try:
+        for p in parts:
+            nxt = os.open(p, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except OSError:
+        os.close(fd)
+        raise Fail("folder not found")
+
+
+def split_target(path):
+    parts = parts_of(path)
+    if not parts:
+        raise Fail("invalid path")
+    return parts[:-1], parts[-1]
+
+
+def lstat_at(fd, name):
+    try:
+        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def kind(st):
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if stat.S_ISDIR(st.st_mode):
+        return "dir"
+    return "file"
+
+
+def entry(name, st):
+    return {"name": name, "type": kind(st), "size": st.st_size, "mtime": int(st.st_mtime), "perm": format(stat.S_IMODE(st.st_mode), "03o")}
+
+
+def quota_fail(e, default):
+    raise Fail("disk quota exceeded (your storage is full)" if getattr(e, "errno", 0) == 122 else default)
+
+
+# ---------------------------------------------------------------- browse
+
+def op_list(root_fd, a):
+    fd = open_dir(root_fd, parts_of(a.get("path", "")))
+    try:
+        entries = []
+        truncated = False
+        now = time.time()
+        for name in os.listdir(fd):
+            st = lstat_at(fd, name)
+            if st is None:
+                continue
+            if name.startswith(PART_PREFIX):
+                # Unfinished uploads are hidden; ones older than a day are removed.
+                if stat.S_ISREG(st.st_mode) and now - st.st_mtime > 86400:
+                    try:
+                        os.unlink(name, dir_fd=fd)
+                    except OSError:
+                        pass
+                continue
+            if len(entries) >= MAX_ENTRIES:
+                truncated = True
+                break
+            entries.append(entry(name, st))
+        entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+        return {"entries": entries, "truncated": truncated}
+    finally:
+        os.close(fd)
+
+
+def walk(dir_fd, rel, visit, budget):
+    """Depth-first walk below dir_fd (never follows links). visit(rel_path, name, st) -> False stops."""
+    try:
+        names = os.listdir(dir_fd)
+    except OSError:
+        return True
+    for name in names:
+        budget[0] -= 1
+        if budget[0] < 0:
+            return False
+        st = lstat_at(dir_fd, name)
+        if st is None:
+            continue
+        path = f"{rel}/{name}" if rel else name
+        if visit(path, name, st) is False:
+            return False
+        if stat.S_ISDIR(st.st_mode):
+            try:
+                sub = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+            except OSError:
+                continue
+            try:
+                if not walk(sub, path, visit, budget):
+                    return False
+            finally:
+                os.close(sub)
+    return True
+
+
+def op_search(root_fd, a):
+    q = str(a.get("q", "")).strip().lower()
+    if not q or len(q) > 100:
+        raise Fail("type something to search")
+    base = parts_of(a.get("path", ""))
+    fd = open_dir(root_fd, base)
+    found = []
+    budget = [WALK_MAX]
+    prefix = "/".join(base)
+
+    def visit(path, name, st):
+        if q in name.lower() and not name.startswith(PART_PREFIX):
+            e = entry(name, st)
+            e["path"] = f"{prefix}/{path}" if prefix else path
+            found.append(e)
+            if len(found) >= SEARCH_MAX:
+                return False
+        return True
+
+    try:
+        complete = walk(fd, "", visit, budget)
+    finally:
+        os.close(fd)
+    found.sort(key=lambda e: (e["type"] != "dir", e["path"].lower()))
+    return {"results": found, "truncated": not complete}
+
+
+def op_size(root_fd, a):
+    parts = parts_of(a.get("path", ""))
+    fd = open_dir(root_fd, parts)
+    total = [0, 0, 0]  # bytes, files, folders
+    budget = [WALK_MAX * 4]
+
+    def visit(path, name, st):
+        if stat.S_ISDIR(st.st_mode):
+            total[2] += 1
+        elif stat.S_ISREG(st.st_mode):
+            total[0] += st.st_blocks * 512 if st.st_blocks else st.st_size
+            total[1] += 1
+        return True
+
+    try:
+        complete = walk(fd, "", visit, budget)
+    finally:
+        os.close(fd)
+    return {"bytes": total[0], "files": total[1], "folders": total[2], "complete": complete}
+
+
+# ---------------------------------------------------------------- read / write in chunks
+
+def op_read_chunk(root_fd, a):
+    dirs, name = split_target(a.get("path", ""))
+    offset = a.get("offset", 0)
+    if not isinstance(offset, int) or offset < 0:
+        raise Fail("invalid offset")
+    fd = open_dir(root_fd, dirs)
+    try:
+        try:
+            ffd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        except OSError:
+            raise Fail("file not found")
+        with os.fdopen(ffd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise Fail("not a file")
+            f.seek(offset)
+            data = f.read(CHUNK_MAX)
+        return {"content": base64.b64encode(data).decode(), "size": st.st_size, "offset": offset,
+                "eof": offset + len(data) >= st.st_size}
+    finally:
+        os.close(fd)
+
+
+def op_write_chunk(root_fd, a):
+    """Upload in pieces: each piece is written at its offset into a hidden part file (safe to repeat);
+    the last call (final=true) checks the size and moves the part file to its real name."""
+    dirs, name = split_target(a.get("path", ""))
+    token = str(a.get("token", ""))
+    if len(token) != 32 or not set(token) <= TOKEN_CHARS:
+        raise Fail("invalid upload token")
+    offset = a.get("offset", 0)
+    total = a.get("total", 0)
+    if not isinstance(offset, int) or not isinstance(total, int) or offset < 0 or total < 0 or total > UPLOAD_MAX:
+        raise Fail("file is too large (max 512 MB here; use FTP for bigger files)")
+    try:
+        data = base64.b64decode(a.get("content", ""), validate=True)
+    except (ValueError, TypeError):
+        raise Fail("invalid content")
+    if len(data) > CHUNK_MAX or offset + len(data) > total:
+        raise Fail("invalid chunk")
+    overwrite = bool(a.get("overwrite"))
+    fd = open_dir(root_fd, dirs)
+    part = PART_PREFIX + token
+    try:
+        existing = lstat_at(fd, name)
+        if existing is not None and (not stat.S_ISREG(existing.st_mode) or not overwrite):
+            if not stat.S_ISREG(existing.st_mode):
+                raise Fail("a folder or link with this name already exists")
+            raise Fail("a file with this name already exists")
+        try:
+            if offset == 0:
+                pfd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=fd)
+            else:
+                pfd = os.open(part, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        except FileNotFoundError:
+            raise Fail("upload expired, please upload again")
+        except OSError as e:
+            quota_fail(e, "could not save the file")
+        try:
+            if not stat.S_ISREG(os.fstat(pfd).st_mode):
+                raise Fail("invalid upload")
+            if offset == 0:
+                os.ftruncate(pfd, 0)
+            os.pwrite(pfd, data, offset)
+        except OSError as e:
+            os.close(pfd)
+            try:
+                os.unlink(part, dir_fd=fd)
+            except OSError:
+                pass
+            quota_fail(e, "could not save the file")
+        else:
+            os.close(pfd)
+        if not a.get("final"):
+            return {"received": offset + len(data)}
+        st = lstat_at(fd, part)
+        if st is None or st.st_size != total:
+            try:
+                os.unlink(part, dir_fd=fd)
+            except OSError:
+                pass
+            raise Fail("upload incomplete, please try again")
+        os.rename(part, name, src_dir_fd=fd, dst_dir_fd=fd)
+        return {"size": total}
+    finally:
+        os.close(fd)
+
+
+def op_new_file(root_fd, a):
+    dirs, name = split_target(a.get("path", ""))
+    fd = open_dir(root_fd, dirs)
+    try:
+        try:
+            nfd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=fd)
+        except FileExistsError:
+            raise Fail("a file or folder with this name already exists")
+        except OSError as e:
+            quota_fail(e, "could not create the file")
+        os.close(nfd)
+        return {}
+    finally:
+        os.close(fd)
+
+
+# ---------------------------------------------------------------- copy / move / delete / chmod
+
+def free_name(dir_fd, name):
+    """name, or 'name-copy.ext', 'name-copy2.ext' ... (first one not used in dir_fd)."""
+    if lstat_at(dir_fd, name) is None:
+        return name
+    dot = name.rfind(".")
+    stem, ext = (name[:dot], name[dot:]) if dot > 0 else (name, "")
+    for i in range(1, 1000):
+        cand = f"{stem}-copy{'' if i == 1 else i}{ext}"
+        if len(cand.encode()) <= 255 and lstat_at(dir_fd, cand) is None:
+            return cand
+    raise Fail("too many copies with this name")
+
+
+def copy_file(src_dir, sname, dst_dir, dname, budget):
+    sfd = os.open(sname, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=src_dir)
+    try:
+        st = os.fstat(sfd)
+        if not stat.S_ISREG(st.st_mode):
+            return
+        budget[0] -= st.st_size
+        if budget[0] < 0:
+            raise Fail("too much data to copy at once (max 2 GB)")
+        dfd = os.open(dname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, stat.S_IMODE(st.st_mode) & 0o777, dir_fd=dst_dir)
+        try:
+            while True:
+                buf = os.read(sfd, 1024 * 1024)
+                if not buf:
+                    break
+                view = memoryview(buf)
+                while view:
+                    n = os.write(dfd, view)
+                    view = view[n:]
+        except OSError as e:
+            os.close(dfd)
+            dfd = -1
+            try:
+                os.unlink(dname, dir_fd=dst_dir)
+            except OSError:
+                pass
+            quota_fail(e, "copy failed")
+        finally:
+            if dfd >= 0:
+                os.close(dfd)
+    finally:
+        os.close(sfd)
+
+
+def copy_tree(src_dir, sname, dst_dir, dname, budget):
+    st = lstat_at(src_dir, sname)
+    if st is None or stat.S_ISLNK(st.st_mode):
+        return
+    budget[1] -= 1
+    if budget[1] < 0:
+        raise Fail("too many files to copy at once")
+    if stat.S_ISREG(st.st_mode):
+        return copy_file(src_dir, sname, dst_dir, dname, budget)
+    if not stat.S_ISDIR(st.st_mode):
+        return
+    try:
+        os.mkdir(dname, 0o755, dir_fd=dst_dir)
+    except OSError as e:
+        quota_fail(e, "copy failed")
+    s = os.open(sname, DIR_FLAGS, dir_fd=src_dir)
+    try:
+        d = os.open(dname, DIR_FLAGS, dir_fd=dst_dir)
+        try:
+            for child in os.listdir(s):
+                copy_tree(s, child, d, child, budget)
+        finally:
+            os.close(d)
+    finally:
+        os.close(s)
+
+
+def inside(child, parent):
+    return len(child) >= len(parent) and child[:len(parent)] == parent
+
+
+def path_list(a):
+    paths = a.get("paths")
+    if not isinstance(paths, list) or not paths or len(paths) > 1000:
+        raise Fail("nothing selected")
+    return [split_target(p) for p in paths]
+
+
+def op_copy(root_fd, a):
+    dest = parts_of(a.get("dest", ""))
+    items = path_list(a)
+    budget = [COPY_MAX_BYTES, 100000]
+    dfd = open_dir(root_fd, dest)
+    done, errors = [], []
+    try:
+        for dirs, name in items:
+            if inside(dest, dirs + [name]):
+                errors.append(f"{name}: cannot copy a folder into itself")
+                continue
+            sfd = open_dir(root_fd, dirs)
+            try:
+                if lstat_at(sfd, name) is None:
+                    errors.append(f"{name}: not found")
+                    continue
+                target = free_name(dfd, name)
+                copy_tree(sfd, name, dfd, target, budget)
+                done.append(target)
+            except Fail as e:
+                errors.append(f"{name}: {e}")
+                if "quota" in str(e) or "too m" in str(e):
+                    break
+            finally:
+                os.close(sfd)
+    finally:
+        os.close(dfd)
+    return {"done": done, "errors": errors}
+
+
+def op_move(root_fd, a):
+    dest = parts_of(a.get("dest", ""))
+    items = path_list(a)
+    dfd = open_dir(root_fd, dest)
+    done, errors = [], []
+    try:
+        for dirs, name in items:
+            if dirs == dest:
+                continue
+            if inside(dest, dirs + [name]):
+                errors.append(f"{name}: cannot move a folder into itself")
+                continue
+            sfd = open_dir(root_fd, dirs)
+            try:
+                if lstat_at(sfd, name) is None:
+                    errors.append(f"{name}: not found")
+                elif lstat_at(dfd, name) is not None:
+                    errors.append(f"{name}: already exists in the destination folder")
+                else:
+                    os.rename(name, name, src_dir_fd=sfd, dst_dir_fd=dfd)
+                    done.append(name)
+            except OSError:
+                errors.append(f"{name}: could not move")
+            finally:
+                os.close(sfd)
+    finally:
+        os.close(dfd)
+    return {"done": done, "errors": errors}
+
+
+def rm_tree(dir_fd, name):
+    st = lstat_at(dir_fd, name)
+    if st is None:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        sub = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        try:
+            for child in os.listdir(sub):
+                rm_tree(sub, child)
+        finally:
+            os.close(sub)
+        os.rmdir(name, dir_fd=dir_fd)
+    else:
+        os.unlink(name, dir_fd=dir_fd)
+
+
+def op_delete(root_fd, a):
+    done, errors = [], []
+    for dirs, name in path_list(a):
+        try:
+            fd = open_dir(root_fd, dirs)
+        except Fail:
+            errors.append(f"{name}: not found")
+            continue
+        try:
+            if lstat_at(fd, name) is None:
+                errors.append(f"{name}: not found")
+                continue
+            rm_tree(fd, name)
+            done.append(name)
+        except OSError:
+            errors.append(f"{name}: could not delete")
+        finally:
+            os.close(fd)
+    return {"done": done, "errors": errors}
+
+
+def op_chmod(root_fd, a):
+    mode = a.get("mode")
+    if not isinstance(mode, str) or len(mode) != 3 or any(c not in "01234567" for c in mode):
+        raise Fail("permissions must be 3 digits like 644 or 755")
+    value = int(mode, 8)
+    if not value & 0o400:
+        raise Fail("the owner must keep read permission")
+    done, errors = [], []
+    for dirs, name in path_list(a):
+        try:
+            fd = open_dir(root_fd, dirs)
+        except Fail:
+            errors.append(f"{name}: not found")
+            continue
+        try:
+            st = lstat_at(fd, name)
+            if st is None or stat.S_ISLNK(st.st_mode):
+                errors.append(f"{name}: not found")
+                continue
+            if stat.S_ISDIR(st.st_mode) and not value & 0o100:
+                errors.append(f"{name}: folders need the owner execute permission (for example 755)")
+                continue
+            # Opened without following links, then changed through the open handle.
+            flags = (DIR_FLAGS if stat.S_ISDIR(st.st_mode) else os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            tfd = os.open(name, flags, dir_fd=fd)
+            try:
+                os.fchmod(tfd, value)
+            finally:
+                os.close(tfd)
+            done.append(name)
+        except OSError:
+            errors.append(f"{name}: could not change permissions")
+        finally:
+            os.close(fd)
+    return {"done": done, "errors": errors}
+
+
+# ---------------------------------------------------------------- archives
+
+def zip_add(zf, dir_fd, name, arc, budget):
+    st = lstat_at(dir_fd, name)
+    if st is None or stat.S_ISLNK(st.st_mode) or name.startswith(PART_PREFIX):
+        return
+    budget[1] -= 1
+    if budget[1] < 0:
+        raise Fail("too many files for one archive")
+    if stat.S_ISDIR(st.st_mode):
+        info = zipfile.ZipInfo(arc + "/", time.localtime(st.st_mtime)[:6])
+        info.external_attr = (0o40755 << 16) | 0x10
+        zf.writestr(info, b"")
+        sub = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        try:
+            for child in sorted(os.listdir(sub)):
+                zip_add(zf, sub, child, f"{arc}/{child}", budget)
+        finally:
+            os.close(sub)
+        return
+    if not stat.S_ISREG(st.st_mode):
+        return
+    budget[0] -= st.st_size
+    if budget[0] < 0:
+        raise Fail("too much data for one archive (max 1 GB)")
+    ffd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(ffd, "rb") as src:
+        mtime = max(st.st_mtime, 315532800)  # zip cannot store dates before 1980
+        info = zipfile.ZipInfo(arc, time.localtime(mtime)[:6])
+        info.external_attr = (stat.S_IMODE(st.st_mode) | 0o100000) << 16
+        info.compress_type = zipfile.ZIP_DEFLATED
+        with zf.open(info, "w", force_zip64=True) as out:
+            while True:
+                buf = src.read(1024 * 1024)
+                if not buf:
+                    break
+                out.write(buf)
+
+
+def op_compress(root_fd, a):
+    dirs, name = split_target(a.get("dest", ""))
+    if not name.lower().endswith(".zip"):
+        raise Fail("the archive name must end with .zip")
+    items = path_list(a)
+    fd = open_dir(root_fd, dirs)
+    tmp = f"{PART_PREFIX}{os.getpid():x}zip"
+    try:
+        if lstat_at(fd, name) is not None:
+            raise Fail("a file with this name already exists")
+        budget = [ARCHIVE_MAX_BYTES, ARCHIVE_MAX_ENTRIES]
+        try:
+            zfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=fd)
+            with os.fdopen(zfd, "wb") as raw, zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+                for sdirs, sname in items:
+                    sfd = open_dir(root_fd, sdirs)
+                    try:
+                        zip_add(zf, sfd, sname, sname, budget)
+                    finally:
+                        os.close(sfd)
+            os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        except BaseException as e:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except OSError:
+                pass
+            if isinstance(e, OSError):
+                quota_fail(e, "could not create the archive")
+            raise
+        st = lstat_at(fd, name)
+        return {"size": st.st_size if st else 0}
+    finally:
+        os.close(fd)
+
+
+def ensure_dirs(base_fd, parts):
+    """Opens (creating when missing) the folders parts below base_fd; never follows links."""
+    fd = os.dup(base_fd)
+    try:
+        for p in parts:
+            try:
+                os.mkdir(p, 0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            nxt = os.open(p, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except OSError as e:
+        os.close(fd)
+        if getattr(e, "errno", 0) == 122:
+            quota_fail(e, "")
+        raise Fail("could not create a folder from the archive (a file with the same name exists?)")
+
+
+def write_member(base_fd, parts, src, mode, stats):
+    fd = ensure_dirs(base_fd, parts[:-1])
+    name = parts[-1]
+    try:
+        st = lstat_at(fd, name)
+        if st is not None and not stat.S_ISREG(st.st_mode):
+            stats["skipped"] += 1
+            return
+        if name.startswith(PART_PREFIX):
+            stats["skipped"] += 1
+            return
+        tmp = f"{PART_PREFIX}{os.getpid():x}x"
+        try:
+            ofd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=fd)
+            with os.fdopen(ofd, "wb") as out:
+                while True:
+                    buf = src.read(1024 * 1024)
+                    if not buf:
+                        break
+                    stats["bytes"] += len(buf)
+                    if stats["bytes"] > ARCHIVE_MAX_BYTES:
+                        raise Fail("the archive is too big to extract here (max 1 GB unpacked)")
+                    out.write(buf)
+                os.fchmod(out.fileno(), (mode & 0o755) | 0o600 if mode else 0o644)
+            os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            stats["files"] += 1
+        except BaseException as e:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except OSError:
+                pass
+            if isinstance(e, OSError):
+                quota_fail(e, "could not write a file from the archive")
+            raise
+    finally:
+        os.close(fd)
+
+
+def member_parts(name):
+    name = name.replace("\\", "/")
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." or len(p.encode()) > 255 or "\x00" in p for p in parts):
+        return None
+    return parts
+
+
+def op_extract(root_fd, a):
+    sdirs, sname = split_target(a.get("path", ""))
+    dest = parts_of(a.get("dest", ""))
+    sfd = open_dir(root_fd, sdirs)
+    try:
+        try:
+            afd = os.open(sname, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=sfd)
+        except OSError:
+            raise Fail("archive not found")
+    finally:
+        os.close(sfd)
+    stats = {"files": 0, "folders": 0, "skipped": 0, "bytes": 0}
+    with os.fdopen(afd, "rb") as raw:
+        if not stat.S_ISREG(os.fstat(raw.fileno()).st_mode):
+            raise Fail("not a file")
+        # The destination folder is created (inside public_html) when it does not exist yet.
+        base = ensure_dirs(root_fd, dest)
+        try:
+            lower = sname.lower()
+            if lower.endswith(".zip"):
+                try:
+                    zf = zipfile.ZipFile(raw)
+                except zipfile.BadZipFile:
+                    raise Fail("this is not a valid ZIP file")
+                with zf:
+                    infos = zf.infolist()
+                    if len(infos) > ARCHIVE_MAX_ENTRIES:
+                        raise Fail("the archive has too many files")
+                    if sum(i.file_size for i in infos) > ARCHIVE_MAX_BYTES:
+                        raise Fail("the archive is too big to extract here (max 1 GB unpacked)")
+                    for info in infos:
+                        parts = member_parts(info.filename)
+                        if parts is None:
+                            stats["skipped"] += 1
+                            continue
+                        mode = (info.external_attr >> 16) & 0o177777
+                        if stat.S_ISLNK(mode):
+                            stats["skipped"] += 1
+                            continue
+                        if info.is_dir():
+                            os.close(ensure_dirs(base, parts))
+                            stats["folders"] += 1
+                            continue
+                        if info.flag_bits & 0x1:
+                            raise Fail("password-protected ZIP files are not supported")
+                        with zf.open(info) as src:
+                            write_member(base, parts, src, stat.S_IMODE(mode), stats)
+            elif lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
+                try:
+                    tf = tarfile.open(fileobj=raw, mode="r:*")
+                except tarfile.TarError:
+                    raise Fail("this is not a valid TAR archive")
+                with tf:
+                    count = 0
+                    for m in tf:
+                        count += 1
+                        if count > ARCHIVE_MAX_ENTRIES:
+                            raise Fail("the archive has too many files")
+                        parts = member_parts(m.name)
+                        if parts is None or not (m.isfile() or m.isdir()):
+                            stats["skipped"] += 1
+                            continue
+                        if m.isdir():
+                            os.close(ensure_dirs(base, parts))
+                            stats["folders"] += 1
+                            continue
+                        src = tf.extractfile(m)
+                        if src is None:
+                            stats["skipped"] += 1
+                            continue
+                        with src:
+                            write_member(base, parts, src, m.mode, stats)
+            else:
+                raise Fail("only .zip, .tar, .tar.gz, .tgz, .tar.bz2 and .tar.xz archives can be extracted")
+        finally:
+            os.close(base)
+    return stats
+
+
+OPS = {
+    "list": op_list, "search": op_search, "size": op_size, "read_chunk": op_read_chunk, "write_chunk": op_write_chunk,
+    "new_file": op_new_file, "copy": op_copy, "move": op_move, "delete": op_delete, "chmod": op_chmod,
+    "compress": op_compress, "extract": op_extract,
+}
+
+
+def main():
+    try:
+        req = json.loads(sys.stdin.read())
+        root = req["root"]
+        op = OPS[req["op"]]
+        args = req.get("args") or {}
+        if not isinstance(args, dict):
+            raise ValueError
+        os.umask(0o022)
+        root_fd = os.open(root, DIR_FLAGS)
+        try:
+            result = op(root_fd, args)
+        finally:
+            os.close(root_fd)
+        out = {"ok": True, "result": result}
+    except Fail as e:
+        out = {"ok": False, "error": str(e)}
+    except (KeyError, ValueError, TypeError):
+        out = {"ok": False, "error": "invalid request"}
+    except RecursionError:
+        out = {"ok": False, "error": "folders are nested too deeply"}
+    except OSError as e:
+        out = {"ok": False, "error": "disk quota exceeded (your storage is full)" if e.errno == 122 else "file operation failed"}
+    sys.stdout.write(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()
+FHHFSXEOF
+chown root:root /usr/local/sbin/fhh-fsx-helper.py
+chmod 755 /usr/local/sbin/fhh-fsx-helper.py
 
 # Website backups helper (root only) + daily automatic backups of paid accounts (02:40).
 cat > /usr/local/sbin/fhh-backup.py <<'FHHBACKUPEOF'

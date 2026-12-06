@@ -7998,6 +7998,194 @@ async function runBlogDraftsSeed(env) {
   return { added };
 }
 
+// ---------------------------------------------------------------------------
+// File Manager Pro (PHP websites): the dashboard's full file manager.
+//   GET  /api/php/fm/list?siteId&path            folder listing with permissions
+//   GET  /api/php/fm/search?siteId&path&q         find files and folders by name (below path)
+//   GET  /api/php/fm/size?siteId&path             size of a folder
+//   GET  /api/php/fm/download?siteId&path&offset  one 4 MB piece of a file (raw bytes)
+//   PUT  /api/php/fm/upload?siteId&path&token&offset&total&final&overwrite   one 4 MB piece of an upload
+//   POST /api/php/fm/new-file|copy|move|delete|chmod|compress|extract   (JSON body with siteId)
+// All work is done by the Node API "fsx" operation, as the website's own Linux user inside its public_html.
+// Only the owner of an active website can use it. Editing, new folder and rename keep using /api/php/files/*.
+// ---------------------------------------------------------------------------
+
+const FM_PRO_CHUNK = 4 * 1024 * 1024;
+const FM_PRO_UPLOAD_MAX = 512 * 1024 * 1024;
+
+function fmProPath(raw, allowRoot) {
+  const p = phpToolPath(raw, { allowRoot });
+  return p.error ? null : p.path;
+}
+
+function fmProPaths(list) {
+  if (!Array.isArray(list) || list.length === 0 || list.length > 1000) return null;
+  const out = [];
+  for (const item of list) {
+    const p = fmProPath(item, false);
+    if (p === null) return null;
+    out.push(p);
+  }
+  return out;
+}
+
+async function handlePhpFileManagerProApi(request, env, url) {
+  if (!env.DB) return jsonResponse({ ok: false, error: 'Database unavailable.' }, 503);
+  await ensureD1Schema(env.DB);
+  const email = await requireStaticSiteUser(request, env);
+  if (!email) return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+  const db = env.DB;
+  await ensurePhpSchema(db);
+  const action = url.pathname.slice('/api/php/fm/'.length);
+  const method = request.method;
+  const GETS = new Set(['list', 'search', 'size', 'download']);
+  const POSTS = new Set(['new-file', 'copy', 'move', 'delete', 'chmod', 'compress', 'extract']);
+  if (!((method === 'GET' && GETS.has(action)) || (method === 'PUT' && action === 'upload') || (method === 'POST' && POSTS.has(action)))) {
+    return jsonResponse({ ok: false, error: 'Not found' }, 404);
+  }
+
+  const heavy = ['search', 'size', 'copy', 'compress', 'extract'].includes(action);
+  const bucket = heavy ? 'heavy' : method === 'GET' ? 'read' : 'write';
+  const limits = { heavy: 200, read: 4000, write: 3000 };
+  const limited = await enforceRateLimits(db, [{ bucket: `php:fm:${bucket}:${email}`, limit: limits[bucket], windowSeconds: 3600 }]);
+  if (limited) return limited;
+
+  let body = {};
+  if (method === 'POST') {
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+    if (!body || typeof body !== 'object') body = {};
+  }
+  const siteId = method === 'POST' ? body.siteId : url.searchParams.get('siteId');
+  const row = await db.prepare("SELECT * FROM php_sites WHERE id = ? AND email = ? AND status != 'failed'").bind(String(siteId || ''), email).first();
+  if (!row) return jsonResponse({ ok: false, error: 'Website not found.' }, 404);
+  if (row.status !== 'active') return jsonResponse({ ok: false, error: 'This website is not active.' }, 403);
+  const node = await db.prepare('SELECT * FROM nodes WHERE id = ?').bind(String(row.node_id || '')).first();
+  if (!node) return jsonResponse({ ok: false, error: 'Hosting server not found.' }, 502);
+  const fsx = (op, args) => nodeApiCall(env, node, 'fsx', { user: row.hestia_user, domain: row.host, action: op, args });
+  const bad = (msg) => jsonResponse({ ok: false, error: msg }, 400);
+  const nice = (err) => {
+    const msg = String(err?.message || err).slice(0, 300);
+    return jsonResponse({ ok: false, error: msg.charAt(0).toUpperCase() + msg.slice(1) }, /busy/i.test(msg) ? 503 : 502);
+  };
+  const q = (k) => url.searchParams.get(k);
+
+  try {
+    if (action === 'list') {
+      const path = fmProPath(q('path'), true);
+      if (path === null) return bad('Invalid folder.');
+      const r = await fsx('list', { path });
+      return jsonResponse({ ok: true, path, entries: r.entries || [], truncated: Boolean(r.truncated) });
+    }
+    if (action === 'search') {
+      const path = fmProPath(q('path'), true);
+      const term = String(q('q') || '').trim();
+      if (path === null) return bad('Invalid folder.');
+      if (!term || term.length > 100) return bad('Type 1–100 characters to search.');
+      const r = await fsx('search', { path, q: term });
+      return jsonResponse({ ok: true, results: r.results || [], truncated: Boolean(r.truncated) });
+    }
+    if (action === 'size') {
+      const path = fmProPath(q('path'), true);
+      if (path === null) return bad('Invalid folder.');
+      const r = await fsx('size', { path });
+      return jsonResponse({ ok: true, bytes: Number(r.bytes || 0), files: Number(r.files || 0), folders: Number(r.folders || 0), complete: Boolean(r.complete) });
+    }
+    if (action === 'download') {
+      const path = fmProPath(q('path'), false);
+      const offset = Number(q('offset') || 0);
+      if (path === null) return bad('Invalid file.');
+      if (!Number.isSafeInteger(offset) || offset < 0) return bad('Invalid offset.');
+      const r = await fsx('read_chunk', { path, offset });
+      const bytes = fmBase64Decode(r.content || '');
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-fm-size': String(Number(r.size || 0)),
+          'x-fm-eof': r.eof ? '1' : '0',
+        },
+      });
+    }
+    if (action === 'upload') {
+      const path = fmProPath(q('path'), false);
+      const token = String(q('token') || '');
+      const offset = Number(q('offset') || 0);
+      const total = Number(q('total') || 0);
+      if (path === null) return bad('Invalid file name.');
+      if (!/^[a-f0-9]{32}$/.test(token)) return bad('Invalid upload.');
+      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(total) || offset < 0 || total < 0 || offset > total) return bad('Invalid upload.');
+      if (total > FM_PRO_UPLOAD_MAX) return jsonResponse({ ok: false, error: 'File is too large (max 512 MB here). Use FTP for bigger files.' }, 413);
+      const declared = Number(request.headers.get('content-length') || 0);
+      if (declared > FM_PRO_CHUNK) return jsonResponse({ ok: false, error: 'Upload piece too large.' }, 413);
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      if (bytes.length > FM_PRO_CHUNK || offset + bytes.length > total) return bad('Invalid upload piece.');
+      const r = await fsx('write_chunk', {
+        path,
+        token,
+        offset,
+        total,
+        content: fmBase64Encode(bytes),
+        final: q('final') === '1',
+        overwrite: q('overwrite') === '1',
+      });
+      return jsonResponse({ ok: true, ...r });
+    }
+
+    // POST actions
+    if (action === 'new-file') {
+      const path = fmProPath(body.path, false);
+      if (path === null) return bad('Invalid file name.');
+      await fsx('new_file', { path });
+      return jsonResponse({ ok: true, path });
+    }
+    if (action === 'copy' || action === 'move') {
+      const paths = fmProPaths(body.paths);
+      const dest = fmProPath(body.dest, true);
+      if (!paths || dest === null) return bad('Invalid selection or destination.');
+      const r = await fsx(action, { paths, dest });
+      return jsonResponse({ ok: true, done: r.done || [], errors: r.errors || [] });
+    }
+    if (action === 'delete') {
+      const paths = fmProPaths(body.paths);
+      if (!paths) return bad('Invalid selection.');
+      const r = await fsx('delete', { paths });
+      return jsonResponse({ ok: true, done: r.done || [], errors: r.errors || [] });
+    }
+    if (action === 'chmod') {
+      const paths = fmProPaths(body.paths);
+      const mode = String(body.mode || '');
+      if (!paths) return bad('Invalid selection.');
+      if (!/^[0-7]{3}$/.test(mode)) return bad('Permissions must be 3 digits like 644 or 755.');
+      const r = await fsx('chmod', { paths, mode });
+      return jsonResponse({ ok: true, done: r.done || [], errors: r.errors || [] });
+    }
+    if (action === 'compress') {
+      const paths = fmProPaths(body.paths);
+      const dest = fmProPath(body.dest, false);
+      if (!paths || dest === null) return bad('Invalid selection or archive name.');
+      if (!/\.zip$/i.test(dest)) return bad('The archive name must end with .zip');
+      const r = await fsx('compress', { paths, dest });
+      return jsonResponse({ ok: true, path: dest, size: Number(r.size || 0) });
+    }
+    if (action === 'extract') {
+      const path = fmProPath(body.path, false);
+      const dest = fmProPath(body.dest, true);
+      if (path === null || dest === null) return bad('Invalid archive or destination.');
+      const r = await fsx('extract', { path, dest });
+      return jsonResponse({ ok: true, files: Number(r.files || 0), folders: Number(r.folders || 0), skipped: Number(r.skipped || 0) });
+    }
+  } catch (err) {
+    return nice(err);
+  }
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
 // 1-click WordPress install is switched off for now (dashboard button hidden, API answers 403).
 // Websites that already have WordPress keep working.
 const PHP_WORDPRESS_INSTALL_ENABLED = false;
@@ -9302,6 +9490,10 @@ const worker = {
     }
     if (url.pathname === '/api/php/wordpress' && !PHP_WORDPRESS_INSTALL_ENABLED) {
       return jsonResponse({ ok: false, error: 'WordPress install is not available right now.' }, 403);
+    }
+    // File Manager Pro (PHP websites): upload/download in pieces, copy, move, zip, extract, permissions, search.
+    if (url.pathname.startsWith('/api/php/fm/')) {
+      return handlePhpFileManagerProApi(request, env, url);
     }
     // Dashboard tools: MySQL databases and File Manager (PHP websites), static file read.
     if (url.pathname === '/api/php/databases' || url.pathname.startsWith('/api/php/databases/') || url.pathname === '/api/php/files' || url.pathname.startsWith('/api/php/files/')) {
