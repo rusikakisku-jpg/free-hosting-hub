@@ -33,21 +33,21 @@ import HostingHomePage from '@/components/home/HostingHomePage';
 // Current offer: free STATIC website hosting. The previous PHP/MySQL homepage is kept below as
 // LegacyHomePage — to show it again, put `export default` back in front of it and remove the export at the end.
 export const metadata: Metadata = {
-  title: { absolute: 'Free Hosting Hub — Free Static Website Hosting with Free SSL' },
+  title: { absolute: 'Free Hosting Hub — Free PHP & MySQL Hosting with Free SSL' },
   description:
-    'Host your HTML, CSS and JavaScript website for free. Upload files, a folder or a ZIP, get a free subdomain with HTTPS, connect your own domain. No ads, no credit card.',
+    'Host your PHP, WordPress or HTML website for free: PHP 8.3, a MySQL database, 5 GB SSD, File Manager, FTP, backups, free SSL and your own domain. No ads, no credit card.',
   openGraph: {
     type: 'website',
     siteName: 'Free Hosting Hub',
-    title: 'Free Hosting Hub — Free Static Website Hosting',
+    title: 'Free Hosting Hub — Free PHP & MySQL Hosting',
     description:
-      'Upload your HTML, CSS and JavaScript website (or a ZIP) and go live for free with HTTPS. No ads, no credit card.',
+      'Free PHP 8.3 & MySQL hosting with 5 GB SSD, File Manager, FTP, backups and free SSL. No ads, no credit card.',
   },
   twitter: {
     card: 'summary',
-    title: 'Free Hosting Hub — Free Static Website Hosting',
+    title: 'Free Hosting Hub — Free PHP & MySQL Hosting',
     description:
-      'Upload your HTML, CSS and JavaScript website (or a ZIP) and go live for free with HTTPS. No ads, no credit card.',
+      'Free PHP 8.3 & MySQL hosting with 5 GB SSD, File Manager, FTP, backups and free SSL. No ads, no credit card.',
   },
 };
 
