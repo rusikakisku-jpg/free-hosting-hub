@@ -8,7 +8,7 @@ const { freeSiteDomain, signupHref } = staticHosting;
 const specs = [
   { label: 'Websites', value: '1 website', note: 'With its own hosting account, FTP login and files.' },
   { label: 'Storage', value: '5 GB SSD', note: 'For your website files, uploads and database.' },
-  { label: 'PHP & MySQL', value: 'PHP 8.3 + 1 database', note: 'Manage your database with phpMyAdmin.' },
+  { label: 'PHP & MySQL', value: 'PHP 8.4 + 1 database', note: 'Manage your database with phpMyAdmin.' },
   { label: 'Free Subdomain', value: `yourname.${freeSiteDomain}`, note: 'Pick any free name when you create a website.' },
   { label: 'Your Own Domain', value: '1 per website', note: 'Connect a domain you already own, like www.yourbrand.com.' },
   { label: 'SSL (HTTPS)', value: 'Free & automatic', note: 'On your free subdomain and on connected domains.' },
@@ -17,7 +17,7 @@ const specs = [
 ];
 
 const allowedTypes = [
-  'PHP websites and apps (PHP 8.3), WordPress, Laravel, CodeIgniter…',
+  'PHP websites and apps (PHP 8.4), WordPress, Laravel, CodeIgniter…',
   'MySQL database with phpMyAdmin',
   'HTML, CSS, JavaScript, images, fonts and media',
   'Build output of React, Vue, Angular, Svelte, Astro…',
@@ -45,7 +45,7 @@ export default function FreePhpHostingPage() {
               Free PHP &amp; MySQL Hosting <span className="text-gradient">Made Simple</span>
             </h1>
             <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed">
-              Host your business website, blog, shop or PHP project for free: PHP 8.3, a MySQL database, File Manager, FTP, backups and free SSL — delivered through Cloudflare&apos;s global network.
+              Host your business website, blog, shop or PHP project for free: PHP 8.4, a MySQL database, File Manager, FTP, backups and free SSL — delivered through Cloudflare&apos;s global network.
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               <Link

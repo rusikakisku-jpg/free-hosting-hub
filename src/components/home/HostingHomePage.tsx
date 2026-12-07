@@ -41,7 +41,7 @@ const techStack = ['HTML5', 'CSS3', 'JavaScript', 'React', 'Vue', 'Angular', 'Sv
 const faqs = [
   {
     q: 'Is it really free?',
-    a: 'Yes. The free plan costs ₹0, needs no credit card and shows no ads on your website. You get 1 website with 5 GB of storage, PHP 8.3 and a MySQL database.',
+    a: 'Yes. The free plan costs ₹0, needs no credit card and shows no ads on your website. You get 1 website with 5 GB of storage, PHP 8.4 and a MySQL database.',
   },
   {
     q: 'What can I host?',
@@ -49,7 +49,7 @@ const faqs = [
   },
   {
     q: 'Can I run WordPress, PHP or MySQL?',
-    a: 'Yes. Every website runs PHP 8.3 with a MySQL database that you manage with phpMyAdmin. Upload WordPress or any PHP app with the File Manager or FTP. A 1-click WordPress installer is coming soon.',
+    a: 'Yes. Every new website runs PHP 8.4 with a MySQL database that you manage with phpMyAdmin. Upload WordPress or any PHP app with the File Manager or FTP. A 1-click WordPress installer is coming soon.',
   },
   {
     q: 'How do I upload my website?',
@@ -97,8 +97,8 @@ function SectionHeading({ eyebrow, title, text }: { eyebrow: string; title: Reac
 
 function DashboardMockup() {
   const sites = [
-    { host: `ravi.${DOMAIN}`, meta: 'PHP 8.3 · MySQL', badge: 'Live' },
-    { host: `portfolio.${DOMAIN}`, meta: 'PHP 8.3 · 86 MB', badge: 'Live' },
+    { host: `ravi.${DOMAIN}`, meta: 'PHP 8.4 · MySQL', badge: 'Live' },
+    { host: `portfolio.${DOMAIN}`, meta: 'PHP 8.4 · 86 MB', badge: 'Live' },
     { host: 'www.ravishop.in', meta: 'Custom domain · SSL active', badge: 'Connected' },
   ];
   return (
@@ -152,7 +152,7 @@ function DashboardMockup() {
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-white font-bold text-sm sm:text-base">Hosting Accounts</p>
-              <p className="text-[11px] sm:text-xs text-slate-400 truncate">PHP 8.3, MySQL and free SSL — live in a minute.</p>
+              <p className="text-[11px] sm:text-xs text-slate-400 truncate">PHP 8.4, MySQL and free SSL — live in a minute.</p>
             </div>
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500 text-white text-[11px] sm:text-xs font-bold shadow-lg shadow-indigo-500/30 shrink-0">
               <Plus className="w-3.5 h-3.5" /> New website
@@ -603,7 +603,7 @@ export default function HostingHomePage() {
                     {[
                       '1 website',
                       '5 GB SSD storage',
-                      'PHP 8.3 + 1 MySQL database',
+                      'PHP 8.4 + 1 MySQL database',
                       `Free subdomain on ${DOMAIN}`,
                       'Connect your own domain',
                       'Free SSL (HTTPS)',

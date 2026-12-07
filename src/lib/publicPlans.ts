@@ -76,7 +76,7 @@ export function freePlanFeatures(free: PublicPlans['free']) {
   return [
     `${free.sites} website${free.sites > 1 ? 's' : ''}`,
     `${gb(free.diskMb)} SSD storage`,
-    `PHP 8.3 + ${free.databases} MySQL database${free.databases > 1 ? 's' : ''}`,
+    `PHP 8.4 + ${free.databases} MySQL database${free.databases > 1 ? 's' : ''}`,
     'Free SSL (HTTPS)',
     'File Manager & FTP',
     'No forced ads',

@@ -20,7 +20,7 @@ export const WEBSITE_PLANS: WebsitePlan[] = [
     price: '₹0',
     period: 'forever',
     tagline: 'Everything you need to launch your website.',
-    features: ['1 website', '5 GB storage', 'PHP 8.3 + MySQL', 'Free SSL (HTTPS)', 'File Manager & FTP'],
+    features: ['1 website', '5 GB storage', 'PHP 8.4 + MySQL', 'Free SSL (HTTPS)', 'File Manager & FTP'],
     available: true,
     highlight: true,
   },

@@ -788,7 +788,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
         price: 'Included',
         period: `${x.used} of ${x.sitesAllowed} used`,
         tagline: `Already paid · renews ${shortDate(x.expiresAt)}`,
-        features: [`${Math.round(x.diskMb / 1024)} GB storage`, 'PHP 8.3 + MySQL', 'Free SSL (HTTPS)', 'No extra payment'],
+        features: [`${Math.round(x.diskMb / 1024)} GB storage`, 'PHP 8.4 + MySQL', 'Free SSL (HTTPS)', 'No extra payment'],
         canPick: true,
         badge: '',
         diskMb: x.diskMb,
@@ -1026,7 +1026,7 @@ export default function CreateWebsiteWizard({ onCreated }: { onCreated?: () => v
                   label: 'Storage',
                   value: `${Math.round((chosen.diskMb || 5120) / 1024)} GB for all your files (HTML, PHP, images, PDF, video…)`,
                 },
-                { icon: Server, label: 'Includes', value: 'PHP 8.3, MySQL, File Manager and FTP' },
+                { icon: Server, label: 'Includes', value: 'PHP 8.4, MySQL, File Manager and FTP' },
                 { icon: Lock, label: 'Security', value: 'Free SSL (HTTPS) included' },
               ].map((row) => (
                 <div key={row.label} className="flex items-start gap-3 px-4 py-3.5 bg-white dark:bg-slate-900">

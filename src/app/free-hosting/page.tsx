@@ -9,17 +9,17 @@ import FreePhpHostingPage from '@/components/pages/FreePhpHostingPage';
 export const metadata: Metadata = {
   title: 'Free PHP & MySQL Hosting — 5 GB, Free SSL, Backups & No Ads',
   description:
-    'Free PHP 8.3 and MySQL hosting: 5 GB SSD, File Manager, FTP, phpMyAdmin, backups, free SSL, a free subdomain and your own domain. No ads.',
+    'Free PHP 8.4 and MySQL hosting: 5 GB SSD, File Manager, FTP, phpMyAdmin, backups, free SSL, a free subdomain and your own domain. No ads.',
   openGraph: {
     type: 'website',
     siteName: 'Free Hosting Hub',
     title: 'Free PHP & MySQL Hosting — Free Hosting Hub',
-    description: 'PHP 8.3, MySQL, 5 GB SSD, backups and free SSL for your website. No ads.',
+    description: 'PHP 8.4, MySQL, 5 GB SSD, backups and free SSL for your website. No ads.',
   },
   twitter: {
     card: 'summary',
     title: 'Free PHP & MySQL Hosting — Free Hosting Hub',
-    description: 'PHP 8.3, MySQL, 5 GB SSD, backups and free SSL for your website. No ads.',
+    description: 'PHP 8.4, MySQL, 5 GB SSD, backups and free SSL for your website. No ads.',
   },
 };
 

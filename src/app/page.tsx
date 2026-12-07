@@ -35,19 +35,19 @@ import HostingHomePage from '@/components/home/HostingHomePage';
 export const metadata: Metadata = {
   title: { absolute: 'Free Hosting Hub — Free PHP & MySQL Hosting with Free SSL' },
   description:
-    'Host your PHP, WordPress or HTML website for free: PHP 8.3, a MySQL database, 5 GB SSD, File Manager, FTP, backups, free SSL and your own domain. No ads, no credit card.',
+    'Host your PHP, WordPress or HTML website for free: PHP 8.4, a MySQL database, 5 GB SSD, File Manager, FTP, backups, free SSL and your own domain. No ads, no credit card.',
   openGraph: {
     type: 'website',
     siteName: 'Free Hosting Hub',
     title: 'Free Hosting Hub — Free PHP & MySQL Hosting',
     description:
-      'Free PHP 8.3 & MySQL hosting with 5 GB SSD, File Manager, FTP, backups and free SSL. No ads, no credit card.',
+      'Free PHP 8.4 & MySQL hosting with 5 GB SSD, File Manager, FTP, backups and free SSL. No ads, no credit card.',
   },
   twitter: {
     card: 'summary',
     title: 'Free Hosting Hub — Free PHP & MySQL Hosting',
     description:
-      'Free PHP 8.3 & MySQL hosting with 5 GB SSD, File Manager, FTP, backups and free SSL. No ads, no credit card.',
+      'Free PHP 8.4 & MySQL hosting with 5 GB SSD, File Manager, FTP, backups and free SSL. No ads, no credit card.',
   },
 };
 

@@ -214,7 +214,7 @@ export default function DomainsManagerPanel() {
         <div role="radiogroup" aria-label="Website type" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {([
             { id: 'static', title: 'Static website', sub: `HTML, CSS, JS · ${staticSites.length}/${staticMax || '-'} used`, icon: Globe },
-            { id: 'php', title: WORDPRESS_INSTALL_ENABLED ? 'PHP & WordPress' : 'PHP website', sub: `${WORDPRESS_INSTALL_ENABLED ? 'PHP, MySQL, WordPress' : 'PHP 8.3 & MySQL'} · ${phpSites.length}/${phpMax || '-'} used`, icon: Code2 },
+            { id: 'php', title: WORDPRESS_INSTALL_ENABLED ? 'PHP & WordPress' : 'PHP website', sub: `${WORDPRESS_INSTALL_ENABLED ? 'PHP, MySQL, WordPress' : 'PHP 8.4 & MySQL'} · ${phpSites.length}/${phpMax || '-'} used`, icon: Code2 },
           ] as const).map((o) => {
             const active = type === o.id;
             return (

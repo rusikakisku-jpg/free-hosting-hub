@@ -8,7 +8,7 @@ const { freeSiteDomain, signupHref } = staticHosting;
 
 const freeFeatures = [
   '1 website · 5 GB SSD storage',
-  'PHP 8.3 + 1 MySQL database (phpMyAdmin)',
+  'PHP 8.4 + 1 MySQL database (phpMyAdmin)',
   `Free subdomain: yourname.${freeSiteDomain}`,
   'Connect your own domain',
   'File Manager, FTP & manual backups',

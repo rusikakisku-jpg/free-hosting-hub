@@ -254,7 +254,7 @@ export default function PhpSitesPanel({ compact = false }: { compact?: boolean }
         <div>
           <h1 className="text-2xl font-extrabold">PHP & WordPress</h1>
           <p className="text-sm text-slate-500">
-            PHP 8.3, MySQL and 1-click WordPress with free SSL. Free plan: {maxSites} website, 5 GB storage.
+            PHP 8.4, MySQL and 1-click WordPress with free SSL. Free plan: {maxSites} website, 5 GB storage.
           </p>
         </div>
         <button

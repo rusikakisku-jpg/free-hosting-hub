@@ -10,7 +10,7 @@ export default function AboutContent() {
     {
       icon: Server,
       title: 'Our own hosting server',
-      desc: 'Websites run on our own Linux server (in the European Union, managed with the HestiaCP control panel) with PHP 8.3 and MySQL. Each website has its own hosting account, files, database and FTP login.',
+      desc: 'Websites run on our own Linux server (in the European Union, managed with the HestiaCP control panel) with PHP 8.4 and MySQL. Each website has its own hosting account, files, database and FTP login.',
     },
     {
       icon: Cloud,
