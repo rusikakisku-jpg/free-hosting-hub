@@ -10,12 +10,12 @@ export default function AboutContent() {
     {
       icon: Server,
       title: 'Our own hosting server',
-      desc: 'Websites run on our own Linux server (in the European Union, managed with the HestiaCP control panel) with PHP 8.4 and MySQL. Each website has its own hosting account, files, database and FTP login.',
+      desc: 'Websites run on our own Linux server with PHP 8.4 and MySQL. Each website has its own hosting account, files, database and FTP login.',
     },
     {
       icon: Cloud,
-      title: 'Delivered through Cloudflare',
-      desc: 'Our website, dashboard, DNS and free SSL certificates run on Cloudflare, which also protects hosted websites against attacks and serves them through its global network.',
+      title: 'Fast and protected delivery',
+      desc: 'Websites are served through a global network with free SSL (HTTPS) certificates and protection against attacks such as DDoS.',
     },
     {
       icon: ShieldCheck,

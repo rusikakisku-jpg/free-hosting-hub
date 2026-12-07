@@ -9,7 +9,7 @@ const rows: { name: string; who: string; purpose: string; duration: string }[] =
   { name: 'fhh_admin_token', who: legal.brand, purpose: 'Admin console sign-in (staff only).', duration: 'Session of the admin console' },
   { name: 'fhh-theme (local storage)', who: legal.brand, purpose: 'Remembers light or dark mode.', duration: 'Until you clear it' },
   { name: 'fhh_auth_session (browser storage)', who: legal.brand, purpose: 'Shows your name in the dashboard faster after sign-in. Does not sign you in by itself.', duration: 'Until you sign out' },
-  { name: 'Cloudflare cookies (e.g. __cf_bm, cf_clearance)', who: 'Cloudflare', purpose: 'May be set when a bot protection or security check is needed.', duration: '30 minutes to 1 year' },
+  { name: 'Security cookies', who: 'Our network provider', purpose: 'May be set when a bot protection or security check is needed.', duration: '30 minutes to 1 year' },
   { name: 'Google AdSense cookies', who: 'Google', purpose: 'Showing and measuring ads on some public pages of our own website (not on hosted websites).', duration: 'Set by Google' },
 ];
 
@@ -58,7 +58,7 @@ export default function CookieContent() {
           title: 'Necessary and optional cookies',
           body: (
             <p>
-              Our own cookies and Cloudflare&apos;s security cookies are necessary: without them you cannot sign in and the site cannot be protected from attacks.
+              Our own cookies and the security cookies of our network provider are necessary: without them you cannot sign in and the site cannot be protected from attacks.
               Google AdSense cookies are used only on some public pages of our own website (such as the home page); the dashboard and websites you host with us do
               not show our ads.
             </p>

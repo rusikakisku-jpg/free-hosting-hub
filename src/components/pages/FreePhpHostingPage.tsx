@@ -45,7 +45,7 @@ export default function FreePhpHostingPage() {
               Free PHP &amp; MySQL Hosting <span className="text-gradient">Made Simple</span>
             </h1>
             <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed">
-              Host your business website, blog, shop or PHP project for free: PHP 8.4, a MySQL database, File Manager, FTP, backups and free SSL — delivered through Cloudflare&apos;s global network.
+              Host your business website, blog, shop or PHP project for free: PHP 8.4, a MySQL database, File Manager, FTP, backups and free SSL — delivered through a fast global network.
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               <Link
@@ -124,7 +124,7 @@ export default function FreePhpHostingPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           {[
             { icon: FileArchive, title: 'Backups', text: 'Back up your files and databases any time and restore them with one click.' },
-            { icon: Cloud, title: 'Cloudflare Network', text: "Every website is delivered through Cloudflare's global network with DDoS protection." },
+            { icon: Cloud, title: 'Global Network', text: 'Every website is delivered through a fast global network with DDoS protection.' },
             { icon: Lock, title: 'HTTPS Included', text: 'Free SSL certificates are created automatically for every website.' },
             { icon: Globe, title: 'Your Own Domain', text: 'Connect www.yourbrand.com by adding the DNS record shown in your dashboard.' },
           ].map((card) => (

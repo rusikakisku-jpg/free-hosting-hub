@@ -35,8 +35,7 @@ export default function TermsContent() {
           body: (
             <>
               <p>
-                {b} provides website hosting for PHP, MySQL and static (HTML, CSS, JavaScript) websites. Websites run on a Linux server managed with the HestiaCP
-                control panel; our website, dashboard, DNS and content delivery run on Cloudflare. Each website gets its own hosting account with a File Manager,
+                {b} provides website hosting for PHP, MySQL and static (HTML, CSS, JavaScript) websites. Websites run on our Linux hosting server and are delivered through a global network. Each website gets its own hosting account with a File Manager,
                 FTP (with TLS), a MySQL database with phpMyAdmin, a free subdomain and free SSL (HTTPS) certificates.
               </p>
               <p>

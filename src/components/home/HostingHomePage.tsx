@@ -239,7 +239,7 @@ export default function HostingHomePage() {
             </h1>
 
             <p className="mt-6 text-base sm:text-xl text-slate-300/90 leading-relaxed max-w-2xl mx-auto">
-              Host PHP, WordPress and HTML websites with a MySQL database, File Manager, FTP and free SSL — protected by Cloudflare&apos;s global network. No ads. No credit card.
+              Host PHP, WordPress and HTML websites with a MySQL database, File Manager, FTP and free SSL. No ads. No credit card.
             </p>
 
             <div className="mt-9 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
@@ -448,9 +448,9 @@ export default function HostingHomePage() {
                 <div className="relative w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center">
                   <Cloud className="w-5 h-5 text-cyan-300" />
                 </div>
-                <h3 className="relative mt-5 text-lg font-bold">Cloudflare global network</h3>
+                <h3 className="relative mt-5 text-lg font-bold">Fast global delivery</h3>
                 <p className="relative mt-2 text-sm text-slate-400">
-                  Every website is delivered through Cloudflare data centers around the world, with DDoS protection.
+                  Every website is delivered through data centers around the world, with DDoS protection.
                 </p>
               </div>
             </RevealOnScroll>

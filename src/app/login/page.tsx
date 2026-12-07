@@ -193,7 +193,7 @@ export default function LoginPage() {
           if (active) {
             if (oauthErrCode === 'missing_config') {
               setError(
-                'Google OAuth Client ID is not configured yet. Add GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in Cloudflare Variables & Secrets (or Google OAuth Client ID in Admin Settings).',
+                'Sign in with Google is not available right now. Please sign in with your email and password.',
               );
             } else if (oauthErrCode === 'canceled') {
               setError('Google sign-in was canceled.');
@@ -1134,7 +1134,7 @@ export default function LoginPage() {
                 {d1Active ? (
                   <>
                     <Database className="w-3.5 h-3.5 text-emerald-500" />
-                    D1 Cloud Auth
+                    Protected Login
                   </>
                 ) : (
                   <>

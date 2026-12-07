@@ -29,7 +29,7 @@ export default function PrivacyContent() {
               </p>
               <p>
                 <strong>Sign-in history.</strong> For each sign-in attempt: date and time, result (success or failure), sign-in method, IP address, approximate location
-                (country, region and city derived from the IP address by Cloudflare) and browser/device information (user agent). You can see your own history in the
+                (country, region and city derived from the IP address) and browser/device information (user agent). You can see your own history in the
                 dashboard. We use it to protect your account and detect abuse.
               </p>
               <p>
@@ -53,7 +53,7 @@ export default function PrivacyContent() {
                 <strong>Support and contact.</strong> The name, email address and message you send through the contact form or support tickets.
               </p>
               <p>
-                <strong>Technical logs.</strong> Our servers and Cloudflare record standard request logs (such as IP address, time, requested address and user agent)
+                <strong>Technical logs.</strong> Our servers and our network provider record standard request logs (such as IP address, time, requested address and user agent)
                 for security, abuse prevention and fixing problems.
               </p>
             </>
@@ -81,14 +81,14 @@ export default function PrivacyContent() {
               <p>We share personal data only with providers that help us run the Service, and only what each one needs:</p>
               <ul>
                 <li>
-                  <strong>Cloudflare</strong> &mdash; website delivery, DNS, security (DDoS protection, captcha &ldquo;Turnstile&rdquo;), and the database and storage behind our
-                  website and dashboard.
+                  <strong>Network and security provider</strong> &mdash; delivers our website and hosted websites, DNS, protection against attacks, captcha, and the
+                  database and storage behind our website and dashboard.
                 </li>
                 <li>
-                  <strong>Contabo</strong> &mdash; the server in the European Union where hosted websites, their files, databases and backups are stored.
+                  <strong>Server provider</strong> &mdash; the data centre in the European Union where hosted websites, their files, databases and backups are stored.
                 </li>
                 <li>
-                  <strong>Resend</strong> &mdash; sending our service emails.
+                  <strong>Email delivery provider</strong> &mdash; sending our service emails.
                 </li>
                 <li>
                   <strong>Google</strong> &mdash; &ldquo;Sign in with Google&rdquo; (only if you choose it); and, on some public pages of our own website, Google AdSense
@@ -110,7 +110,7 @@ export default function PrivacyContent() {
           title: 'Where data is stored',
           body: (
             <p>
-              Hosted websites are stored on our server in the European Union. Account data is stored with Cloudflare, which operates data centres in many countries.
+              Hosted websites are stored on our server in the European Union. Account data is stored with our network provider, which operates data centres in many countries.
               By using the Service you understand that your data may be processed outside your country, with the protections described in this policy.
             </p>
           ),
