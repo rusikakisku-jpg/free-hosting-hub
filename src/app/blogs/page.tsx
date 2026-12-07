@@ -166,7 +166,7 @@ export default function BlogsPage() {
             {store.settings.brandName} <span className="text-gradient">Blogs</span>
           </h1>
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 max-w-2xl mx-auto">
-            In-depth articles, practical walkthroughs, and cloud tips for WordPress, Cloudflare DNS, PHP 8.3, MySQL, and HTTPS.
+            In-depth articles, practical walkthroughs, and cloud tips for WordPress, Cloudflare DNS, PHP 8.4, MySQL, and HTTPS.
           </p>
 
           <div className="max-w-xl mx-auto relative pt-1">

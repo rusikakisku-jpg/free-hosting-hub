@@ -312,7 +312,7 @@ const APP_CATALOG = [
     name: 'Laravel Framework',
     version: '11.x',
     category: 'PHP Framework',
-    badge: 'PHP 8.3',
+    badge: 'PHP 8.4',
     desc: 'Clean MVC scaffold with Artisan-ready directory and .htaccess routing.',
     defaultPath: '/app',
     adminSuffix: '/app',

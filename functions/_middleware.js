@@ -8267,7 +8267,7 @@ function siteWelcomeHtml(host, kind = 'static') {
         PHP_WORDPRESS_INSTALL_ENABLED
           ? ['WordPress in 1 click', 'Install WordPress from your dashboard in about a minute: blogs, business sites and online stores, with free SSL.', `${main}/dashboard/hosting/`, 'Install WordPress']
           : ['Connect by FTP', 'Use FileZilla or any FTP app with the login from your dashboard to upload big websites quickly.', `${main}/dashboard/hosting/`, 'Get FTP login'],
-        ['Upload your own site', 'Move an existing website or build your own with PHP 8.3 and MySQL. Upload with the File Manager or FTP.', `${main}/dashboard/file-manager/`, 'Open File Manager'],
+        ['Upload your own site', 'Move an existing website or build your own with PHP 8.4 and MySQL. Upload with the File Manager or FTP.', `${main}/dashboard/file-manager/`, 'Open File Manager'],
         ['Create a database', 'Create a MySQL database for your PHP app and manage it with phpMyAdmin.', `${main}/dashboard/databases/`, 'MySQL Databases'],
       ]
     : [
