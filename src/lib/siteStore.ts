@@ -78,6 +78,8 @@ export interface ManagedBlogPost {
   summary: string;
   contentHtml: string;
   steps?: string[];
+  coverImage?: string;
+  coverAlt?: string;
 }
 
 export interface LiveSiteStore {
@@ -261,6 +263,8 @@ function normalizeBlogs(rawBlogs: unknown): ManagedBlogPost[] {
       summary: typeof b.summary === 'string' ? b.summary : '',
       contentHtml: typeof b.contentHtml === 'string' ? b.contentHtml : '',
       steps: Array.isArray(b.steps) ? b.steps : undefined,
+      coverImage: typeof b.coverImage === 'string' ? b.coverImage : undefined,
+      coverAlt: typeof b.coverAlt === 'string' ? b.coverAlt : undefined,
     }));
 }
 

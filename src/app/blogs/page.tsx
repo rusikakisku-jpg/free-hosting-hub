@@ -245,6 +245,16 @@ export default function BlogsPage() {
                         {activeArticle.summary}
                       </p>
                     </div>
+                    {activeArticle.coverImage && (
+                      <div className="px-6 sm:px-8 pt-6">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={activeArticle.coverImage}
+                          alt={activeArticle.coverAlt || activeArticle.title}
+                          className="w-full aspect-[1200/630] object-cover rounded-2xl border border-slate-200 dark:border-slate-800"
+                        />
+                      </div>
+                    )}
 
                     <div className="p-6 sm:p-8 space-y-6">
                       <div className="flex items-center gap-3 pb-5 border-b border-slate-100 dark:border-slate-800">
@@ -344,31 +354,62 @@ export default function BlogsPage() {
                     <>
                       {featuredPost && (
                         <article className="group rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm hover:shadow-xl hover:border-indigo-500/40 transition-all">
-                          <div className={`bg-gradient-to-r ${featuredPost.gradient} p-6 sm:p-8 text-white`} style={blogGradientStyle(featuredPost.gradient, 'to right')}>
-                            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-sm text-xs font-bold">
-                                <Sparkles className="w-3.5 h-3.5" />
+                          {featuredPost.coverImage ? (
+                            <button
+                              type="button"
+                              onClick={() => openArticle(featuredPost.slug)}
+                              aria-label={featuredPost.title}
+                              className="relative block w-full aspect-[1200/630] overflow-hidden bg-slate-900 text-left"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={featuredPost.coverImage}
+                                alt={featuredPost.coverAlt || featuredPost.title}
+                                className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                              />
+                              <span className="absolute left-5 top-5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-950/75 backdrop-blur-sm text-white text-xs font-bold">
+                                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                                 Featured &bull; {featuredPost.category}
                               </span>
-                              {SHOW_READ_COUNTS && (
-                              <span className="text-xs font-medium text-white/90 inline-flex items-center gap-1">
-                                <Eye className="w-3.5 h-3.5" />
-                                {featuredPost.views.toLocaleString()} reads
-                              </span>
-                              )}
+                            </button>
+                          ) : (
+                            <div className={`bg-gradient-to-r ${featuredPost.gradient} p-6 sm:p-8 text-white`} style={blogGradientStyle(featuredPost.gradient, 'to right')}>
+                              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-sm text-xs font-bold">
+                                  <Sparkles className="w-3.5 h-3.5" />
+                                  Featured &bull; {featuredPost.category}
+                                </span>
+                                {SHOW_READ_COUNTS && (
+                                <span className="text-xs font-medium text-white/90 inline-flex items-center gap-1">
+                                  <Eye className="w-3.5 h-3.5" />
+                                  {featuredPost.views.toLocaleString()} reads
+                                </span>
+                                )}
+                              </div>
+                              <h2 className="text-2xl sm:text-3xl font-extrabold leading-snug">
+                                <button
+                                  type="button"
+                                  onClick={() => openArticle(featuredPost.slug)}
+                                  className="text-left hover:underline focus:outline-none"
+                                >
+                                  {featuredPost.title}
+                                </button>
+                              </h2>
                             </div>
-                            <h2 className="text-2xl sm:text-3xl font-extrabold leading-snug">
-                              <button
-                                type="button"
-                                onClick={() => openArticle(featuredPost.slug)}
-                                className="text-left hover:underline focus:outline-none"
-                              >
-                                {featuredPost.title}
-                              </button>
-                            </h2>
-                          </div>
+                          )}
 
                           <div className="p-6 sm:p-7 space-y-5">
+                            {featuredPost.coverImage && (
+                              <h2 className="text-2xl sm:text-3xl font-extrabold leading-snug text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition">
+                                <button
+                                  type="button"
+                                  onClick={() => openArticle(featuredPost.slug)}
+                                  className="text-left focus:outline-none"
+                                >
+                                  {featuredPost.title}
+                                </button>
+                              </h2>
+                            )}
                             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
                               {featuredPost.summary}
                             </p>
@@ -418,16 +459,28 @@ export default function BlogsPage() {
                                   onClick={() => openArticle(post.slug)}
                                   aria-label={post.title}
                                   tabIndex={-1}
-                                  className="relative block w-full aspect-[16/9] overflow-hidden text-left text-white"
-                                  style={blogGradientStyle(post.gradient)}
+                                  className="relative block w-full aspect-[1200/630] overflow-hidden text-left text-white bg-slate-900"
+                                  style={post.coverImage ? undefined : blogGradientStyle(post.gradient)}
                                 >
-                                  <span className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-white/10" aria-hidden="true" />
-                                  <span className="absolute left-5 bottom-4 right-5">
-                                    <span className="block text-xl sm:text-2xl font-extrabold leading-tight drop-shadow-sm">{post.category}</span>
-                                    <span className="block mt-1 text-[10px] font-bold uppercase tracking-widest text-white/80">
-                                      {store.settings.brandName} Guide
-                                    </span>
-                                  </span>
+                                  {post.coverImage ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={post.coverImage}
+                                      alt={post.coverAlt || post.title}
+                                      loading="lazy"
+                                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                                    />
+                                  ) : (
+                                    <>
+                                      <span className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-white/10" aria-hidden="true" />
+                                      <span className="absolute left-5 bottom-4 right-5">
+                                        <span className="block text-xl sm:text-2xl font-extrabold leading-tight drop-shadow-sm">{post.category}</span>
+                                        <span className="block mt-1 text-[10px] font-bold uppercase tracking-widest text-white/80">
+                                          {store.settings.brandName} Guide
+                                        </span>
+                                      </span>
+                                    </>
+                                  )}
                                 </button>
                                 <div className="p-5 sm:p-6 space-y-3">
                                   <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -540,10 +593,15 @@ export default function BlogsPage() {
                     >
                       <span
                         aria-hidden="true"
-                        className="w-14 h-14 shrink-0 rounded-xl text-white text-[10px] font-extrabold leading-tight flex items-end p-1.5 overflow-hidden"
-                        style={blogGradientStyle(post.gradient)}
+                        className="w-14 h-14 shrink-0 rounded-xl text-white text-[10px] font-extrabold leading-tight flex items-end p-1.5 overflow-hidden relative"
+                        style={post.coverImage ? undefined : blogGradientStyle(post.gradient)}
                       >
-                        {post.category}
+                        {post.coverImage ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={post.coverImage} alt="" loading="lazy" className="absolute inset-0 w-full h-full object-cover" />
+                        ) : (
+                          post.category
+                        )}
                       </span>
                       <span className="min-w-0 space-y-1">
                       <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition line-clamp-2">

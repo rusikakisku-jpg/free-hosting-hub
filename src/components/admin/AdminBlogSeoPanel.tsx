@@ -61,10 +61,14 @@ function lengthTone(len: number, min: number, max: number) {
 
 function SeoEditor({ post, site, onSaved }: { post: SeoPost; site: string; onSaved: () => void }) {
   const [form, setForm] = useState<SeoFields>(post.seo);
+  const [imgBroken, setImgBroken] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  useEffect(() => setForm(post.seo), [post]);
+  useEffect(() => {
+    setForm(post.seo);
+    setImgBroken(false);
+  }, [post]);
 
   const title = form.metaTitle || `${post.title} | Free Hosting Hub`;
   const description = form.metaDescription || post.summary;
@@ -115,13 +119,37 @@ function SeoEditor({ post, site, onSaved }: { post: SeoPost; site: string; onSav
           <input className={input} value={form.keywords} placeholder="free wordpress hosting, host website free" onChange={(e) => setForm({ ...form, keywords: e.target.value })} />
         </label>
         <label className="block">
-          <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Cover image link (https://, 1200×630 best)</span>
-          <input className={input} value={form.coverImage} placeholder="https://…/cover.jpg" onChange={(e) => setForm({ ...form, coverImage: e.target.value })} />
+          <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Cover image link (https:// or /blog-images/…, 1200×630)</span>
+          <input
+            className={input}
+            value={form.coverImage}
+            placeholder="/blog-images/…-cover.webp"
+            onChange={(e) => {
+              setImgBroken(false);
+              setForm({ ...form, coverImage: e.target.value });
+            }}
+          />
         </label>
         <label className="block">
           <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Cover image description (alt text)</span>
           <input className={input} value={form.coverAlt} maxLength={200} onChange={(e) => setForm({ ...form, coverAlt: e.target.value })} />
         </label>
+        {form.coverImage.trim() && (
+          <div className="md:col-span-2 rounded-xl border border-slate-200 dark:border-slate-700 p-3 bg-slate-50 dark:bg-slate-950/60">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Cover image preview</p>
+            {imgBroken ? (
+              <p className="text-xs text-rose-600">Image failed to load from {form.coverImage}</p>
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={form.coverImage.trim()}
+                alt={form.coverAlt || post.title}
+                onError={() => setImgBroken(true)}
+                className="w-full max-w-md aspect-[1200/630] object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+              />
+            )}
+          </div>
+        )}
         <label className="flex items-center gap-2 text-sm md:col-span-2">
           <input type="checkbox" checked={form.noindex} onChange={(e) => setForm({ ...form, noindex: e.target.checked })} />
           Hide this post from Google (noindex) — use only for thin or temporary posts

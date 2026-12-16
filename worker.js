@@ -727,7 +727,7 @@ async function setKvJson(db, key, value) {
     .run();
 }
 
-function mapBlogRow(r) {
+function mapBlogRow(r, seo) {
   let steps;
   if (r.steps_json) {
     try {
@@ -736,6 +736,8 @@ function mapBlogRow(r) {
       steps = undefined;
     }
   }
+  const coverImage = seo?.cover_image ? blogSafeUrl(seo.cover_image) : '';
+  const coverAlt = String(seo?.cover_alt || '').trim();
   return {
     id: r.id,
     slug: r.slug,
@@ -750,6 +752,7 @@ function mapBlogRow(r) {
     summary: r.summary,
     contentHtml: r.content_html,
     steps,
+    ...(coverImage ? { coverImage, coverAlt } : {}),
   };
 }
 
@@ -800,13 +803,16 @@ async function handlePublicStoreApi(request, env) {
   }
   try {
     await ensureD1Schema(env.DB);
+    await ensureBlogSeoSchema(env.DB);
     if (!blogDraftsSeeded) await runBlogDraftsSeed(env).catch(() => undefined);
-    const [settings, plans, blogsResult] = await Promise.all([
+    const [settings, plans, blogsResult, seoResult] = await Promise.all([
       getKvJson(env.DB, 'site_settings'),
       getKvJson(env.DB, 'site_plans'),
       env.DB.prepare('SELECT * FROM blog_posts ORDER BY sort_order ASC, updated_at DESC').all(),
+      env.DB.prepare('SELECT post_id, cover_image, cover_alt FROM blog_seo').all().catch(() => ({ results: [] })),
     ]);
-    const blogs = blogsResult.results && blogsResult.results.length > 0 ? blogsResult.results.map(mapBlogRow) : null;
+    const seoById = new Map((seoResult?.results || []).map((s) => [s.post_id, s]));
+    const blogs = blogsResult.results && blogsResult.results.length > 0 ? blogsResult.results.map((r) => mapBlogRow(r, seoById.get(r.id))) : null;
     return jsonResponse({ dbConnected: true, settings, plans, blogs });
   } catch (err) {
     return jsonResponse({ dbConnected: false, error: err?.message || 'Database read error', settings: null, plans: null, blogs: null });
@@ -5245,7 +5251,7 @@ main{padding:36px 0 64px}
 .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}@media(max-width:980px){.grid{grid-template-columns:repeat(2,1fr)}}@media(max-width:640px){.grid{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden;display:flex;flex-direction:column;transition:transform .18s,box-shadow .18s}
 .card:hover{transform:translateY(-3px);box-shadow:0 18px 40px -22px rgba(15,23,42,.35)}
-.cover{aspect-ratio:16/9;display:flex;align-items:flex-end;padding:16px;color:#fff;position:relative;background-size:cover;background-position:center}
+.cover{aspect-ratio:1200/630;display:flex;align-items:flex-end;padding:16px;color:#fff;position:relative;background-size:cover;background-position:center}
 .cover .cat{background:rgba(15,23,42,.55);backdrop-filter:blur(6px);font-size:12px;font-weight:800;padding:5px 10px;border-radius:999px;position:relative}
 .cover .thumb{position:absolute;inset:0;display:flex;align-items:flex-end;padding:20px 22px;font-size:clamp(22px,2.4vw,30px);font-weight:850;line-height:1.1;letter-spacing:-.02em;text-shadow:0 2px 12px rgba(0,0,0,.18)}
 .cover .thumb small{display:block;margin-top:6px;font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;opacity:.85}
@@ -5256,14 +5262,14 @@ main{padding:36px 0 64px}
 .card h2,.card h3{font-size:19px;line-height:1.3;margin:0;letter-spacing:-.01em}.card h2 a,.card h3 a{color:var(--text)}
 .card p{margin:0;color:var(--muted);font-size:15px}
 .meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted);margin-top:auto}
-.featured{display:grid;grid-template-columns:1.1fr 1fr;margin-bottom:28px}.featured .cover{aspect-ratio:auto;min-height:280px}
+.featured{display:grid;grid-template-columns:1.15fr 1fr;margin-bottom:28px}.featured .cover{aspect-ratio:1200/630;min-height:260px}
 .featured h2{font-size:clamp(22px,3vw,30px)}@media(max-width:820px){.featured{grid-template-columns:1fr}.featured .cover{min-height:200px}}
 .section-title{font-size:22px;margin:0 0 16px;letter-spacing:-.02em}
 .pager{display:flex;justify-content:center;gap:10px;margin-top:34px}
 .empty{background:var(--card);border:1px dashed var(--line);border-radius:20px;padding:40px;text-align:center;color:var(--muted)}
 .crumbs{font-size:14px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px}.crumbs a{color:var(--muted)}
 .post-head{max-width:820px}
-.post-cover{border-radius:24px;overflow:hidden;margin:26px 0 0;aspect-ratio:21/9;background-size:cover;background-position:center}
+.post-cover{border-radius:24px;overflow:hidden;margin:26px 0 0;aspect-ratio:1200/630;max-width:860px;background-size:cover;background-position:center}
 .layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:40px;align-items:start}@media(max-width:1000px){.layout{grid-template-columns:1fr}}
 .aside{position:sticky;top:84px;display:flex;flex-direction:column;gap:18px}@media(max-width:1000px){.aside{position:static}}
 .box{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px}
