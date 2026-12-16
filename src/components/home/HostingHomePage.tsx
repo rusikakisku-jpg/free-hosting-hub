@@ -275,7 +275,7 @@ export default function HostingHomePage() {
             />
             <DashboardMockup />
 
-            <div className="hidden xl:flex absolute z-10 -left-44 top-40 items-center gap-2.5 px-4 py-3 rounded-2xl bg-white text-slate-900 shadow-2xl animate-float-slow">
+            <div className="hidden xl:flex absolute z-10 xl:-left-8 2xl:-left-36 top-40 items-center gap-2.5 px-4 py-3 rounded-2xl bg-white text-slate-900 shadow-2xl animate-float-slow">
               <div className="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center">
                 <Lock className="w-4 h-4 text-emerald-600" />
               </div>
@@ -285,7 +285,7 @@ export default function HostingHomePage() {
               </div>
             </div>
             <div
-              className="hidden xl:flex absolute z-10 -right-44 bottom-24 items-center gap-2.5 px-4 py-3 rounded-2xl bg-white text-slate-900 shadow-2xl animate-float-slow"
+              className="hidden xl:flex absolute z-10 xl:-right-8 2xl:-right-36 bottom-24 items-center gap-2.5 px-4 py-3 rounded-2xl bg-white text-slate-900 shadow-2xl animate-float-slow"
               style={{ animationDelay: '1.5s' }}
             >
               <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center">
@@ -420,12 +420,12 @@ export default function HostingHomePage() {
                 </p>
                 <div className="mt-auto pt-6">
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden text-[11px] font-mono">
-                    <div className="grid grid-cols-[auto,1fr,1fr] gap-x-3 px-3 py-2 bg-slate-50 dark:bg-slate-950 text-slate-400">
+                    <div className="grid grid-cols-[3.25rem,2.5rem,minmax(0,1fr)] gap-x-2.5 px-3 py-2 bg-slate-50 dark:bg-slate-950 text-slate-400">
                       <span>Type</span>
                       <span>Name</span>
                       <span>Points to</span>
                     </div>
-                    <div className="grid grid-cols-[auto,1fr,1fr] gap-x-3 px-3 py-2 text-slate-700 dark:text-slate-300">
+                    <div className="grid grid-cols-[3.25rem,2.5rem,minmax(0,1fr)] gap-x-2.5 px-3 py-2 text-slate-700 dark:text-slate-300">
                       <span className="font-bold text-sky-600 dark:text-sky-400">CNAME</span>
                       <span className="truncate">www</span>
                       <span className="truncate">sites.{DOMAIN}</span>
@@ -442,14 +442,14 @@ export default function HostingHomePage() {
                   className="absolute inset-0 opacity-40 [background-image:radial-gradient(rgba(148,163,184,0.35)_1px,transparent_1px)] [background-size:14px_14px] [mask-image:radial-gradient(ellipse_at_70%_80%,black,transparent_70%)]"
                   aria-hidden="true"
                 />
-                <span className="absolute right-10 bottom-12 w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_0_6px_rgba(34,211,238,0.15)] animate-pulse" />
-                <span className="absolute right-28 bottom-24 w-2 h-2 rounded-full bg-indigo-400 shadow-[0_0_0_6px_rgba(129,140,248,0.15)] animate-pulse" />
-                <span className="absolute right-16 bottom-32 w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_0_6px_rgba(52,211,153,0.15)] animate-pulse" />
-                <div className="relative w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center">
+                <span className="absolute right-8 bottom-6 w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_0_6px_rgba(34,211,238,0.15)] animate-pulse" />
+                <span className="absolute right-20 bottom-12 w-2 h-2 rounded-full bg-indigo-400 shadow-[0_0_0_6px_rgba(129,140,248,0.15)] animate-pulse" />
+                <span className="absolute right-10 bottom-20 w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_0_6px_rgba(52,211,153,0.15)] animate-pulse" />
+                <div className="relative z-10 w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center">
                   <Cloud className="w-5 h-5 text-cyan-300" />
                 </div>
-                <h3 className="relative mt-5 text-lg font-bold">Fast global delivery</h3>
-                <p className="relative mt-2 text-sm text-slate-400">
+                <h3 className="relative z-10 mt-5 text-lg font-bold">Fast global delivery</h3>
+                <p className="relative z-10 mt-2 text-sm text-slate-400">
                   Every website is delivered through data centers around the world, with DDoS protection.
                 </p>
               </div>
@@ -469,7 +469,7 @@ export default function HostingHomePage() {
             </RevealOnScroll>
 
             {/* Dashboard */}
-            <RevealOnScroll delayMs={200}>
+            <RevealOnScroll delayMs={200} className="md:col-span-2 lg:col-span-1">
               <div className="h-full rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-7 flex flex-col">
                 <div className="w-11 h-11 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center">
                   <LayoutDashboard className="w-5 h-5" />
@@ -502,10 +502,6 @@ export default function HostingHomePage() {
             text="No servers to set up and nothing to install."
           />
           <div className="relative grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
-            <div
-              className="hidden md:block absolute top-9 left-[18%] right-[18%] h-px bg-gradient-to-r from-transparent via-indigo-400/60 to-transparent"
-              aria-hidden="true"
-            />
             {[
               { icon: UserPlus, title: 'Create a free account', text: 'Sign up with Google or email. No credit card, no trial period.' },
               { icon: Globe, title: 'Pick your website name', text: `Click "Create Website" and choose a name like yourname.${DOMAIN}.` },
@@ -513,6 +509,12 @@ export default function HostingHomePage() {
             ].map((s, i) => (
               <RevealOnScroll key={s.title} delayMs={i * 90}>
                 <div className="relative h-full text-center md:text-left rounded-3xl md:rounded-none md:bg-transparent bg-white dark:bg-slate-900 md:dark:bg-transparent border md:border-0 border-slate-200 dark:border-slate-800 p-6 md:p-0">
+                  {i < 2 && (
+                    <div
+                      className="hidden md:block absolute top-9 left-[72px] -right-6 lg:-right-8 h-px bg-gradient-to-r from-indigo-400/50 via-indigo-400/35 to-indigo-400/50"
+                      aria-hidden="true"
+                    />
+                  )}
                   <div className="relative z-10 mx-auto md:mx-0 w-[72px] h-[72px] rounded-2xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 shadow-xl shadow-indigo-500/10 flex items-center justify-center">
                     <s.icon className="w-7 h-7 text-indigo-600 dark:text-indigo-400" />
                     <span className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center ring-4 ring-slate-50 dark:ring-slate-900">

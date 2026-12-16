@@ -46,7 +46,7 @@ export default function PlanCards({ signupHref = '/login/?mode=signup' }: { sign
             <p className="inline-flex items-center gap-2 font-bold text-slate-900 dark:text-white">
               <Rocket className="w-4 h-4 text-indigo-500" /> Free
             </p>
-            <span className="px-2.5 py-1 rounded-full bg-indigo-600 text-white text-[11px] font-bold">Available now</span>
+            <span className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full bg-indigo-600 text-white text-[11px] font-bold">Available now</span>
           </div>
           <p className="mt-6 flex items-end gap-2">
             <span className="text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white">{formatMoney(main, 0)}</span>
@@ -73,14 +73,15 @@ export default function PlanCards({ signupHref = '/login/?mode=signup' }: { sign
       </div>
 
       {/* Paid plans */}
-      {plans.map((p) => {
+      {plans.map((p, idx) => {
         const monthly = p.prices[main][1];
         const yearly = p.prices[main][12];
         const saving = monthly > 0 && yearly > 0 ? Math.round((1 - yearly / (monthly * 12)) * 100) : 0;
+        const tabletOrphanCenter = plans.length >= 2 && plans.length % 2 === 0 && idx === plans.length - 1 ? 'md:col-span-2 md:max-w-md md:mx-auto md:w-full lg:col-span-1 lg:max-w-none' : '';
         return (
           <div
             key={p.id}
-            className={`h-full rounded-[1.75rem] p-7 sm:p-8 flex flex-col border ${
+            className={`h-full rounded-[1.75rem] p-7 sm:p-8 flex flex-col border ${tabletOrphanCenter} ${
               paymentsOn ? 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg' : 'border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/40'
             }`}
           >
@@ -89,9 +90,9 @@ export default function PlanCards({ signupHref = '/login/?mode=signup' }: { sign
                 <Crown className="w-4 h-4 text-amber-500" /> {p.name}
               </p>
               {paymentsOn ? (
-                <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold">Available now</span>
+                <span className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold">Available now</span>
               ) : (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
+                <span className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
                   <Clock className="w-3 h-3" /> Coming soon
                 </span>
               )}
