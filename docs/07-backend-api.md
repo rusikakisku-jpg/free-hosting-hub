@@ -32,7 +32,7 @@ The exported `worker.fetch` is wrapped in layers (outermost first):
 | `runMalwareSync` | every 10 min | Pulls malware detections from each node into `malware_detections` |
 | `runInactivityJob` | hourly | Warn / pause / final notice / delete free sites by inactivity; prunes old traffic data |
 | `runPhpDomainsCleanup` | hourly | Removes custom domains of deleted websites; refreshes pending domains' status |
-| `runBlogDraftsSeed` | once | Inserts the 50 prepared blog posts as **drafts** (marker `site_kv blog_drafts_v1`) |
+| `runBlogDraftsSeed` | once per version | Inserts/upgrades the 50 prepared blog posts (v1 drafts; v2 on 16 Dec adds images/links and publishes 20 flagged posts if none was published) — markers `blog_drafts_v1`, `blog_drafts_v2` |
 
 ## API routes
 

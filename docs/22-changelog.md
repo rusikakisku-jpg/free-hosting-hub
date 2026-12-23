@@ -13,6 +13,7 @@ Generated from `git log` on 23 Dec 2026. Use `git show <hash>` to see any change
 | 6 Dec | Welcome email redesign, `fhb_` usernames; login history; malware scanning; inactivity policy + real-time traffic; backups; custom domains (Cloudflare for SaaS); FTP password change; captcha/HSTS/AI-bot protection; 50 blog drafts; File Manager Pro (+ responsive); plans from admin everywhere; legal pages; honest About/contact; INR + USD prices |
 | 7 Dec | PHP 8.4 for new sites; provider/technology names removed from public pages |
 | 15 Dec | Owner SSH key `fhh-owner` added to node1; access guide PDF |
+| 16 Dec | Blog upgrade: 100 cover/diagram images, internal links, 20 posts published automatically by the v2 seed; homepage responsive fixes (pushed from another session) |
 | 23 Dec | This documentation (`docs/`) |
 
 ## All commits
@@ -113,3 +114,8 @@ Generated from `git log` on 23 Dec 2026. Use `git show <hash>` to see any change
 - `f664d7c` 2026-12-07 — Website text: new websites run PHP 8.4
 - `7781841` 2026-12-07 — PHP 8.4 text on the blogs page, welcome message of new websites and the Laravel app badge
 - `8c07ea2` 2026-12-07 — Do not show the technology and providers behind the service
+- `41db66e` 2026-12-16 — Blog: add 100 custom cover & diagram images, upgrade 50 guides with internal links, E-E-A-T and safe publishing
+- `642356c` 2026-12-16 — Blog: render cover image previews in admin SEO panel, client blog router, and fix SSR cover aspect ratio
+- `8dd8277` 2026-12-16 — Blog: upgrade all 50 cover images to text-free 3D glassmorphic editorial artwork
+- `e20af3f` 2026-12-16 — Blog: replace 43 generic covers with custom topic-specific UI mockup covers
+- `0fc3c47` 2026-12-16 — UI: fix homepage responsive edge cases across mobile, tablet, and laptop
