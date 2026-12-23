@@ -102,3 +102,7 @@ Edit [`src/config/site.ts`](src/config/site.ts) and [`src/data/hosting.ts`](src/
 - Free subdomain extensions
 - Hosting plan pricing & limits
 - External VistaPanel / MyOwnFreeHost (MOFH) / WHMCS API endpoints
+
+## Documentation
+
+Complete documentation of the website, dashboard, admin panel, backend, database, hosting server (node1), Node API, payments, security and operations is in [`docs/`](docs/README.md).

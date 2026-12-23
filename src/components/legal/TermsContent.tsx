@@ -136,8 +136,8 @@ export default function TermsContent() {
           body: (
             <>
               <p>
-                Files in hosting accounts are scanned automatically for malware. Files found to be malicious are moved to quarantine (out of your website) and
-                our team reviews them; they may be deleted. Websites are separated from each other on the server, but no system is completely secure.
+                Files in hosting accounts are scanned automatically for malware. Files found to be malicious are moved to quarantine (out of your website), you
+                are informed by email, and our team reviews them; they may be deleted. Websites are separated from each other on the server, but no system is completely secure.
               </p>
               <p>
                 Backups are a convenience, not a guarantee. Free accounts can keep a small number of manual backups; paid plans also get automatic daily backups.
